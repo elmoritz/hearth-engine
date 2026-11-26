@@ -19,6 +19,8 @@ protocol PageBackend: Sendable {
     func upload(_ container: TextureContainer, to page: any TexturePage) async throws(EngineError)
     /// The same, blocking the caller: the synchronous `setTexture(_:image:)` path.
     func uploadAndWait(_ container: TextureContainer, to page: any TexturePage) throws(EngineError)
+    /// Releases what the back end keeps only to go faster (the idle staging buffer). Called by every purge.
+    func purgeCaches()
 }
 
 /// Counts the pages a back end created and how many are still alive, so a leak is a number (E-MEM-2).

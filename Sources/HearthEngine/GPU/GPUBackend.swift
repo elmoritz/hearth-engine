@@ -1,3 +1,5 @@
+import Foundation
+
 /// The one GPU boundary (invariant 4, Decisions D4). Everything above it is plain Swift values; everything
 /// below it is one graphics API. A Metal 4 back end would be a second conformer. Textures cross it as
 /// `PageBackend` and `TexturePage`.
@@ -54,4 +56,12 @@ func requireGPU<T>(_ what: String, _ make: () throws -> T?) throws(EngineError) 
         throw .gpuFailure("\(what): the device returned nothing")
     }
     return made
+}
+
+/// Runs `body` in its own autorelease pool. Metal hands out autoreleased command buffers and encoders; on a
+/// thread with no pool of its own (a Swift concurrency worker) they, and the textures and staging buffers they
+/// retain, would outlive the call (E-MEM-2, E-MEM-3).
+func drained<T>(_ body: () throws(EngineError) -> T) throws(EngineError) -> T {
+    let result: Result<T, EngineError> = autoreleasepool { Result { () throws(EngineError) -> T in try body() } }
+    return try result.get()
 }

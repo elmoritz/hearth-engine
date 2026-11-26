@@ -30,8 +30,8 @@ final class MetalPage: TexturePage {
 final class MetalPageBackend: PageBackend {
     /// Test switches. The defaults are the product.
     struct Controls: Sendable {
-        /// Stage every level with four bytes of padding per row: the negative control of E-TEX-6.
-        var paddedRows = false
+        /// Tell the blit each row is four bytes longer than staged: the negative control of E-TEX-6.
+        var wrongRowStride = false
         /// Awaited after the staging copy and before the commit, so a test can hold an upload (E-TEX-5).
         var beforeCommit: (@Sendable () async -> Void)?
     }
@@ -44,6 +44,8 @@ final class MetalPageBackend: PageBackend {
     private let queueHandle: MetalHandle<MTLCommandQueue>
     private let controls: Controls
     private let staged = OSAllocatedUnfairLock(initialState: 0)
+    /// One staging buffer kept for the next upload (the largest seen), so uploads do not churn allocations.
+    private let idleStaging = OSAllocatedUnfairLock<MetalHandle<MTLBuffer>?>(initialState: nil)
 
     init(
         door: TextureDoor, maxTextureSide: Int = PixelImage.maximumDimension, controls: Controls = Controls()
@@ -73,7 +75,7 @@ final class MetalPageBackend: PageBackend {
     }
 
     func upload(_ container: TextureContainer, to page: any TexturePage) async throws(EngineError) {
-        let commands = try encode(container, to: page)
+        let commands = try drained { () throws(EngineError) in try encode(container, to: page) }
         if let hold = controls.beforeCommit {
             await hold()
         }
@@ -90,12 +92,14 @@ final class MetalPageBackend: PageBackend {
     }
 
     func uploadAndWait(_ container: TextureContainer, to page: any TexturePage) throws(EngineError) {
-        let commands = try encode(container, to: page)
-        commands.commit()
-        commands.waitUntilCompleted()
-        if let failure = MetalPageBackend.failure(of: commands) {
-            // cov:allow - a committed blit cannot be made to fail from a test
-            throw failure
+        try drained { () throws(EngineError) in
+            let commands = try encode(container, to: page)
+            commands.commit()
+            commands.waitUntilCompleted()
+            if let failure = MetalPageBackend.failure(of: commands) {
+                // cov:allow - a committed blit cannot be made to fail from a test
+                throw failure
+            }
         }
     }
 
@@ -110,7 +114,7 @@ final class MetalPageBackend: PageBackend {
             // cov:allow - every page this back end sees was made by it
             throw .gpuFailure("texture upload: a page of another back end")
         }
-        let padding = controls.paddedRows ? 4 : 0
+        let padding = controls.wrongRowStride ? 4 : 0
         var layout = [(offset: Int, rowBytes: Int, imageBytes: Int, width: Int, height: Int, source: Range<Int>)]()
         var total = 0
         for (level, source) in container.levels.enumerated() {
@@ -119,20 +123,15 @@ final class MetalPageBackend: PageBackend {
             let rows = source.count / rowBytes
             layout.append((total, rowBytes + padding, (rowBytes + padding) * rows, size.width, size.height, source))
             total += (rowBytes + padding) * rows
+            // Levels are staged contiguously, so the staging copy is one memcpy per level.
         }
-        let device = door.device
-        let staging = try requireGPU("staging buffer") {
-            device.makeBuffer(length: max(total, 1), options: .storageModeShared)
-        }
+        let staging = try acquireStaging(length: max(total, 1))
         let base = staging.contents()
         container.data.withUnsafeBytes { raw in
             guard let file = raw.baseAddress else { return }  // cov:allow - a container's data is never empty
             for entry in layout {
-                let rowBytes = entry.rowBytes - padding
-                for row in 0..<(entry.source.count / rowBytes) {
-                    let from = entry.source.lowerBound - container.data.startIndex + row * rowBytes
-                    (base + entry.offset + row * entry.rowBytes).copyMemory(from: file + from, byteCount: rowBytes)
-                }
+                let from = entry.source.lowerBound - container.data.startIndex
+                (base + entry.offset).copyMemory(from: file + from, byteCount: entry.source.count)
             }
         }
         staged.withLock { $0 += container.levels.reduce(0) { $0 + $1.count } }
@@ -146,11 +145,45 @@ final class MetalPageBackend: PageBackend {
                 destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
         }
         blit.endEncoding()
+        // The staging buffer is free again once the blit ran.
+        let stagingHandle = MetalHandle(staging)
+        commands.addCompletedHandler { [weak self] _ in self?.releaseStaging(stagingHandle) }
         return commands
+    }
+
+    private func acquireStaging(length: Int) throws(EngineError) -> MTLBuffer {
+        if let idle = idleStaging.withLock({ slot -> MetalHandle<MTLBuffer>? in
+            guard let buffer = slot, buffer.object.length >= length else { return nil }
+            slot = nil
+            return buffer
+        }) {
+            return idle.object
+        }
+        let device = door.device
+        return try requireGPU("staging buffer") { device.makeBuffer(length: length, options: .storageModeShared) }
+    }
+
+    func purgeCaches() {
+        idleStaging.withLock { $0 = nil }
+    }
+
+    /// Bytes held by the idle staging buffer.
+    var idleStagingBytes: Int { idleStaging.withLock { $0?.object.length ?? 0 } }
+
+    private func releaseStaging(_ buffer: MetalHandle<MTLBuffer>) {
+        idleStaging.withLock { slot in
+            if (slot?.object.length ?? 0) < buffer.object.length {
+                slot = buffer
+            }
+        }
     }
 
     /// The bytes of one level of `page`, read back through a blit: texel rows for RGBA8, block rows for ASTC.
     func readBack(_ page: any TexturePage, level: Int, encoding: TextureEncoding) throws(EngineError) -> [UInt8] {
+        try drained { () throws(EngineError) in try readBackLevel(page, level: level, encoding: encoding) }
+    }
+
+    private func readBackLevel(_ page: any TexturePage, level: Int, encoding: TextureEncoding) throws(EngineError) -> [UInt8] {
         guard let page = page as? MetalPage else {
             // cov:allow - every page this back end sees was made by it
             throw .gpuFailure("readback: a page of another back end")

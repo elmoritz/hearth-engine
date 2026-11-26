@@ -137,10 +137,13 @@ public final class TextureLibrary: Sendable {
         return PreloadResult(resident: resident, failures: failures)
     }
 
-    /// Releases resident pages and returns the bytes released. Purged textures come back through `load`.
+    /// Releases resident pages and the back end's caches, and returns the accounted bytes released. Purged
+    /// textures come back through `load`.
     @discardableResult
     public func purge(_ level: PurgeLevel) -> Int {
-        state.withLock { $0.registry.purge(level == .all ? .all : .unused) }
+        let released = state.withLock { $0.registry.purge(level == .all ? .all : .unused) }
+        backend.purgeCaches()
+        return released
     }
 
     public var usage: TextureUsage {

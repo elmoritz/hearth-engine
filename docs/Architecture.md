@@ -4,10 +4,11 @@ The engine as it stands, kept current by the tickets that change it. A ticket th
 invariant or an extension point updates this file in the same branch; the reviewer checks it and the milestone audit
 reads the whole milestone against it. It describes what exists. Plans live in tickets, reasons in `Decisions.md`.
 
-As of HE-9 the engine draws flat and textured quads, opaque or premultiplied-over, headless (the harness's
-foundation since HE-1) and on screen through a frame loop: display link, frame-rate policy, lifecycle gate and
+As of HE-2 the engine draws flat and textured quads, opaque or premultiplied-over, headless (the harness's
+foundation since HE-1) and on screen through a frame loop (HE-9): display link, frame-rate policy, lifecycle gate and
 pipelines warmed at init, one render pass per frame or the two-pass fallback. Since HE-21 a frame description is
-written to and read from a versioned scene file (D18).
+written to and read from a versioned scene file (D18). Textures load from the engine's own container into a texture
+library that accounts, evicts, purges and replaces them.
 
 ## Invariants
 
@@ -22,6 +23,8 @@ Numbered so a review can cite them. Each names where it comes from; an invariant
    E-API-3). Capabilities are probed by feature.
 5. **Typed errors, never a crash** (E-HAR-4, lint `crash`).
 6. **Swift 6 strict concurrency, warnings as errors, no dependencies** (E-API-1, lints `concurrency`, `deps`).
+   The SDK does not mark Metal protocols `Sendable`; `GPU/MetalHandle` is the one crossing for them (a lock-held
+   handle, the only `lint:allow concurrency` in `Sources/`).
 7. **Proof has rules** (D22): references are human-approved, skipped is not passed, every golden test has a
    negative control, scenes carry checkable intent.
 8. **The engine never owns the host's state.** It reads the host's pause flag, lifecycle and interaction and
@@ -58,9 +61,15 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   Textures are named, never embedded. Names compare as `String`s (canonical equivalence) while the bytes follow
   the scalars, so `==` scenes may encode differently; one value always encodes the same. `RenderOptions` are not
   in the file: they are the replaying caller's choice.
-- **`FramePlan`** (internal): a frame validated against a target and turned into vertices and draws. Pure; every
-  refusal (target size, format, a quad that is not finite, a missing texture) is decided here, before a Metal call
-  exists.
+- **`FramePlan`** (internal): a frame validated against a target and one pinned `TextureTable`, turned into
+  vertices and draws, opaque draws first. Pure; every refusal (target size, format, a quad that is not finite, a
+  missing texture or region, an opaque quad after a blended one) is decided here, before a Metal call exists. Each
+  `TextureID` is resolved once to a slot. Per textured draw it computes the region's uv, the level of detail (from the canvas size over the quad size, clamped to the
+  region's `maxLevel`) and the clamp rectangle (the region inset by half a texel of the coarsest level read).
+- **`Textures/`**: `TextureContainer` and `KTX2Reader` (the container of D6: a strict KTX2 subset, parsed without
+  touching texels; nothing else knows the byte format), `TextureRegistry` (internal, pure: entries, accounting, LRU
+  by a counter, the published `TextureTable`) and `TextureLibrary` (the concurrency shell: one lock over the
+  registry; loads run off the caller's thread).
 - **`GPU/GPUBackend`** (internal protocol, invariant 4) and **`GPU/MetalBackend`**, its only conformer. `warm`
   probes the device (programmable blending by building the single pass's own final stage; never a family name),
   takes the texture limit from the environment (8192 in the Simulator, 16384 elsewhere: Metal has no query and
@@ -69,9 +78,16 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   warms the drawable's format only (5 pipelines), the harness both (10). The set is then frozen: a key outside it
   is a `gpuFailure`, never a build (E-PSO-1). `build` is the engine's only caller of `makeRenderPipelineState`
   and every build is counted in one place. One `encode` serves the offscreen target (then a blit readback) and a
-  drawable, so the goldens prove the on-screen encode. `GPUCounters` (passes, draws, binds per frame; pipelines
-  ever built, and on the main thread) back the audits and the PERF probes. Every allocation goes through
-  `requireGPU`, so a refusal is an `EngineError.gpuFailure`.
+  drawable, so the goldens prove the on-screen encode; offscreen, `submit` commits and returns and the frame holds
+  its plan (and so its pages) until it completes. `GPUCounters` (passes, draws, binds per frame; pipelines ever
+  built, and on the main thread) back the audits and the PERF probes. Every allocation goes through `requireGPU`,
+  so a refusal is an `EngineError.gpuFailure`; Metal encoding runs in an autorelease pool (`drained`).
+- **`GPU/PageBackend`** is the texture half of the boundary; **`GPU/MetalPageBackend`** fills private pages from a
+  shared staging buffer (one kept idle for reuse, released by `purge`) with one blit per level, on its own queue,
+  and refuses a side past a probed limit below 8192 (`textureTooLarge`). **`GPU/TexturePolicy`** (pure) audits
+  every texture spec (purpose page, render target or scene attachment; usage, storage, sides, levels) and holds the
+  provisional flag mapping; **`GPU/TextureDoor`** is the one place a texture is created (lint `texture-create`):
+  pages, the offscreen target and the scene attachment, each audited, and logs what was made.
 - **`GPU/PassLayout`**: `GPUFeatures`, `GPURestrictions` (what a renderer may use; `.floor` is every optional
   feature off and the Simulator's 8192 limit), `GPUCapabilities` and the two pass layouts as data. Single pass: the
   target (don't-care, store) is attachment 0, the scene a memoryless `rgba16Float` attachment 1 (clear,
@@ -80,8 +96,9 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
 - **`GPU/PipelineKey`**: stage (solid, textured, final), blend, layout and target format; each key's attachments
   (in the single pass, scene stages never write attachment 0 and the final stage never writes attachment 1) and
   shader functions.
-- **`GPU/MetalFrameSubmitter`**: the on-screen half: plans a frame, encodes it into the drawable with the shared
-  encoder, presents (after the measured interval on the `CADisplayLink` path) and commits; vertices in a ring of
+- **`GPU/MetalFrameSubmitter`**: the on-screen half: plans a frame against its own `TextureLibrary`'s pinned
+  table (held with the command buffer until it completes), encodes it into the drawable with the shared encoder,
+  presents (after the measured interval on the `CADisplayLink` path) and commits; vertices in a ring of
   three buffers; completions mapped to `CommandBufferOutcome` and handed to the loop on the main actor.
 - **`Loop/`**: the frame loop. Pure parts: `FramePolicy` (D3's table, E-RATE-1), `FrameClock` (time from link
   targets, absolute, `dt` clamped to 0.1 s, `discontinuity` on a jump; E-TIME-2..4), `RateEstimator` (the delivered
@@ -95,7 +112,26 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   link firing for an owner that is gone. Command-buffer failures carry the activation they were submitted in; one
   from before the latest return to `.active` is logged and does not pause the loop.
 - **`Shaders/Quad.metal`**: compiled by the build into the target's bundle. Nothing compiles shader source at run
-  time. The Metal Toolchain it needs is checked by `scripts/metal-toolchain` before every build (B-TOOL-1).
+  time. One textured fragment function for every texture: per-draw data carries the clamp rectangle, the level, the
+  sampling mode (both samplers bound once) and whether to multiply by alpha. The Metal Toolchain it needs is checked
+  by `scripts/metal-toolchain` before every build (B-TOOL-1).
+
+Texture rules the code holds:
+
+- **Residency.** A texture is unknown, pending, resident, evicted or failed. A frame draws only resident ones; a
+  known non-resident one draws nothing or the caller's placeholder, and is listed in the plan's `nonResident`. A
+  table is published only when residency changes; a frame's pin publishes nothing.
+- **Frame boundary (D20).** A frame pins the table when its plan is built. Replace, eviction and purge publish a new
+  table; a pinned one keeps its pages alive until its frame completes.
+- **Accounting (E-MEM-1).** Bytes are `MTLTexture.allocatedSize`, counted from admission (before the upload) until
+  release; a load that does not fit evicts least-recently-used residents, or throws `textureOverBudget` and evicts
+  nothing. The registry keeps a file source's URL only, never a `.bytes` payload.
+- **Flags (provisional until HE-3 settles D1, E-COL-5).** An sRGB page has an `_srgb` format; a straight page is
+  multiplied by alpha after sampling. The mapping is `TexturePolicy.sampling`, one function.
+- **The kit's contract for atlases.** Mips are built per region (offline, D6), and a region is aligned to 2^L for
+  the levels it should use; an unaligned region samples level 0 only. A trimmed region's rectangle and offset are
+  multiples of 2^(levelCount - 1) (the reader refuses others) and keep a transparent margin of that width, so it
+  renders as its full canvas does at every level (E-TEX-4).
 
 Inside `HearthHarness`:
 
@@ -109,6 +145,10 @@ Inside `HearthHarness`:
   package and never in the gate, E-GOLD-6), `GoldenCheck` (one comparison; a failure writes actual, expected and the
   difference map as PNG, a pass writes nothing). `PNGEncoder` writes stored-deflate PNG with no image framework.
 - **`Corpus/SyntheticCorpus`**: the synthetic tier of D21, generated with integer arithmetic; no binary asset.
+- **`Corpus/ContainerWriter`** (`KTX2File`, `ASTCBlock`, `MipChain`) and **`Corpus/TextureFixtures`**: synthetic
+  containers for the texture tests: every field of a file settable so one fault can be written, ASTC void-extent
+  blocks, box and wide-filter mips, the neighbour atlas and the trimmed sheet.
+- **`Footprint`**: the process's `phys_footprint`.
 - **`HarnessScene`**: a named scene, its textures and its frame as a function of `EngineTime`. `catalogue()` is the
   scene catalogue of D19; `postcard` is its smoke-test scene.
 - **`SplitMix64`**: the seeded generator of every property test. **`PixelImage.sha256`**: size and pixels.
@@ -117,16 +157,21 @@ Inside `HearthHarness`:
 
 `HearthEngine`:
 
-- `OffscreenRenderer`: the headless entry point. `init(device:restrictions:) async` (the warm-up),
-  `setTexture(_:image:)`, `render(_:target:options:)`, `capabilities`, `counters`. No view, no display link, no
-  clock.
+- `OffscreenRenderer`: the headless entry point. `init(device:restrictions:textureBudget:) async` (the warm-up),
+  `textures`, `setTexture(_:image:)` (a linear, premultiplied, one-level page through the same upload as a
+  container), `render(_:target:options:)`, `capabilities`, `counters`. No view, no display link, no clock.
+- `TextureLibrary` (`Sendable`): `load(_:from:)`, `replace(_:with:)`, `unload(_:)`,
+  `preload(_:onProgress:)`, `purge(_:)`, `usage`, `info(_:)`. With `TextureSource` (`.file(URL)`, `.bytes(Data)`),
+  `TextureInfo`, `TextureUsage`, `TextureSet`, `PreloadResult`, `PurgeLevel`.
+- `TextureContainer` (`init(data:)`), `TextureRegion`, `TextureTrim`, `TextureEncoding`, `TextureColorSpace`,
+  `TextureAlpha`, `ContainerFault`, `KTX2Layout` (the subset's numbers, shared with the harness writer).
 - `GPURestrictions`, `GPUFeatures`, `GPUCapabilities`, `GPUCounters`.
 - `FrameDescription`: clear colour and an ordered list of `Quad`. `Quad`: a `PixelRect` in target pixels (origin
-  top-left, y down) filled with an `RGBA8` or a whole texture named by `TextureID`, with a `Blend`: `.opaque`
-  (blending off, the default) or `.premultipliedOver`. Opaque quads come first (E-PASS-3). Values are otherwise
-  written verbatim; colour space and premultiplication of textures arrive with the colour pipeline (D1 is open).
+  top-left, y down) filled with an `RGBA8`, a whole texture (nearest) or `.region(TextureID, name, Sampling)`, with
+  a `Blend`: `.opaque` (blending off, the default) or `.premultipliedOver`. Opaque quads come first (E-PASS-3).
+  Values are otherwise written verbatim; the colour space arrives with the colour pipeline (D1 is open).
 - `RenderTarget` (size and `PixelFormat`), `RenderOptions` (`missingTexture`: throw, the default, or draw the
-  fallback colour).
+  fallback colour; `nonResident`: draw nothing, the default, or a placeholder colour).
 - `FrameLoop`: the on-screen entry point, `@MainActor`. `init(layer:device:configuration:source:events:) async`;
   the host sets `lifecycle`, `interacting`, `isPaused` and calls `layoutChanged(size:scale:)`, `setNeedsFrame()`,
   `invalidate()`; it reads `contentRate` and `stats`. `FrameLoopConfiguration` (link kind, high rate, start time,
@@ -137,11 +182,14 @@ Inside `HearthHarness`:
   `FrameLoopStats`.
 - `SceneFile` (`layers`, `views`, `init(data:)`, `encoded()`, `view(named:)`, `format`, `version`,
   `supportedVersions`), `SceneView`, `SceneTileLayer`.
-- `PixelImage`: RGBA8, row-major, top row first; sides in `1...16384`; a device may allow less (`textureTooLarge`).
+- `PixelImage`: RGBA8, row-major, top row first; sides in `1...16384`. As a texture it is a page: 8192 at most
+  (`texturePageTooLarge`, D18), less where the device allows less (`textureTooLarge`). `PixelFormat` names
+  `astc4x4` for errors.
 - `EngineTime`: absolute seconds as `Double`; `phase(period:)` wraps on the CPU, `gpuSeconds(period:)` is the
   wrapped `Float` a shader sees, `frameIndex(framesPerSecond:count:)` and `progress(since:duration:)`.
 - `EngineError`: `noDevice`, `missingTexture`, `malformedAssetHeader`, `unsupportedFormat`, `invalidTargetSize`,
-  `invalidQuad`, `opaqueAfterBlended`, `textureTooLarge`, `gpuFailure`, `invalidSceneFile(path:reason:)`,
+  `invalidQuad`, `opaqueAfterBlended`, `textureTooLarge`, `gpuFailure`, `malformedContainer`, `texturePageTooLarge`,
+  `textureOverBudget`, `missingRegion`, `textureDescriptorRefused`, `unreadableAsset`, `invalidSceneFile(path:reason:)`,
   `unsupportedSceneVersion`. Every throwing function is `throws(EngineError)`.
 
 `HearthHarness`:
@@ -152,6 +200,7 @@ Inside `HearthHarness`:
   `FLIP` with `FLIPThreshold` and `FLIPResult`, for viewing conditions of 1 to 1024 pixels per degree;
   `PNGEncoder`.
 - `SyntheticCorpus`, `CorpusProjection`, `CorpusEntry`, `HarnessScene`, `SplitMix64`, `PixelImage.sha256`.
+- `KTX2File`, `ASTCBlock`, `MipChain`, `TextureFixtures`, `Footprint`.
 
 ## Extension points
 
@@ -159,9 +208,11 @@ Inside `HearthHarness`:
   API-free. The Simulator's two-pass path (D18) is not a back end but a `PassLayout` of the Metal one, selected by
   the probe; #29 proves it equivalent (E-PASS-4).
 - **A pipeline**: a `PipelineKey.Stage` and its functions; `precompiled` grows with it, so the warm-up builds it.
-- **Texture loading**: `OffscreenRenderer.setTexture(_:image:)` uploads an image directly. The container loader
-  replaces the upload and keeps `TextureID`, and throws `malformedAssetHeader` and `unsupportedFormat` for the
-  container's own header.
+- **Texture loading**: `TextureLibrary` is shared by whatever renders. The frame loop's submitter owns one; handing
+  it to the host is the loop's next step. The viewer's hot reload (#30) calls `replace`. Reloading a non-resident
+  texture on use is the frame loop's policy: `FramePlan.nonResident` lists what a frame named. Array textures are
+  refused (`arraysUnsupported`) until a ticket needs them. Batching (#6) moves the per-draw `TexturedDraw` into
+  per-instance data; the shader already has one textured path for both pass layouts.
 - **Time**: on screen, time enters through `FrameContext.clock`, from the link's target timestamps; offscreen,
   through `HarnessScene.frame`. `render` takes no time while the engine has no animated value of its own. Tweens
   and particles (#10) reset cosmetic state on `FrameClock.discontinuity`.

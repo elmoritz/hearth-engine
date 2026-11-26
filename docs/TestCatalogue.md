@@ -85,7 +85,7 @@ the consumer suite for everything else. One asset per feature so a failure names
 | E-HAR-1 | Render headless into an offscreen texture of any size; no view, no display link | G | A 1x1 red quad reads back exactly where placed |
 | E-HAR-2 | Time is an input: every animated value is a function of an injected time; no clock reads in engine code | P+S | Two renders at one time are byte-identical; a lint fails on `Date()`, `CACurrentMediaTime`, `mach_absolute_time` outside the display-link adapter |
 | E-HAR-3 | Same inputs, same pixels on one GPU | G | 100 renders of the postcard scene hash identically |
-| E-HAR-4 | Typed errors, never a crash: missing texture, malformed asset header, unsupported format, nil device | P | Each throws its error; a fallback is drawn only when the caller asks |
+| E-HAR-4 | Typed errors, never a crash: missing texture, malformed asset header, unsupported format, nil device | P | Each throws its error; a fallback is drawn only when the caller asks. A container's header throws `malformedContainer` with the field at fault (truncated, wrong identifier, a size that contradicts the payload, ...); a block format the device lacks throws `unsupportedFormat` |
 | E-HAR-5 | GPU tests skip cleanly without a Metal device | P | On a nil device the GPU suite reports skipped, not failed; the receipt lists every skipped id and is marked incomplete (E-PROOF-2) |
 
 ### E-GOLD: golden comparison (*Golden-image method*)
@@ -121,7 +121,7 @@ The comparison itself is code, so it has tests: a comparison that cannot fail pr
 | E-TEX-1 | Load our container (D6) honouring its premultiplied and colour-space flags; never through `UIImage`/`CGImage` | P+G | A flagged test texture renders as specified; a lint forbids image-framework loaders in the engine |
 | E-TEX-2 | Use the shipped mips; never `generateMipmaps` on art | P+S | Loaded mip count equals the file's; lint |
 | E-TEX-3 | Atlas or array textures with named sub-rects; no bleed at any mip | G | Neighbours in saturated contrasting colours: foreign contribution ≤ 1/255 at every zoom and offset of E-TILE-2 |
-| E-TEX-4 | Optional per-cell crop rect and offset in sheets | G | A trimmed sheet renders identically to the full-canvas one (the sawmill wheel's 8 cells are 16 MiB decoded untrimmed) |
+| E-TEX-4 | Optional per-cell crop rect and offset in sheets | G | A trimmed sheet renders identically to the full-canvas one (the sawmill wheel's 8 cells are 16 MiB decoded untrimmed): exact with nearest sampling at integer zooms; with linear sampling the texels and levels read are the same by construction (a trim and its offset are multiples of 2^(levels-1) with a transparent margin of that width), so the same-config tier covers interpolation rounding only |
 | E-TEX-8 | Preload a named set with progress reporting and completion | P | Progress is monotonic 0→1; completion fires once; after it no upload happens for that set (IdleVillage preload gate "Tending the village") |
 | E-TEX-5 | Load and upload off the main thread; never block a frame on an upload; a non-resident texture draws nothing or the caller's placeholder | P | A frame requested during a pending load returns on time and draws without it |
 | E-TEX-6 | Upload through a staging buffer and blit (keeps lossless compression); fence before first use | P+G | Readback of every mip of ASTC and RGBA8 textures, odd sizes included, equals the source (ASTC private-storage upload bug on A15/M5) |

@@ -109,7 +109,7 @@ final class FakePageBackend: PageBackend {
 
     let census = PageCensus()
     private let behaviour: OSAllocatedUnfairLock<Behaviour>
-    private let log = OSAllocatedUnfairLock(initialState: (specs: [TextureSpec](), uploads: [Upload]()))
+    private let log = OSAllocatedUnfairLock(initialState: (specs: [TextureSpec](), uploads: [Upload](), cachePurges: 0))
 
     init(_ behaviour: Behaviour = Behaviour()) {
         self.behaviour = OSAllocatedUnfairLock(uncheckedState: behaviour)
@@ -162,6 +162,12 @@ final class FakePageBackend: PageBackend {
             throw .gpuFailure("texture upload: refused by the fake")
         }
     }
+
+    func purgeCaches() {
+        log.withLock { $0.cachePurges += 1 }
+    }
+
+    var cachePurges: Int { log.withLock { $0.cachePurges } }
 
     private func record(_ container: TextureContainer) {
         let upload = Upload(

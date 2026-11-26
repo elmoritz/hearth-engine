@@ -1,0 +1,77 @@
+import Foundation
+@testable import HearthEngine
+import HearthHarness
+import Testing
+
+/// Count probes for the numbers the texture rows state (Test rule 10). Each prints `PERF <key> <value> n count`.
+@Suite struct TexturePerfTests {
+    static func probe(_ key: String, _ value: Int) {
+        print("PERF \(key) \(value) n count")
+    }
+
+    @Test func `Perf E-TEX-5 table publishes per idle frame`() async throws {
+        let (library, _) = TextureLibrary.fake()
+        for index in 0..<3 {
+            _ = try await library.load(TextureID("t\(index)"), from: try TextureLibraryTests.flat(.red))
+        }
+        let before = library.publishes
+        for _ in 0..<10 {
+            _ = try TextureLibraryTests.plan(library, (0..<3).map { TextureLibraryTests.quad(TextureID("t\($0)")) })
+        }
+        let publishes = library.publishes - before
+        Self.probe("frame.table_publishes", publishes)
+        #expect(publishes == 0)
+    }
+
+    @Test(.requiresGPU) func `Perf E-TEX-6 bytes staged per load`() async throws {
+        let renderer = try await TextureGPUTests.renderer()
+        let file = try TextureFixtures.flatLevels(width: 64, height: 64) { _ in .red }
+        let before = renderer.pages.stagedBytes
+        _ = try await renderer.textures.load("a", from: .bytes(file))
+        let staged = renderer.pages.stagedBytes - before
+        Self.probe("textures.staged_bytes_fixture", staged)
+        #expect(staged == (0..<7).reduce(0) { $0 + max(1, 64 >> $1) * max(1, 64 >> $1) * 4 })
+    }
+
+    @Test func `Perf E-TEX-8 uploads per member and after completion`() async throws {
+        let (library, backend) = TextureLibrary.fake()
+        let members = try (0..<5).map { TextureSet.Member(TextureID("m\($0)"), try TextureLibraryTests.flat(.red)) }
+        _ = await library.preload(TextureSet(name: "s", members: members)) { _ in }
+        let perMember = backend.uploads.count / members.count
+        let before = backend.uploads.count
+        for _ in 0..<10 {
+            _ = try TextureLibraryTests.plan(library, members.map { TextureLibraryTests.quad($0.id) })
+        }
+        _ = await library.preload(TextureSet(name: "s", members: members)) { _ in }
+        let after = backend.uploads.count - before
+        Self.probe("preload.uploads_per_member", perMember)
+        Self.probe("preload.uploads_after_completion", after)
+        #expect(perMember == 1 && backend.uploads.count == 5 && after == 0)
+    }
+
+    @Test(.requiresGPU) func `Perf E-TEX-11 live pages after 100 replaces`() async throws {
+        let renderer = try await TextureGPUTests.renderer()
+        _ = try await renderer.textures.load("a", from: try TextureGPUTests.flat(.red))
+        for cycle in 0..<100 {
+            _ = try await renderer.textures.replace("a", with: try TextureGPUTests.flat(RGBA8(UInt8(cycle), 0, 0)))
+        }
+        let live = renderer.pages.census.live
+        Self.probe("replace.live_pages_after_100", live)
+        #expect(live == 1)
+    }
+
+    @Test(.requiresGPU) func `Perf E-MEM-2 live pages after 20 cycles`() async throws {
+        let renderer = try await TextureGPUTests.renderer()
+        for _ in 0..<20 {
+            for index in 0..<3 {
+                _ = try await renderer.textures.load(TextureID("t\(index)"), from: try TextureGPUTests.flat(.red, 16, 16))
+            }
+            for index in 0..<3 {
+                renderer.textures.unload(TextureID("t\(index)"))
+            }
+        }
+        let live = renderer.pages.census.live
+        Self.probe("textures.live_pages_after_20_cycles", live)
+        #expect(live == 0)
+    }
+}

@@ -238,6 +238,10 @@ final class MetalBackend: GPUBackend {
     }
 
     func submit(_ plan: FramePlan, target: RenderTarget) throws(EngineError) -> any SubmittedFrame {
+        try drained { () throws(EngineError) in try encode(plan, target: target) }
+    }
+
+    private func encode(_ plan: FramePlan, target: RenderTarget) throws(EngineError) -> any SubmittedFrame {
         let device = self.device
         let queue = self.queue
         let texture = try door.make(TexturePolicy.target(target), label: "render target")
