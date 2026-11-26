@@ -186,6 +186,29 @@ Consequences:
 A feature added for a second consumer follows E-GRID-6's pattern: a scene that does not use it renders
 byte-identically and pays nothing.
 
+### D25: the second consumer
+
+**D25. The second consumer is a small isometric tower defence (owner, 2026-11-26).** Repository
+`elmoritz/tower-defence-game` (`../tower-defence-game`), a vertical slice: one hand-built map of 24x24 to 32x32
+tiles with two or three levels, 4 to 5 tower types, 4 to 5 enemy types, 200 to 300 movers on screen at the peak,
+15 to 20 waves, single player. Why this and not D24's city builder or tactics game: it is the load IdleVillage
+never produces (every sprite moving, continuous 60 Hz) without an RTS's scope (creeps follow fixed paths; no unit
+selection, opponent AI, netcode, fog of war or minimap), and its placement, range and health-bar needs are the
+ones a tactics game or city builder would bring. D24 stands: no RTS feature enters the engine for it.
+Consequences:
+1. The engine stays game-agnostic. What the game needs is filed as an issue here and built against the catalogue;
+   the game never works around a missing feature. Its consumer tests live in its own repository under their own
+   id prefix, which the catalogue gains when the first one is written.
+2. #15 (shapes in release builds), #41 (footprint outline) and #42 (per-tile colour, highlight layer) now have a
+   concrete game. They are pulled forward when the game's adapter is started, not before (D24, consequence 2).
+3. #24 measures the box sort with a few hundred movers (D24, consequence 3). Once the game's simulation exists it
+   exports its peak wave as scene files (D18, D21's pattern), and that replaces the invented mover scene as the
+   measured case. Whether D14's deferred bucketing is built is decided by that number.
+4. D3's frame policy and D10's budgets are checked against continuous full-screen motion on the floor device when
+   the game first renders, and a budget that only fits the idle case becomes a decision here.
+5. The game starts without a renderer: rules, content data and a deterministic fixed-step simulation, which need
+   nothing from the engine. The engine's milestones are not reordered for it.
+
 ## Open
 
 **D1. Where compositing happens (owner).** Recommendation: **linear light**. Sprites rendered with Blender's
