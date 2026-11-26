@@ -82,9 +82,12 @@ public final class TextureLibrary: Sendable {
 
     let backend: any PageBackend
     private let state: OSAllocatedUnfairLock<State>
+    /// Told when a load joins one already running, so a test can order itself without sleeping.
+    private let onJoin: (@Sendable (TextureID) -> Void)?
 
-    init(backend: any PageBackend, budget: Int) {
+    init(backend: any PageBackend, budget: Int, onJoin: (@Sendable (TextureID) -> Void)? = nil) {
         self.backend = backend
+        self.onJoin = onJoin
         state = OSAllocatedUnfairLock(initialState: State(registry: TextureRegistry(budget: max(0, budget))))
     }
 
@@ -180,7 +183,8 @@ public final class TextureLibrary: Sendable {
         let url: URL? = if case .file(let url) = source { url } else { nil }
         enum Next: Sendable {
             case done(TextureInfo)
-            case join(Task<TextureInfo, any Error>)
+            case started(Task<TextureInfo, any Error>)
+            case joined(Task<TextureInfo, any Error>)
         }
         let next = try locked { state throws(EngineError) -> Next in
             switch try state.registry.begin(id, sourceURL: url, kind: kind) {
@@ -191,25 +195,30 @@ public final class TextureLibrary: Sendable {
                     // cov:allow - a pending entry always has its task registered in the same lock
                     throw .gpuFailure("load of '\(id.name)' pending without a task")
                 }
-                return .join(running.task)
+                return .joined(running.task)
             case .start(let token):
                 let task = Task<TextureInfo, any Error> { try await self.perform(id, source, token: token) }
                 state.inFlight[id] = (token, task)
-                return .join(task)
+                return .started(task)
             }
         }
+        let task: Task<TextureInfo, any Error>
         switch next {
         case .done(let info):
             return info
-        case .join(let task):
-            do {
-                return try await task.value
-            } catch let error as EngineError {
-                throw error
-            } catch {
-                // cov:allow - perform throws only EngineError
-                throw .gpuFailure("load of '\(id.name)': \(error)")
-            }
+        case .started(let started):
+            task = started
+        case .joined(let joined):
+            onJoin?(id)
+            task = joined
+        }
+        do {
+            return try await task.value
+        } catch let error as EngineError {
+            throw error
+        } catch {
+            // cov:allow - perform throws only EngineError
+            throw .gpuFailure("load of '\(id.name)': \(error)")
         }
     }
 

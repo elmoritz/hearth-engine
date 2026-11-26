@@ -52,6 +52,17 @@ final class Gate: Sendable {
         }
     }
 
+    /// Counts an arrival without waiting (for synchronous observers).
+    func arrive() {
+        let ready: [CheckedContinuation<Void, Never>] = state.withLockUnchecked { state in
+            state.arrivals += 1
+            let ready = state.watchers.filter { $0.0 <= state.arrivals }.map(\.1)
+            state.watchers.removeAll { $0.0 <= state.arrivals }
+            return ready
+        }
+        ready.forEach { $0.resume() }
+    }
+
     /// Returns once `count` callers have reached the gate.
     func arrived(_ count: Int) async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
@@ -162,9 +173,15 @@ final class FakePageBackend: PageBackend {
 
 extension TextureLibrary {
     /// A library over a fake back end.
-    static func fake(budget: Int = .max, _ behaviour: FakePageBackend.Behaviour = .init()) -> (TextureLibrary, FakePageBackend) {
+    static func fake(
+        budget: Int = .max, _ behaviour: FakePageBackend.Behaviour = .init(), joins: Gate? = nil
+    ) -> (TextureLibrary, FakePageBackend) {
         let backend = FakePageBackend(behaviour)
-        return (TextureLibrary(backend: backend, budget: budget), backend)
+        var onJoin: (@Sendable (TextureID) -> Void)?
+        if let joins {
+            onJoin = { _ in joins.arrive() }
+        }
+        return (TextureLibrary(backend: backend, budget: budget, onJoin: onJoin), backend)
     }
 }
 
