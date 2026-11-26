@@ -115,7 +115,7 @@ import Testing
     @Test func `E-HAR-4 an unsupported format throws unsupportedFormat`() {
         #expect(PixelFormat.allCases.filter(\.isEightBit) == [.rgba8Unorm, .bgra8Unorm])
         #expect(throws: EngineError.unsupportedFormat(.rgba16Float)) {
-            try FramePlan(frame: FrameDescription(), target: RenderTarget(width: 4, height: 4, format: .rgba16Float), options: RenderOptions()) { _ in true }
+            try FramePlan(frame: FrameDescription(), target: RenderTarget(width: 4, height: 4, format: .rgba16Float), options: RenderOptions(), table: .empty)
         }
         #expect(PixelFormat.rgba8Unorm.metal == .rgba8Unorm)
         #expect(PixelFormat.bgra8Unorm.metal == .bgra8Unorm)
@@ -128,13 +128,16 @@ import Testing
         ])
         let target = RenderTarget(width: 4, height: 4)
         #expect(throws: EngineError.missingTexture("absent")) {
-            try FramePlan(frame: frame, target: target, options: RenderOptions()) { $0 == "held" }
+            try FramePlan(frame: frame, target: target, options: RenderOptions(), table: .testing(resident: ["held": (1, 1)]))
         }
         #expect(RenderOptions().missingTexture == .throwError)
-        let plan = try FramePlan(frame: frame, target: target, options: RenderOptions(missingTexture: .fallback)) { $0 == "held" }
-        #expect(plan.draws == [
-            FramePlan.Draw(firstVertex: 0, source: .texture("held"), blend: .opaque), FramePlan.Draw(firstVertex: 6, source: .color(.magenta), blend: .opaque),
-        ])
+        let plan = try FramePlan(frame: frame, target: target, options: RenderOptions(missingTexture: .fallback), table: .testing(resident: ["held": (1, 1)]))
+        #expect(plan.draws.count == 2)
+        guard case .texture(slot: 0, _) = plan.draws[0].source else {
+            Issue.record("the held texture is not drawn from its slot: \(plan.draws[0])")
+            return
+        }
+        #expect(plan.draws[1] == FramePlan.Draw(firstVertex: 6, source: .color(.magenta), blend: .opaque))
         #expect(TextureID("held") == "held")
     }
 
@@ -143,11 +146,11 @@ import Testing
     @Test func `E-HAR-1 a target of size zero or past the maximum throws invalidTargetSize`() throws {
         for (width, height) in [(0, 4), (4, 0), (-1, 4), (4, -1), (16385, 4), (4, 16385)] {
             #expect(throws: EngineError.invalidTargetSize(width: width, height: height)) {
-                try FramePlan(frame: FrameDescription(), target: RenderTarget(width: width, height: height), options: RenderOptions()) { _ in true }
+                try FramePlan(frame: FrameDescription(), target: RenderTarget(width: width, height: height), options: RenderOptions(), table: .empty)
             }
         }
         for (width, height) in [(1, 1), (16384, 16384)] {
-            let plan = try FramePlan(frame: FrameDescription(clearColor: .red), target: RenderTarget(width: width, height: height), options: RenderOptions()) { _ in true }
+            let plan = try FramePlan(frame: FrameDescription(clearColor: .red), target: RenderTarget(width: width, height: height), options: RenderOptions(), table: .empty)
             #expect(plan.clearColor == .red)
             #expect(plan.draws.isEmpty && plan.vertices.isEmpty)
         }
@@ -167,14 +170,14 @@ import Testing
                 }
                 let frame = FrameDescription(quads: [Quad(x: 0, y: 0, width: 1, height: 1, color: .red), Quad(rect: rect, fill: .color(.red))])
                 #expect(throws: EngineError.invalidQuad(index: 1)) {
-                    try FramePlan(frame: frame, target: target, options: RenderOptions()) { _ in true }
+                    try FramePlan(frame: frame, target: target, options: RenderOptions(), table: .empty)
                 }
             }
         }
         // Finite fields whose far edge overflows are refused as well.
         let overflow = FrameDescription(quads: [Quad(x: .greatestFiniteMagnitude, y: 0, width: .greatestFiniteMagnitude, height: 1, color: .red)])
         #expect(throws: EngineError.invalidQuad(index: 0)) {
-            try FramePlan(frame: overflow, target: target, options: RenderOptions()) { _ in true }
+            try FramePlan(frame: overflow, target: target, options: RenderOptions(), table: .empty)
         }
     }
 
@@ -187,7 +190,7 @@ import Testing
             Quad(x: 0, y: 0, width: 4, height: -1, texture: "absent"),
             Quad(x: 5, y: 6, width: 1, height: 1, color: .blue),
         ])
-        let plan = try FramePlan(frame: frame, target: RenderTarget(width: 8, height: 8), options: RenderOptions()) { _ in false }
+        let plan = try FramePlan(frame: frame, target: RenderTarget(width: 8, height: 8), options: RenderOptions(), table: .empty)
         #expect(plan.draws == [
             FramePlan.Draw(firstVertex: 0, source: .color(.red), blend: .opaque), FramePlan.Draw(firstVertex: 6, source: .color(.blue), blend: .opaque),
         ])

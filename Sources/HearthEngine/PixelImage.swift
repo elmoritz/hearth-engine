@@ -27,12 +27,14 @@ public enum PixelFormat: Sendable, Hashable, CaseIterable {
     case bgra8Unorm
     /// Named for the scene attachment of D1 and D18. Not renderable through the 8-bit readback of HE-1.
     case rgba16Float
+    /// ASTC LDR 4x4: a page format, never a target. Named by `unsupportedFormat` when a device lacks it.
+    case astc4x4
 
     /// Whether a target of this format reads back into a `PixelImage` without conversion loss.
     public var isEightBit: Bool {
         switch self {
         case .rgba8Unorm, .bgra8Unorm: true
-        case .rgba16Float: false
+        case .rgba16Float, .astc4x4: false
         }
     }
 }

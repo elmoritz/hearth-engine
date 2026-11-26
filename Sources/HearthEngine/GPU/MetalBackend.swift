@@ -22,9 +22,36 @@ struct PipelineWarmup: Sendable {
 /// The Metal 3-era back end. Pipelines are built once, asynchronously and off the main thread, before the first
 /// frame (E-PSO-3); after that the set is frozen and a key outside it is an error, never a build (E-PSO-1). One
 /// encoder serves the offscreen target the harness reads back and the drawable on screen, so the golden tests
-/// prove the encode the screen gets.
+/// prove the encode the screen gets. Every texture it creates goes through `door` (E-TEX-7).
 final class MetalBackend: GPUBackend {
+    /// A frame whose commands are on the GPU.
+    struct Submitted: SubmittedFrame {
+        fileprivate let commands: MTLCommandBuffer
+        fileprivate let readback: MTLBuffer
+        fileprivate let target: RenderTarget
+        /// The plan keeps the pinned table, and with it every page the frame samples, alive until it completes.
+        let plan: FramePlan
+
+        func complete() throws(EngineError) -> PixelImage {
+            commands.waitUntilCompleted()
+            guard commands.status == .completed else {
+                // cov:allow - a committed command buffer cannot be made to fail from a test
+                throw .gpuFailure("command buffer: \(commands.error.map { "\($0)" } ?? "not completed")")
+            }
+            let byteCount = target.width * target.height * 4
+            var bytes = [UInt8](UnsafeRawBufferPointer(start: readback.contents(), count: byteCount))
+            if target.format == .bgra8Unorm {
+                for offset in stride(from: 0, to: byteCount, by: 4) {
+                    bytes.swapAt(offset, offset + 2)
+                }
+            }
+            return try PixelImage(width: target.width, height: target.height, bytes: bytes)
+        }
+    }
+
     let device: MTLDevice
+    /// The one place this device's textures are created: render targets, the scene attachment and pages.
+    let door: TextureDoor
     let capabilities: GPUCapabilities
     let library: MTLLibrary
     /// Every pipeline this backend holds, in the order they were built; `counters.pipelinesCreated` is its count.
@@ -35,9 +62,9 @@ final class MetalBackend: GPUBackend {
     var skipsFinalStage = false
 
     private let queue: MTLCommandQueue
-    private let sampler: MTLSamplerState
+    private let nearest: MTLSamplerState
+    private let filtered: MTLSamplerState
     private var pipelines: [PipelineKey: MTLRenderPipelineState]
-    private var textures: [TextureID: MTLTexture] = [:]
     private(set) var sceneTexture: MTLTexture?
 
     var deviceName: String { device.name }
@@ -46,20 +73,28 @@ final class MetalBackend: GPUBackend {
 
     init(device: MTLDevice, warmup: PipelineWarmup) throws(EngineError) {
         self.device = device
+        door = TextureDoor(device: device)
         capabilities = warmup.capabilities
         library = warmup.library
         pipelines = warmup.pipelines
         builds = []
         queue = try requireGPU("command queue") { device.makeCommandQueue() }
-        let nearest = MTLSamplerDescriptor()
-        nearest.minFilter = .nearest
-        nearest.magFilter = .nearest
-        nearest.sAddressMode = .clampToEdge
-        nearest.tAddressMode = .clampToEdge
-        sampler = try requireGPU("sampler") { device.makeSamplerState(descriptor: nearest) }
+        nearest = try requireGPU("nearest sampler") { device.makeSamplerState(descriptor: MetalBackend.sampler(.nearest)) }
+        filtered = try requireGPU("linear sampler") { device.makeSamplerState(descriptor: MetalBackend.sampler(.linear)) }
         for build in warmup.builds {
             count(build)
         }
+    }
+
+    private static func sampler(_ sampling: Sampling) -> MTLSamplerDescriptor {
+        let descriptor = MTLSamplerDescriptor()
+        let filter: MTLSamplerMinMagFilter = sampling == .linear ? .linear : .nearest
+        descriptor.minFilter = filter
+        descriptor.magFilter = filter
+        descriptor.mipFilter = sampling == .linear ? .linear : .nearest
+        descriptor.sAddressMode = .clampToEdge
+        descriptor.tAddressMode = .clampToEdge
+        return descriptor
     }
 
     /// The one place a build is counted (E-PSO-1): the warm-up's builds when the backend is made, and any later
@@ -191,31 +226,6 @@ final class MetalBackend: GPUBackend {
         return descriptor
     }
 
-    func hasTexture(_ id: TextureID) -> Bool {
-        textures[id] != nil
-    }
-
-    func setTexture(_ id: TextureID, image: PixelImage) throws(EngineError) {
-        let limit = capabilities.maxTextureSide
-        guard image.width <= limit, image.height <= limit else {
-            throw .textureTooLarge(width: image.width, height: image.height, limit: limit)
-        }
-        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .rgba8Unorm, width: image.width, height: image.height, mipmapped: false)
-        descriptor.usage = .shaderRead
-        descriptor.storageMode = .shared
-        let device = self.device
-        let texture = try requireGPU("texture '\(id.name)'") { device.makeTexture(descriptor: descriptor) }
-        image.bytes.withUnsafeBytes { raw in
-            if let base = raw.baseAddress {
-                texture.replace(
-                    region: MTLRegionMake2D(0, 0, image.width, image.height), mipmapLevel: 0,
-                    withBytes: base, bytesPerRow: image.width * 4)
-            }
-        }
-        textures[id] = texture
-    }
-
     /// A shared buffer holding the plan's vertices, or nil for a plan with none.
     func vertexBuffer(for plan: FramePlan) throws(EngineError) -> MTLBuffer? {
         guard !plan.vertices.isEmpty else { return nil }
@@ -227,14 +237,10 @@ final class MetalBackend: GPUBackend {
         }
     }
 
-    func render(_ plan: FramePlan, target: RenderTarget) throws(EngineError) -> PixelImage {
+    func submit(_ plan: FramePlan, target: RenderTarget) throws(EngineError) -> any SubmittedFrame {
         let device = self.device
         let queue = self.queue
-        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: target.format.metal, width: target.width, height: target.height, mipmapped: false)
-        descriptor.usage = .renderTarget
-        descriptor.storageMode = .private
-        let texture = try requireGPU("render target") { device.makeTexture(descriptor: descriptor) }
+        let texture = try door.make(TexturePolicy.target(target), label: "render target")
         let commands = try requireGPU("command buffer") { queue.makeCommandBuffer() }
         try encode(plan, into: texture, format: target.format, commands: commands, vertices: vertexBuffer(for: plan))
 
@@ -251,19 +257,7 @@ final class MetalBackend: GPUBackend {
             destinationBytesPerImage: byteCount)
         blit.endEncoding()
         commands.commit()
-        commands.waitUntilCompleted()
-        guard commands.status == .completed else {
-            // cov:allow - a committed command buffer cannot be made to fail from a test
-            throw .gpuFailure("command buffer: \(commands.error.map { "\($0)" } ?? "not completed")")
-        }
-
-        var bytes = [UInt8](UnsafeRawBufferPointer(start: readback.contents(), count: byteCount))
-        if target.format == .bgra8Unorm {
-            for offset in stride(from: 0, to: byteCount, by: 4) {
-                bytes.swapAt(offset, offset + 2)
-            }
-        }
-        return try PixelImage(width: target.width, height: target.height, bytes: bytes)
+        return Submitted(commands: commands, readback: readback, target: target, plan: plan)
     }
 
     /// Encodes one frame into `target` (an offscreen texture or a drawable's), in this device's pass layout.
@@ -303,15 +297,23 @@ final class MetalBackend: GPUBackend {
             encoder.setVertexBuffer(vertices, offset: vertexOffset, index: 0)
             var targetSize = size
             encoder.setVertexBytes(&targetSize, length: MemoryLayout<SIMD2<Float>>.stride, index: 1)
-            encoder.setFragmentSamplerState(sampler, index: 0)
+            encoder.setFragmentSamplerState(nearest, index: 0)
+            encoder.setFragmentSamplerState(filtered, index: 1)
             for draw in plan.draws {
                 try bind(.scene(draw.source, blend: draw.blend, layout: layout, targetFormat: format), on: encoder)
                 switch draw.source {
                 case .color(let color):
                     var value = SIMD4<Float>(Float(color.r), Float(color.g), Float(color.b), Float(color.a)) / 255
                     encoder.setFragmentBytes(&value, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
-                case .texture(let id):
-                    encoder.setFragmentTexture(textures[id], index: 0)
+                case .texture(let slot, let textured):
+                    guard let page = plan.table.slots[slot]?.page as? MetalPage else {
+                        // cov:allow - a plan names only resident slots, and only Metal pages reach this back end
+                        encoder.endEncoding()
+                        throw .gpuFailure("texture slot \(slot) is not a Metal page")
+                    }
+                    var uniforms = ShaderTexturedDraw(textured)
+                    encoder.setFragmentTexture(page.texture, index: 0)
+                    encoder.setFragmentBytes(&uniforms, length: MemoryLayout<ShaderTexturedDraw>.stride, index: 0)
                 }
                 encoder.drawPrimitives(type: .triangle, vertexStart: draw.firstVertex, vertexCount: FramePlan.verticesPerQuad)
                 frame.draws += 1
@@ -349,18 +351,7 @@ final class MetalBackend: GPUBackend {
         if let sceneTexture, sceneTexture.width == width, sceneTexture.height == height {
             return sceneTexture
         }
-        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: PassLayout.sceneFormat.metal, width: width, height: height, mipmapped: false)
-        switch layout {
-        case .singlePass:
-            descriptor.usage = .renderTarget
-            descriptor.storageMode = .memoryless
-        case .twoPass:
-            descriptor.usage = [.renderTarget, .shaderRead]
-            descriptor.storageMode = .private
-        }
-        let device = self.device
-        let made = try requireGPU("scene attachment") { device.makeTexture(descriptor: descriptor) }
+        let made = try door.make(TexturePolicy.scene(width: width, height: height, layout: layout), label: "scene attachment")
         sceneTexture = made
         return made
     }
@@ -382,12 +373,31 @@ final class MetalBackend: GPUBackend {
     }
 }
 
+/// `TexturedDraw` in `Quad.metal`'s layout.
+struct ShaderTexturedDraw {
+    var clampMin: SIMD2<Float>
+    var clampMax: SIMD2<Float>
+    var lod: Float
+    var linear: UInt32
+    var multiplyAlpha: UInt32
+    var unused: UInt32 = 0
+
+    init(_ draw: FramePlan.TexturedDraw) {
+        clampMin = draw.clampMin
+        clampMax = draw.clampMax
+        lod = draw.lod
+        linear = draw.linear ? 1 : 0
+        multiplyAlpha = draw.multiplyAlpha ? 1 : 0
+    }
+}
+
 extension PixelFormat {
     var metal: MTLPixelFormat {
         switch self {
         case .rgba8Unorm: .rgba8Unorm
         case .bgra8Unorm: .bgra8Unorm
         case .rgba16Float: .rgba16Float
+        case .astc4x4: .astc_4x4_ldr
         }
     }
 }

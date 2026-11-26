@@ -4,7 +4,8 @@ import QuartzCore
 
 /// The on-screen half of the Metal back end: plans a frame, encodes it into the drawable with the same encoder as
 /// the offscreen path, presents and commits. Vertices go through a ring of three buffers, one per frame in flight;
-/// nothing waits for the GPU (`research/performance-and-power.md` 2).
+/// nothing waits for the GPU (`research/performance-and-power.md` 2). Each frame pins the texture table of
+/// `textures` when its plan is built and holds it until its command buffer completes (E-TEX-10).
 @MainActor
 final class MetalFrameSubmitter: FrameSubmitter {
     /// The drawable's format (`MetalLayerSurface.pixelFormat`), the only target format the loop warms.
@@ -12,18 +13,22 @@ final class MetalFrameSubmitter: FrameSubmitter {
 
     let backend: MetalBackend
     let options: RenderOptions
+    /// The textures frames on screen sample.
+    let textures: TextureLibrary
     var onCompletion: ((SubmissionID, CommandBufferOutcome) -> Void)?
 
     private let queue: MTLCommandQueue
     private var ring: [MTLBuffer?] = Array(repeating: nil, count: FrameLoop.maximumInFlight)
     private var next = 0
-    private var buffers: [SubmissionID: MTLCommandBuffer] = [:]
+    private var buffers: [SubmissionID: (commands: MTLCommandBuffer, plan: FramePlan)] = [:]
 
     var maxTextureSide: Int { backend.capabilities.maxTextureSide }
 
-    init(backend: MetalBackend, options: RenderOptions) throws(EngineError) {
+    init(backend: MetalBackend, options: RenderOptions, textureBudget: Int = .max) throws(EngineError) {
         self.backend = backend
         self.options = options
+        let pages = try MetalPageBackend(door: backend.door, maxTextureSide: backend.capabilities.maxTextureSide)
+        textures = TextureLibrary(backend: pages, budget: textureBudget)
         let device = backend.device
         queue = try requireGPU("command queue") { device.makeCommandQueue() }
     }
@@ -34,10 +39,9 @@ final class MetalFrameSubmitter: FrameSubmitter {
         }
         let texture = metal.drawable.texture
         let target = RenderTarget(width: texture.width, height: texture.height, format: MetalFrameSubmitter.drawableFormat)
-        let backend = self.backend
-        let plan = try FramePlan(frame: frame, target: target, options: options, maxTextureSide: maxTextureSide) {
-            backend.hasTexture($0)
-        }
+        let plan = try FramePlan(
+            frame: frame, target: target, options: options, maxTextureSide: maxTextureSide,
+            table: textures.pin(naming: FramePlan.named(frame)))
         let slot = next % ring.count
         let vertices = try vertexBuffer(for: plan, slot: slot)
         let queue = self.queue
@@ -54,13 +58,13 @@ final class MetalFrameSubmitter: FrameSubmitter {
             let outcome = CommandBufferOutcome(status: buffer.status, error: buffer.error)
             Task { @MainActor in self?.finished(id, outcome) }
         }
-        buffers[id] = commands
+        buffers[id] = (commands, plan)
         commands.commit()
         return id
     }
 
     func waitUntilScheduled(_ id: SubmissionID) {
-        buffers[id]?.waitUntilScheduled()
+        buffers[id]?.commands.waitUntilScheduled()
     }
 
     private func finished(_ id: SubmissionID, _ outcome: CommandBufferOutcome) {

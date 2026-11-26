@@ -23,6 +23,19 @@ public enum EngineError: Error, Sendable, Equatable, CustomStringConvertible {
     case invalidSceneFile(path: String, reason: String)
     /// A scene file of a version this build does not read (`SceneFile.supportedVersions`).
     case unsupportedSceneVersion(Int)
+    /// A texture container that breaks the KTX2 subset of D6, with the field at fault.
+    case malformedContainer(ContainerFault)
+    /// A texture page wider or taller than `TextureContainer.maximumPageDimension` (D18, E-TEX-9).
+    case texturePageTooLarge(width: Int, height: Int)
+    /// A page larger than the whole texture budget, or one that does not fit beside textures that cannot be
+    /// evicted (pending loads) (E-MEM-1).
+    case textureOverBudget(id: TextureID, bytes: Int, budget: Int)
+    /// A frame names a region the texture does not have and the caller did not ask for a fallback.
+    case missingRegion(TextureID, String)
+    /// A texture descriptor the policy refuses (E-TEX-7, E-TEX-9). The text names the reason.
+    case textureDescriptorRefused(String)
+    /// A texture source that could not be read. The text names it.
+    case unreadableAsset(String)
 
     public var description: String {
         switch self {
@@ -48,6 +61,18 @@ public enum EngineError: Error, Sendable, Equatable, CustomStringConvertible {
             "invalid scene file at \(path): \(reason)"
         case .unsupportedSceneVersion(let version):
             "unsupported scene file version \(version)"
+        case .malformedContainer(let fault):
+            "malformed texture container: \(fault)"
+        case .texturePageTooLarge(let width, let height):
+            "texture page \(width)x\(height) is larger than \(TextureContainer.maximumPageDimension) on a side"
+        case .textureOverBudget(let id, let bytes, let budget):
+            "texture '\(id.name)' needs \(bytes) bytes; the budget is \(budget)"
+        case .missingRegion(let id, let name):
+            "texture '\(id.name)' has no region '\(name)'"
+        case .textureDescriptorRefused(let why):
+            "texture descriptor refused: \(why)"
+        case .unreadableAsset(let what):
+            "unreadable asset: \(what)"
         }
     }
 }

@@ -1,0 +1,288 @@
+import Foundation
+import os
+
+/// Where a texture container comes from.
+public enum TextureSource: Sendable, Hashable {
+    /// A file, read (memory-mapped) off the caller's thread. Only the URL is kept after the load.
+    case file(URL)
+    /// Bytes the caller already holds. They are dropped once the page is resident; nothing keeps a copy.
+    case bytes(Data)
+}
+
+/// What the library knows about a loaded texture.
+public struct TextureInfo: Sendable, Hashable {
+    public let id: TextureID
+    public let width: Int
+    public let height: Int
+    public let levelCount: Int
+    public let encoding: TextureEncoding
+    public let colorSpace: TextureColorSpace
+    public let alpha: TextureAlpha
+    public let regions: [String: TextureRegion]
+    /// `MTLTexture.allocatedSize` of the page: what the budget counts.
+    public let bytes: Int
+}
+
+/// The library's accounting (E-MEM-1).
+public struct TextureUsage: Sendable, Hashable {
+    /// Bytes allocated for pages: residents plus pages of loads still uploading.
+    public let bytes: Int
+    public let budget: Int
+    public let residentCount: Int
+    public let pendingCount: Int
+}
+
+/// A named group of textures to load before they are needed, with progress (E-TEX-8).
+public struct TextureSet: Sendable, Hashable {
+    public struct Member: Sendable, Hashable {
+        public var id: TextureID
+        public var source: TextureSource
+
+        public init(_ id: TextureID, _ source: TextureSource) {
+            self.id = id
+            self.source = source
+        }
+    }
+
+    public var name: String
+    public var members: [Member]
+
+    public init(name: String, members: [Member]) {
+        self.name = name
+        self.members = members
+    }
+}
+
+/// The outcome of a preload: which members are resident when it returns and which failed, by id.
+public struct PreloadResult: Sendable, Equatable {
+    public let resident: [TextureID]
+    public let failures: [TextureID: EngineError]
+}
+
+/// How much a memory warning releases.
+public enum PurgeLevel: Sendable, Hashable {
+    /// Every resident texture the last frame did not name.
+    case unused
+    /// Every resident texture. The next frame draws placeholders (or nothing) until they are loaded again.
+    case all
+}
+
+/// The registry of every texture the engine samples (pitfall 1.4): created, accounted, evicted, replaced and
+/// released here.
+///
+/// Loads run off the caller's thread; a frame never waits for one. A texture that is pending, evicted, purged or
+/// failed is *non-resident*: frames draw nothing or the caller's placeholder for it (E-TEX-5). `TextureID` is the
+/// handle and stays valid across all of that, including `replace` (D20). The engine observes no memory
+/// notification: the host calls `purge` on a warning (E-MEM-3).
+public final class TextureLibrary: Sendable {
+    private struct State: Sendable {
+        var registry: TextureRegistry
+        var inFlight: [TextureID: (token: UInt64, task: Task<TextureInfo, any Error>)] = [:]
+    }
+
+    let backend: any PageBackend
+    private let state: OSAllocatedUnfairLock<State>
+
+    init(backend: any PageBackend, budget: Int) {
+        self.backend = backend
+        state = OSAllocatedUnfairLock(initialState: State(registry: TextureRegistry(budget: max(0, budget))))
+    }
+
+    /// Loads `id` from `source` unless it is resident already, and returns when the page can be drawn. Two loads
+    /// of one id share one upload. Throws the container's error, `unreadableAsset`, `texturePageTooLarge`,
+    /// `unsupportedFormat`, `textureOverBudget` or `gpuFailure`; the id then stays known and non-resident.
+    @concurrent
+    public func load(_ id: TextureID, from source: TextureSource) async throws(EngineError) -> TextureInfo {
+        try await run(id, source, kind: .load)
+    }
+
+    /// Replaces what `id` holds at the next frame boundary (D20). Frames already pinned keep the old page, which
+    /// is released when the last of them finishes; the next frame uses the new one. A failed replacement throws
+    /// and keeps the old resource (E-TEX-11). Throws `missingTexture` for an id the library does not know.
+    @concurrent
+    public func replace(_ id: TextureID, with source: TextureSource) async throws(EngineError) -> TextureInfo {
+        try await run(id, source, kind: .replace)
+    }
+
+    /// Forgets `id` and releases its page once no frame holds it. An unknown id is ignored; a load still running
+    /// for it lands nowhere.
+    public func unload(_ id: TextureID) {
+        state.withLock { $0.registry.unload(id) }
+    }
+
+    /// Loads every member, reporting progress from 0 to 1 (settled members over members; a failed member
+    /// settles) and returning once. Members already resident are not uploaded again; a member listed twice is
+    /// loaded once.
+    @concurrent
+    public func preload(_ set: TextureSet, onProgress: @Sendable (Double) -> Void) async -> PreloadResult {
+        var seen = Set<TextureID>()
+        let members = set.members.filter { seen.insert($0.id).inserted }
+        onProgress(0)
+        var failures = [TextureID: EngineError]()
+        for (index, member) in members.enumerated() {
+            do {
+                _ = try await load(member.id, from: member.source)
+            } catch {
+                failures[member.id] = error
+            }
+            onProgress(Double(index + 1) / Double(members.count))
+        }
+        if members.isEmpty {
+            onProgress(1)
+        }
+        let resident = state.withLock { state in members.map(\.id).filter { state.registry.resident($0) != nil } }
+        return PreloadResult(resident: resident, failures: failures)
+    }
+
+    /// Releases resident pages and returns the bytes released. Purged textures come back through `load`.
+    @discardableResult
+    public func purge(_ level: PurgeLevel) -> Int {
+        state.withLock { $0.registry.purge(level == .all ? .all : .unused) }
+    }
+
+    public var usage: TextureUsage {
+        state.withLock { state in
+            let registry = state.registry
+            return TextureUsage(
+                bytes: registry.bytes, budget: registry.budget, residentCount: registry.residentCount,
+                pendingCount: registry.pendingCount)
+        }
+    }
+
+    /// The info of `id` while it is resident.
+    public func info(_ id: TextureID) -> TextureInfo? {
+        state.withLock { $0.registry.resident(id)?.info }
+    }
+
+    // MARK: Frames
+
+    /// The table a frame reads. Records the use of `ids` for LRU order; publishes nothing.
+    func pin(naming ids: Set<TextureID>) -> TextureTable {
+        state.withLock { $0.registry.pin(naming: ids) }
+    }
+
+    /// How many tables were published (a probe: an idle frame publishes none).
+    var publishes: Int { state.withLock { $0.registry.publishes } }
+
+    /// A copy of the registry, for tests.
+    var registry: TextureRegistry { state.withLock { $0.registry } }
+
+    // MARK: Loading
+
+    private func locked<T: Sendable>(_ body: @Sendable (inout State) throws(EngineError) -> T) throws(EngineError) -> T {
+        let result: Result<T, EngineError> = state.withLock { state in
+            Result { () throws(EngineError) -> T in try body(&state) }
+        }
+        return try result.get()
+    }
+
+    private func run(_ id: TextureID, _ source: TextureSource, kind: TextureRegistry.Kind) async throws(EngineError) -> TextureInfo {
+        let url: URL? = if case .file(let url) = source { url } else { nil }
+        enum Next: Sendable {
+            case done(TextureInfo)
+            case join(Task<TextureInfo, any Error>)
+        }
+        let next = try locked { state throws(EngineError) -> Next in
+            switch try state.registry.begin(id, sourceURL: url, kind: kind) {
+            case .resident(let info):
+                return .done(info)
+            case .pending:
+                guard let running = state.inFlight[id] else {
+                    // cov:allow - a pending entry always has its task registered in the same lock
+                    throw .gpuFailure("load of '\(id.name)' pending without a task")
+                }
+                return .join(running.task)
+            case .start(let token):
+                let task = Task<TextureInfo, any Error> { try await self.perform(id, source, token: token) }
+                state.inFlight[id] = (token, task)
+                return .join(task)
+            }
+        }
+        switch next {
+        case .done(let info):
+            return info
+        case .join(let task):
+            do {
+                return try await task.value
+            } catch let error as EngineError {
+                throw error
+            } catch {
+                // cov:allow - perform throws only EngineError
+                throw .gpuFailure("load of '\(id.name)': \(error)")
+            }
+        }
+    }
+
+    private func perform(_ id: TextureID, _ source: TextureSource, token: UInt64) async throws(EngineError) -> TextureInfo {
+        defer {
+            state.withLock { state in
+                if state.inFlight[id]?.token == token {
+                    state.inFlight[id] = nil
+                }
+            }
+        }
+        do {
+            let container = try TextureContainer(data: try TextureLibrary.read(source))
+            let page = try makePage(for: container)
+            let info = TextureLibrary.makeInfo(id, container, page)
+            guard try locked({ (state) throws(EngineError) -> Bool in try state.registry.admit(id, token: token, bytes: page.allocatedSize) }) else {
+                return info
+            }
+            try await backend.upload(container, to: page)
+            let resident = ResidentTexture(page: page, info: info)
+            _ = state.withLock { $0.registry.complete(id, token: token, resident) }
+            return info
+        } catch {
+            state.withLock { $0.registry.fail(id, token: token, error) }
+            throw error
+        }
+    }
+
+    /// The synchronous path of `OffscreenRenderer.setTexture(_:image:)`: the same page, accounting and staging
+    /// upload as a file, blocking the caller.
+    func install(_ id: TextureID, _ container: TextureContainer) throws(EngineError) {
+        guard case .start(let token) = try locked({ (state) throws(EngineError) -> TextureRegistry.Begin in try state.registry.begin(id, sourceURL: nil, kind: .install) }) else {
+            // cov:allow - install always starts
+            return
+        }
+        do {
+            let page = try makePage(for: container)
+            guard try locked({ (state) throws(EngineError) -> Bool in try state.registry.admit(id, token: token, bytes: page.allocatedSize) }) else {
+                // cov:allow - nothing supersedes a synchronous install while it holds the caller
+                return
+            }
+            try backend.uploadAndWait(container, to: page)
+            _ = state.withLock { $0.registry.complete(id, token: token, ResidentTexture(page: page, info: TextureLibrary.makeInfo(id, container, page))) }
+        } catch {
+            state.withLock { $0.registry.fail(id, token: token, error) }
+            throw error
+        }
+    }
+
+    private func makePage(for container: TextureContainer) throws(EngineError) -> any TexturePage {
+        if container.encoding == .astc4x4, !backend.supportsASTC {
+            throw .unsupportedFormat(.astc4x4)
+        }
+        return try backend.makePage(TexturePolicy.page(for: container))
+    }
+
+    private static func read(_ source: TextureSource) throws(EngineError) -> Data {
+        switch source {
+        case .bytes(let data):
+            return data
+        case .file(let url):
+            do {
+                return try Data(contentsOf: url, options: .mappedIfSafe)
+            } catch {
+                throw .unreadableAsset("\(url.path): \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private static func makeInfo(_ id: TextureID, _ container: TextureContainer, _ page: any TexturePage) -> TextureInfo {
+        TextureInfo(
+            id: id, width: container.width, height: container.height, levelCount: page.levelCount,
+            encoding: container.encoding, colorSpace: container.colorSpace, alpha: container.alpha,
+            regions: container.regions, bytes: page.allocatedSize)
+    }
+}

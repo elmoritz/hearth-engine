@@ -1,15 +1,28 @@
 /// The one GPU boundary (invariant 4, Decisions D4). Everything above it is plain Swift values; everything
-/// below it is one graphics API. A Metal 4 back end would be a second conformer.
+/// below it is one graphics API. A Metal 4 back end would be a second conformer. Textures cross it as
+/// `PageBackend` and `TexturePage`.
 protocol GPUBackend: AnyObject {
     var deviceName: String { get }
     /// What the device offers after restrictions; it decides the pass layout and the texture limit.
     var capabilities: GPUCapabilities { get }
     /// What the last frame did, and how many pipelines were ever built.
     var counters: GPUCounters { get }
-    func hasTexture(_ id: TextureID) -> Bool
-    func setTexture(_ id: TextureID, image: PixelImage) throws(EngineError)
+    /// Encodes a validated plan into a fresh private target, commits it and returns without waiting.
+    func submit(_ plan: FramePlan, target: RenderTarget) throws(EngineError) -> any SubmittedFrame
+}
+
+extension GPUBackend {
     /// Draws a validated plan into a fresh private target and reads it back as RGBA8, top row first.
-    func render(_ plan: FramePlan, target: RenderTarget) throws(EngineError) -> PixelImage
+    func render(_ plan: FramePlan, target: RenderTarget) throws(EngineError) -> PixelImage {
+        try submit(plan, target: target).complete()
+    }
+}
+
+/// A frame on the GPU. It holds its plan, and so the pages it samples, until it is complete.
+protocol SubmittedFrame {
+    var plan: FramePlan { get }
+    /// Waits for the GPU and reads the target back as RGBA8, top row first.
+    func complete() throws(EngineError) -> PixelImage
 }
 
 /// Counts for audits and the PERF probes (test rule 10).

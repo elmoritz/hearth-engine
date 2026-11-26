@@ -1,12 +1,31 @@
+import Foundation
+
 /// A validated frame, ready for any GPU back end: what to clear with, the vertices and one draw per visible quad,
 /// opaque draws first.
 ///
-/// Building a plan is pure, so every refusal (target size, format, a quad that is not finite, a missing texture)
-/// is decided on the CPU, before a Metal call exists that validation could object to.
-struct FramePlan: Equatable {
+/// Building a plan is pure, so every refusal (target size, format, a quad that is not finite, a missing texture
+/// or region) is decided on the CPU, before a Metal call exists that validation could object to. A plan reads one
+/// pinned `TextureTable` and nothing else, and resolves each `TextureID` once to a slot (no string lookup in the
+/// back end).
+struct FramePlan {
     enum Source: Equatable {
         case color(RGBA8)
-        case texture(TextureID)
+        case texture(slot: Int, TexturedDraw)
+
+        /// A textured source, for what depends only on the kind of source (the pipeline key).
+        static let anyTexture = Source.texture(
+            slot: 0, TexturedDraw(clampMin: .zero, clampMax: .one, lod: 0, linear: false, multiplyAlpha: false))
+    }
+
+    /// Per-draw sampling data (per instance once quads are batched, #6): one textured path for every texture.
+    struct TexturedDraw: Equatable {
+        /// The uv rectangle sampling is clamped to: the region inset by half a texel of the coarsest level read.
+        var clampMin: SIMD2<Float>
+        var clampMax: SIMD2<Float>
+        /// The level of detail, from the scale, clamped to `0...maxLevel` of the region.
+        var lod: Float
+        var linear: Bool
+        var multiplyAlpha: Bool
     }
 
     struct Draw: Equatable {
@@ -20,16 +39,30 @@ struct FramePlan: Equatable {
     static let floatsPerVertex = 4
     static let verticesPerQuad = 6
 
+    let table: TextureTable
     var clearColor: RGBA8
     var vertices: [Float] = []
     var draws: [Draw] = []
+    /// Known textures the frame named that were not resident, in the order first named. The frame loop (#9)
+    /// decides whether to load them.
+    var nonResident: [TextureID] = []
+
+    /// The ids `frame` names: what a pin records as used.
+    static func named(_ frame: FrameDescription) -> Set<TextureID> {
+        Set(frame.quads.compactMap { quad in
+            switch quad.fill {
+            case .color: nil
+            case .texture(let id), .region(let id, _, _): id
+            }
+        })
+    }
 
     init(
         frame: FrameDescription,
         target: RenderTarget,
         options: RenderOptions,
         maxTextureSide: Int = PixelImage.maximumDimension,
-        hasTexture: (TextureID) -> Bool
+        table: TextureTable
     ) throws(EngineError) {
         let sides = 1...Swift.min(maxTextureSide, PixelImage.maximumDimension)
         guard sides.contains(target.width), sides.contains(target.height) else {
@@ -38,14 +71,12 @@ struct FramePlan: Equatable {
         guard target.format.isEightBit else {
             throw .unsupportedFormat(target.format)
         }
+        self.table = table
         clearColor = frame.clearColor
         var blended = false
         for (index, quad) in frame.quads.enumerated() {
-            let left = quad.rect.x
-            let top = quad.rect.y
-            let right = left + quad.rect.width
-            let bottom = top + quad.rect.height
-            guard left.isFinite, top.isFinite, right.isFinite, bottom.isFinite else {
+            let rect = quad.rect
+            guard rect.x.isFinite, rect.y.isFinite, (rect.x + rect.width).isFinite, (rect.y + rect.height).isFinite else {
                 throw .invalidQuad(index: index)
             }
             // The order rule is on the description, not on what is visible: a culled quad breaks it too.
@@ -53,29 +84,126 @@ struct FramePlan: Equatable {
                 throw .opaqueAfterBlended(index: index)
             }
             blended = blended || quad.blend != .opaque
-            guard quad.rect.width > 0, quad.rect.height > 0 else { continue }
-            let source: Source
+            guard rect.width > 0, rect.height > 0 else { continue }
+            let blend = quad.blend
             switch quad.fill {
             case .color(let color):
-                source = .color(color)
+                append(rect, color: color, blend)
             case .texture(let id):
-                if hasTexture(id) {
-                    source = .texture(id)
-                } else if options.missingTexture == .fallback {
-                    source = .color(RenderOptions.fallbackColor)
-                } else {
-                    throw .missingTexture(id)
+                guard let (slot, resident) = try resolve(id, rect, blend, options) else { continue }
+                let page = TextureRegion(name: "", x: 0, y: 0, width: resident.info.width, height: resident.info.height)
+                append(rect, slot: slot, resident.info, page, .nearest, blend, options)
+            case .region(let id, let name, let sampling):
+                guard let (slot, resident) = try resolve(id, rect, blend, options) else { continue }
+                guard let region = resident.info.regions[name] else {
+                    guard options.missingTexture == .fallback else { throw .missingRegion(id, name) }
+                    append(rect, color: RenderOptions.fallbackColor, blend)
+                    continue
                 }
+                append(rect, slot: slot, resident.info, region, sampling, blend, options)
             }
-            draws.append(Draw(firstVertex: vertices.count / FramePlan.floatsPerVertex, source: source, blend: quad.blend))
-            vertices += [
-                left, top, 0, 0,
-                right, top, 1, 0,
-                left, bottom, 0, 1,
-                right, top, 1, 0,
-                right, bottom, 1, 1,
-                left, bottom, 0, 1,
-            ]
         }
+    }
+
+    /// The resident texture of `id`, or `nil` after drawing what the options say for a missing or non-resident one.
+    private mutating func resolve(
+        _ id: TextureID, _ rect: PixelRect, _ blend: Quad.Blend, _ options: RenderOptions
+    ) throws(EngineError) -> (Int, ResidentTexture)? {
+        switch table.lookup(id) {
+        case .resident(let slot, let resident):
+            return (slot, resident)
+        case .nonResident:
+            if !nonResident.contains(id) {
+                nonResident.append(id)
+            }
+            if case .placeholder(let color) = options.nonResident {
+                append(rect, color: color, blend)
+            }
+            return nil
+        case .unknown:
+            guard options.missingTexture == .fallback else { throw .missingTexture(id) }
+            append(rect, color: RenderOptions.fallbackColor, blend)
+            return nil
+        }
+    }
+
+    private mutating func append(_ rect: PixelRect, color: RGBA8, _ blend: Quad.Blend) {
+        draws.append(Draw(firstVertex: vertices.count / FramePlan.floatsPerVertex, source: .color(color), blend: blend))
+        appendQuad(left: rect.x, top: rect.y, right: rect.x + rect.width, bottom: rect.y + rect.height, uv: (0, 0, 1, 1))
+    }
+
+    private mutating func append(
+        _ rect: PixelRect, slot: Int, _ info: TextureInfo, _ region: TextureRegion, _ sampling: Sampling,
+        _ blend: Quad.Blend, _ options: RenderOptions
+    ) {
+        let geometry = FramePlan.geometry(rect, info, region, sampling, regionClamp: options.controls.regionClamp)
+        draws.append(Draw(
+            firstVertex: vertices.count / FramePlan.floatsPerVertex, source: .texture(slot: slot, geometry.draw), blend: blend))
+        appendQuad(left: geometry.left, top: geometry.top, right: geometry.right, bottom: geometry.bottom, uv: geometry.uv)
+    }
+
+    private mutating func appendQuad(left: Float, top: Float, right: Float, bottom: Float, uv: (Float, Float, Float, Float)) {
+        let (u0, v0, u1, v1) = uv
+        vertices += [
+            left, top, u0, v0,
+            right, top, u1, v0,
+            left, bottom, u0, v1,
+            right, top, u1, v0,
+            right, bottom, u1, v1,
+            left, bottom, u0, v1,
+        ]
+    }
+
+    struct Geometry: Equatable {
+        var left: Float
+        var top: Float
+        var right: Float
+        var bottom: Float
+        /// u0, v0, u1, v1: the region's rectangle over the page.
+        var uv: (Float, Float, Float, Float)
+        var draw: TexturedDraw
+
+        static func == (a: Geometry, b: Geometry) -> Bool {
+            a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom && a.uv == b.uv
+                && a.draw == b.draw
+        }
+    }
+
+    /// Where a region lands in `rect` and how it is sampled. `rect` is the cell's full canvas: a trimmed region
+    /// draws into the part its trim describes. The level of detail is computed here from the canvas size, so a
+    /// trimmed cell and its full-canvas original get the same level (E-TEX-4).
+    static func geometry(
+        _ rect: PixelRect, _ info: TextureInfo, _ region: TextureRegion, _ sampling: Sampling, regionClamp: Bool
+    ) -> Geometry {
+        let canvasWidth = Float(region.trim?.sourceWidth ?? region.width)
+        let canvasHeight = Float(region.trim?.sourceHeight ?? region.height)
+        var left = rect.x
+        var top = rect.y
+        var right = rect.x + rect.width
+        var bottom = rect.y + rect.height
+        if let trim = region.trim {
+            left = rect.x + rect.width * Float(trim.offsetX) / canvasWidth
+            top = rect.y + rect.height * Float(trim.offsetY) / canvasHeight
+            right = rect.x + rect.width * Float(trim.offsetX + region.width) / canvasWidth
+            bottom = rect.y + rect.height * Float(trim.offsetY + region.height) / canvasHeight
+        }
+        let pageWidth = Float(info.width)
+        let pageHeight = Float(info.height)
+        let maxLevel = TextureContainer.maxLevel(of: region, width: info.width, height: info.height, levelCount: info.levelCount)
+        let scale = max(canvasWidth / rect.width, canvasHeight / rect.height)
+        let lod = min(max(log2(scale), 0), Float(maxLevel))
+        let inset = 0.5 * Float(1 << Int(lod.rounded(.up)))
+        let x = Float(region.x)
+        let y = Float(region.y)
+        let w = Float(region.width)
+        let h = Float(region.height)
+        let draw = TexturedDraw(
+            clampMin: regionClamp ? SIMD2((x + inset) / pageWidth, (y + inset) / pageHeight) : SIMD2(0, 0),
+            clampMax: regionClamp ? SIMD2((x + w - inset) / pageWidth, (y + h - inset) / pageHeight) : SIMD2(1, 1),
+            lod: lod, linear: sampling == .linear,
+            multiplyAlpha: TexturePolicy.sampling(info.encoding, info.colorSpace, info.alpha).multiplyAlpha)
+        return Geometry(
+            left: left, top: top, right: right, bottom: bottom,
+            uv: (x / pageWidth, y / pageHeight, (x + w) / pageWidth, (y + h) / pageHeight), draw: draw)
     }
 }

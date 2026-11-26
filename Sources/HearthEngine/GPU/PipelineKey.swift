@@ -46,7 +46,7 @@ struct PipelineKey: Sendable, Hashable, CustomStringConvertible {
             if !keys.contains(key) { keys.append(key) }
         }
         for format in targetFormats {
-            for source in [FramePlan.Source.color(.clear), .texture("")] {
+            for source in [FramePlan.Source.color(.clear), .anyTexture] {
                 for blend in Quad.Blend.allCases {
                     add(scene(source, blend: blend, layout: layout, targetFormat: format))
                 }

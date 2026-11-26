@@ -26,16 +26,30 @@ public struct PixelRect: Sendable, Hashable {
     }
 }
 
-/// An axis-aligned rectangle filled with a colour or with a whole texture.
+/// How a texture is filtered.
+public enum Sampling: Sendable, Hashable, CaseIterable {
+    /// Nearest texel, nearest level.
+    case nearest
+    /// Linear within a level and between levels (trilinear).
+    case linear
+}
+
+/// An axis-aligned rectangle filled with a colour, a whole texture or a named region of one.
 ///
-/// Values are written verbatim (no colour space: Decisions D1 is open and the colour pipeline owns it). A pixel
-/// is covered when its centre lies inside the rectangle. A quad whose width or height is not positive covers
+/// Values are written verbatim (no colour space: Decisions D1 is open and the colour pipeline owns it). A texture
+/// leaves the sampling stage premultiplied as its flags say (`TexturePolicy.sampling`, provisional until HE-3). A
+/// pixel is covered when its centre lies inside the rectangle. A quad whose width or height is not positive covers
 /// nothing. `blend` says how it meets what is under it (E-PASS-3).
 public struct Quad: Sendable, Hashable {
     public enum Fill: Sendable, Hashable {
         case color(RGBA8)
         /// The whole texture, stretched over the rectangle with nearest sampling.
         case texture(TextureID)
+        /// The named region of a texture, stretched over the rectangle. The level of detail follows the scale and
+        /// stops at the deepest level the region is aligned to; sampling never reaches a texel outside the
+        /// region (E-TEX-3). A trimmed region draws into the part of the rectangle its trim describes, so the
+        /// rectangle is the cell's full canvas (E-TEX-4).
+        case region(TextureID, String, Sampling)
     }
 
     /// How a quad is written. Opaque quads come first in a frame (the ground), blended ones after.
@@ -62,6 +76,15 @@ public struct Quad: Sendable, Hashable {
 
     public init(x: Float, y: Float, width: Float, height: Float, texture: TextureID, blend: Blend = .opaque) {
         self.init(rect: PixelRect(x: x, y: y, width: width, height: height), fill: .texture(texture), blend: blend)
+    }
+
+    public init(
+        x: Float, y: Float, width: Float, height: Float, texture: TextureID, region: String, sampling: Sampling = .linear,
+        blend: Blend = .opaque
+    ) {
+        self.init(
+            rect: PixelRect(x: x, y: y, width: width, height: height), fill: .region(texture, region, sampling),
+            blend: blend)
     }
 }
 
@@ -103,9 +126,27 @@ public struct RenderOptions: Sendable, Hashable {
     /// The colour of a quad whose texture is missing, when the caller asked for the fallback.
     public static let fallbackColor = RGBA8.magenta
 
-    public var missingTexture: MissingTexture
+    /// What a quad shows while its texture is known but not resident: pending, evicted, purged or failed (E-TEX-5).
+    public enum NonResident: Sendable, Hashable {
+        /// The quad draws nothing. The default.
+        case drawNothing
+        /// The quad is filled with this colour.
+        case placeholder(RGBA8)
+    }
 
-    public init(missingTexture: MissingTexture = .throwError) {
+    /// Switches for negative controls. The defaults are the product.
+    struct Controls: Sendable, Hashable {
+        /// Clamp sampling to the region (E-TEX-3). Off only in that test's control.
+        var regionClamp = true
+    }
+
+    /// Applies to unknown textures and unknown regions.
+    public var missingTexture: MissingTexture
+    public var nonResident: NonResident
+    var controls = Controls()
+
+    public init(missingTexture: MissingTexture = .throwError, nonResident: NonResident = .drawNothing) {
         self.missingTexture = missingTexture
+        self.nonResident = nonResident
     }
 }

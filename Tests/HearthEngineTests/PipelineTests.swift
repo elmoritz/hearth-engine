@@ -24,9 +24,8 @@ import Testing
 
     static func render(_ backend: MetalBackend, _ frame: FrameDescription, width: Int, height: Int) throws -> PixelImage {
         let target = RenderTarget(width: width, height: height)
-        let plan = try FramePlan(frame: frame, target: target, options: RenderOptions(), maxTextureSide: backend.capabilities.maxTextureSide) {
-            backend.hasTexture($0)
-        }
+        let plan = try FramePlan(
+            frame: frame, target: target, options: RenderOptions(), maxTextureSide: backend.capabilities.maxTextureSide, table: .empty)
         return try backend.render(plan, target: target)
     }
 
@@ -135,7 +134,7 @@ import Testing
         for layout in PassLayout.allCases {
             let set = Set(PipelineKey.precompiled(layout: layout))
             for format in PipelineKey.targetFormats {
-                for source in [FramePlan.Source.color(.red), .texture("any")] {
+                for source in [FramePlan.Source.color(.red), .anyTexture, .texture(slot: 3, FramePlan.TexturedDraw(clampMin: .zero, clampMax: .one, lod: 2, linear: true, multiplyAlpha: true))] {
                     for blend in Quad.Blend.allCases {
                         #expect(set.contains(.scene(source, blend: blend, layout: layout, targetFormat: format)))
                     }
@@ -236,7 +235,7 @@ import Testing
             #expect(empty == "pipeline final/opaque/\(layout)/rgba8Unorm was not built at warm-up")
             // The drawable's format still renders.
             let image = try backend.render(
-                FramePlan(frame: quad, target: RenderTarget(width: 2, height: 2, format: .bgra8Unorm), options: RenderOptions()) { _ in true },
+                FramePlan(frame: quad, target: RenderTarget(width: 2, height: 2, format: .bgra8Unorm), options: RenderOptions(), table: .empty),
                 target: RenderTarget(width: 2, height: 2, format: .bgra8Unorm))
             #expect(image[0, 0] == .red)
         }
@@ -452,7 +451,7 @@ import Testing
             Quad(x: 0, y: 0, width: 2, height: 2, color: .blue, blend: .premultipliedOver),
             Quad(x: 0, y: 0, width: 2, height: 2, texture: "t", blend: .premultipliedOver),
         ])
-        let plan = try FramePlan(frame: frame, target: RenderTarget(width: 2, height: 2), options: RenderOptions()) { _ in true }
+        let plan = try FramePlan(frame: frame, target: RenderTarget(width: 2, height: 2), options: RenderOptions(), table: .testing(resident: ["t": (1, 1)]))
         #expect(plan.draws.map(\.blend) == [.opaque, .opaque, .premultipliedOver, .premultipliedOver])
         for layout in PassLayout.allCases {
             for draw in plan.draws {
@@ -496,7 +495,7 @@ import Testing
             Quad(x: 0, y: 0, width: 2, height: 2, color: .red),
         ])
         #expect(throws: EngineError.opaqueAfterBlended(index: 2)) {
-            try FramePlan(frame: frame, target: RenderTarget(width: 2, height: 2), options: RenderOptions()) { _ in true }
+            try FramePlan(frame: frame, target: RenderTarget(width: 2, height: 2), options: RenderOptions(), table: .testing(resident: ["t": (1, 1)]))
         }
     }
 
@@ -512,10 +511,10 @@ import Testing
         let target = RenderTarget(width: 2, height: 2)
         for blend in Quad.Blend.allCases {
             let frame = FrameDescription(quads: (0..<3).map { _ in Quad(x: 0, y: 0, width: 1, height: 1, color: .red, blend: blend) })
-            let plan = try FramePlan(frame: frame, target: target, options: RenderOptions()) { _ in true }
+            let plan = try FramePlan(frame: frame, target: target, options: RenderOptions(), table: .testing(resident: ["t": (1, 1)]))
             #expect(plan.draws.count == 3 && plan.draws.allSatisfy { $0.blend == blend })
         }
-        #expect(try FramePlan(frame: FrameDescription(), target: target, options: RenderOptions()) { _ in true }.draws.isEmpty)
+        #expect(try FramePlan(frame: FrameDescription(), target: target, options: RenderOptions(), table: .testing(resident: ["t": (1, 1)])).draws.isEmpty)
     }
 
     @Test func `E-PASS-3 a culled opaque quad after a blended one still throws`() {
@@ -524,14 +523,14 @@ import Testing
             Quad(x: 0, y: 0, width: 0, height: 2, color: .red),
         ])
         #expect(throws: EngineError.opaqueAfterBlended(index: 1)) {
-            try FramePlan(frame: frame, target: RenderTarget(width: 2, height: 2), options: RenderOptions()) { _ in true }
+            try FramePlan(frame: frame, target: RenderTarget(width: 2, height: 2), options: RenderOptions(), table: .testing(resident: ["t": (1, 1)]))
         }
         let nonFinite = FrameDescription(quads: [
             Quad(x: 0, y: 0, width: 2, height: 2, color: .red, blend: .premultipliedOver),
             Quad(x: .nan, y: 0, width: 1, height: 1, color: .red),
         ])
         #expect(throws: EngineError.invalidQuad(index: 1)) {
-            try FramePlan(frame: nonFinite, target: RenderTarget(width: 2, height: 2), options: RenderOptions()) { _ in true }
+            try FramePlan(frame: nonFinite, target: RenderTarget(width: 2, height: 2), options: RenderOptions(), table: .testing(resident: ["t": (1, 1)]))
         }
     }
 
@@ -577,17 +576,30 @@ import Testing
             try floor.render(FrameDescription(), target: RenderTarget(width: 1, height: 8193))
         }
         _ = try floor.render(FrameDescription(), target: RenderTarget(width: 8192, height: 1))
+        // A texture is a page: D18 holds it to 8192 whatever the device allows (E-TEX-9), and a lower probed
+        // limit refuses more (here, a limit lowered to 4096).
         let wide = try PixelImage(width: 8193, height: 1, filledWith: .red)
-        #expect(throws: EngineError.textureTooLarge(width: 8193, height: 1, limit: 8192)) {
+        #expect(throws: EngineError.texturePageTooLarge(width: 8193, height: 1)) {
             try floor.setTexture("wide", image: wide)
         }
         let tall = try PixelImage(width: 1, height: 8193, filledWith: .red)
-        #expect(throws: EngineError.textureTooLarge(width: 1, height: 8193, limit: 8192)) {
+        #expect(throws: EngineError.texturePageTooLarge(width: 1, height: 8193)) {
             try floor.setTexture("tall", image: tall)
         }
         try floor.setTexture("edge", image: PixelImage(width: 8192, height: 1, filledWith: .red))
+        let lowered = try await HarnessGPU.makeRenderer(restrictions: GPURestrictions(maxTextureSide: 4096))
+        #expect(throws: EngineError.textureTooLarge(width: 4097, height: 1, limit: 4096)) {
+            try lowered.setTexture("wide", image: PixelImage(width: 4097, height: 1, filledWith: .red))
+        }
+        #expect(throws: EngineError.textureTooLarge(width: 1, height: 4097, limit: 4096)) {
+            try lowered.setTexture("tall", image: PixelImage(width: 1, height: 4097, filledWith: .red))
+        }
+        try lowered.setTexture("edge", image: PixelImage(width: 4096, height: 1, filledWith: .red))
         let full = try await HarnessGPU.makeRenderer()
-        try full.setTexture("wide", image: wide)
+        #expect(throws: EngineError.texturePageTooLarge(width: 8193, height: 1)) {
+            try full.setTexture("wide", image: wide)
+        }
+        try full.setTexture("edge", image: PixelImage(width: 8192, height: 1, filledWith: .red))
         #expect(throws: EngineError.invalidTargetSize(width: 16385, height: 1)) {
             try full.render(FrameDescription(), target: RenderTarget(width: 16385, height: 1))
         }

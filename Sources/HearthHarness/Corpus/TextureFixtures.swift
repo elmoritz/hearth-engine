@@ -1,0 +1,140 @@
+import Foundation
+import HearthEngine
+
+/// Synthetic containers for the texture tests (D21): generated, never stored.
+public enum TextureFixtures {
+    public static let green = RGBA8(0, 255, 0)
+    public static let magenta = RGBA8(255, 0, 255)
+
+    /// A 64x64 page of 16-texel cells: the cell at (16, 16) is green and every other is magenta, so any foreign
+    /// contribution to a green sample shows in red and blue (E-TEX-3). Regions: `green` (aligned to 16),
+    /// `unaligned` (inside the green cell at x 17, aligned to nothing) and `page`.
+    public static func neighbourAtlas(filter: MipChain.Filter = .box) throws(EngineError) -> Data {
+        let base = try image(width: 64, height: 64) { x, y in x / 16 == 1 && y / 16 == 1 ? green : magenta }
+        let levels = try MipChain.build(base, levels: TextureContainer.maximumLevelCount(width: 64, height: 64), filter: filter)
+        let regions = [
+            TextureRegion(name: "green", x: 16, y: 16, width: 16, height: 16),
+            TextureRegion(name: "unaligned", x: 17, y: 17, width: 14, height: 14),
+            TextureRegion(name: "page", x: 0, y: 0, width: 64, height: 64),
+        ]
+        return KTX2File(levels: levels, regions: regions).encode()
+    }
+
+    /// A sheet of eight 64x64 cells, each a shape with a transparent margin, four levels (E-TEX-4).
+    public struct Sheet: Sendable {
+        public static let cell = 64
+        public static let cells = 8
+        public static let levels = 4
+        /// The trim alignment and margin: 2^(levels - 1) texels.
+        public static let alignment = 8
+
+        /// The full canvas: cells at `(64 * (i % 4), 64 * (i / 4))`, regions `cell0` to `cell7`.
+        public let full: Data
+        /// The same cells trimmed to their content plus the margin, aligned, packed into a smaller page.
+        public let trimmed: Data
+        /// `trimmed` with every trim offset written as 0: the negative control.
+        public let offsetsZeroed: Data
+        public let trimmedRegions: [TextureRegion]
+    }
+
+    public static func sheet() throws(EngineError) -> Sheet {
+        let cell = Sheet.cell
+        let full = try image(width: cell * 4, height: cell * 2) { x, y in
+            sheetTexel(index: (y / cell) * 4 + x / cell, x: x % cell, y: y % cell)
+        }
+        let fullRegions = (0..<Sheet.cells).map { index in
+            TextureRegion(name: "cell\(index)", x: cell * (index % 4), y: cell * (index / 4), width: cell, height: cell)
+        }
+        // Trim each cell to its shape plus the margin, aligned to the margin, and pack the trims in rows.
+        let align = Sheet.alignment
+        var placed = [(region: TextureRegion, source: (x: Int, y: Int))]()
+        let pageWidth = 128
+        var cursorX = 0
+        var cursorY = 0
+        var rowHeight = 0
+        for index in 0..<Sheet.cells {
+            let shape = sheetShape(index)
+            let x0 = (shape.x0 - align) / align * align
+            let y0 = (shape.y0 - align) / align * align
+            let x1 = (shape.x1 + align + align - 1) / align * align
+            let y1 = (shape.y1 + align + align - 1) / align * align
+            let width = x1 - x0
+            let height = y1 - y0
+            if cursorX + width > pageWidth {
+                cursorX = 0
+                cursorY += rowHeight
+                rowHeight = 0
+            }
+            let trim = TextureTrim(sourceWidth: cell, sourceHeight: cell, offsetX: x0, offsetY: y0)
+            let region = TextureRegion(name: "cell\(index)", x: cursorX, y: cursorY, width: width, height: height, trim: trim)
+            placed.append((region, (x0, y0)))
+            cursorX += width
+            rowHeight = max(rowHeight, height)
+        }
+        let pageHeight = (cursorY + rowHeight + align - 1) / align * align
+        let packed = try image(width: pageWidth, height: pageHeight) { x, y in
+            for (index, entry) in placed.enumerated() {
+                let r = entry.region
+                if x >= r.x, x < r.x + r.width, y >= r.y, y < r.y + r.height {
+                    return sheetTexel(index: index, x: entry.source.x + x - r.x, y: entry.source.y + y - r.y)
+                }
+            }
+            return .clear
+        }
+        let regions = placed.map(\.region)
+        var zeroed = regions
+        for index in zeroed.indices {
+            zeroed[index].trim?.offsetX = 0
+            zeroed[index].trim?.offsetY = 0
+        }
+        func file(_ base: PixelImage, _ regions: [TextureRegion]) throws(EngineError) -> Data {
+            KTX2File(levels: try MipChain.build(base, levels: Sheet.levels), regions: regions).encode()
+        }
+        return Sheet(
+            full: try file(full, fullRegions), trimmed: try file(packed, regions), offsetsZeroed: try file(packed, zeroed),
+            trimmedRegions: regions)
+    }
+
+    /// The shape of cell `index` in cell texels: at least 8 texels from every cell edge.
+    static func sheetShape(_ index: Int) -> (x0: Int, y0: Int, x1: Int, y1: Int) {
+        let x0 = 9 + 2 * index
+        let y0 = 10 + index
+        return (x0, y0, x0 + 20 + index, y0 + 22)
+    }
+
+    /// Premultiplied texels of cell `index`: a varying colour and alpha inside the shape, transparent outside.
+    static func sheetTexel(index: Int, x: Int, y: Int) -> RGBA8 {
+        let shape = sheetShape(index)
+        guard x >= shape.x0, x < shape.x1, y >= shape.y0, y < shape.y1 else { return .clear }
+        let alpha = 96 + (x * 5 + y * 3 + index * 17) % 160
+        func channel(_ value: Int) -> UInt8 { UInt8(value % 256 * alpha / 255) }
+        return RGBA8(channel(x * 9 + index * 31), channel(y * 7 + 40), channel((x + y) * 5 + index * 11), UInt8(alpha))
+    }
+
+    /// An image filled pixel by pixel.
+    public static func image(width: Int, height: Int, _ pixel: (Int, Int) -> RGBA8) throws(EngineError) -> PixelImage {
+        var bytes = [UInt8]()
+        bytes.reserveCapacity(width * height * 4)
+        for y in 0..<height {
+            for x in 0..<width {
+                let c = pixel(x, y)
+                bytes += [c.r, c.g, c.b, c.a]
+            }
+        }
+        return try PixelImage(width: width, height: height, bytes: bytes)
+    }
+
+    /// A flat RGBA8 container with every level of the full chain (or `levels`) filled by `color(level)`.
+    public static func flatLevels(
+        width: Int, height: Int, levels: Int? = nil, colorSpace: TextureColorSpace = .linear,
+        alpha: TextureAlpha = .premultiplied, regions: [TextureRegion] = [], _ color: (Int) -> RGBA8
+    ) throws(EngineError) -> Data {
+        let count = levels ?? TextureContainer.maximumLevelCount(width: width, height: height)
+        var images = [PixelImage]()
+        for level in 0..<count {
+            let size = TextureContainer.levelSize(width: width, height: height, level: level)
+            images.append(try image(width: size.width, height: size.height) { _, _ in color(level) })
+        }
+        return KTX2File(colorSpace: colorSpace, alpha: alpha, levels: images, regions: regions).encode()
+    }
+}
