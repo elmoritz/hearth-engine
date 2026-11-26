@@ -165,6 +165,35 @@ import Testing
         #expect(backend.specs.isEmpty && backend.census.total == 0)
     }
 
+    // MARK: E-TEX-6, the library half
+
+    @Test func `E-TEX-6 a failed upload command buffer is a typed error`() async throws {
+        let (library, backend) = TextureLibrary.fake(.init(failUploads: true))
+        await #expect(throws: EngineError.gpuFailure("texture upload: refused by the fake")) {
+            _ = try await library.load("a", from: try Self.flat(.red))
+        }
+        #expect(library.usage.bytes == 0 && library.usage.residentCount == 0)
+        #expect(backend.census.total == 1 && backend.census.live == 0)
+        guard case .failed(let error) = library.registry.entries["a"]?.state else {
+            Issue.record("a failed upload does not leave the entry failed")
+            return
+        }
+        #expect(error == .gpuFailure("texture upload: refused by the fake"))
+    }
+
+    @Test func `E-TEX-6 a texture is not visible before its fence`() async throws {
+        let gate = Gate()
+        let (library, _) = TextureLibrary.fake(.init(gate: gate))
+        let load = Task { try await library.load("a", from: try Self.flat(.red)) }
+        await gate.arrived(1)
+        // Allocated and accounted, but not in the table until the upload completed.
+        #expect(library.usage.bytes == 64)
+        #expect(Self.page(library.registry.table, "a") == nil)
+        gate.open()
+        _ = try await load.value
+        #expect(Self.page(library.registry.table, "a") != nil)
+    }
+
     // MARK: E-TEX-8
 
     @Test func `E-TEX-8 progress runs from 0 to 1 and never falls`() async throws {
@@ -623,7 +652,7 @@ import Testing
     }
 
     @Test func `E-MEM-3 purging an empty library, purging twice`() async throws {
-        let (library, _) = TextureLibrary.fake()
+        let (library, backend) = TextureLibrary.fake()
         #expect(library.purge(.all) == 0)
         #expect(library.purge(.unused) == 0)
         _ = try await library.load("a", from: try Self.flat(.red))
@@ -631,6 +660,8 @@ import Testing
         #expect(library.purge(.all) == 64)
         #expect(library.purge(.all) == 0)
         #expect(library.publishes == publishes + 1)
+        // Every purge also releases the back end's caches.
+        #expect(backend.cachePurges == 4)
     }
 
     @Test func `E-MEM-3 no bytes source is retained`() async throws {

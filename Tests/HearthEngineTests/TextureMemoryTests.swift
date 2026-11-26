@@ -1,0 +1,198 @@
+import Foundation
+@testable import HearthEngine
+import HearthHarness
+import Testing
+
+/// Leaks and purges on a real device. Footprint readings run in a child process of their own (an exit test), so
+/// other suites running in parallel cannot move them (E-MEM-2, E-MEM-3, E-TEX-11).
+@Suite struct TextureMemoryTests {
+    /// Four 512 x 512 RGBA8 pages with full mip chains, about 1.3 MiB each.
+    static func fixtureSet() throws -> [TextureSet.Member] {
+        try (0..<4).map { index in
+            let data = try TextureFixtures.flatLevels(width: 512, height: 512) { level in RGBA8(UInt8(index * 60), UInt8(level * 20), 7, 255) }
+            return TextureSet.Member(TextureID("m\(index)"), .bytes(data))
+        }
+    }
+
+    static let frame = FrameDescription(quads: (0..<4).map { Quad(x: Float($0 * 4), y: 0, width: 4, height: 4, texture: TextureID("m\($0)")) })
+    static let target = RenderTarget(width: 16, height: 4)
+
+    /// Twenty load, draw, unload cycles; the footprint after each unload, or `nil` without a device.
+    static func cycleFootprints(retaining: Bool) async -> [UInt64]? {
+        guard let renderer = try? await TextureGPUTests.renderer(), let members = try? fixtureSet() else { return nil }
+        var retained = [any TexturePage]()
+        var readings = [UInt64]()
+        for _ in 0..<20 {
+            for member in members {
+                guard (try? await renderer.textures.load(member.id, from: member.source)) != nil else { return nil }
+            }
+            autoreleasepool {
+                _ = try? renderer.render(frame, target: target)
+            }
+            if retaining, let page = renderer.textures.registry.resident("m0")?.page {
+                retained.append(page)
+            }
+            for member in members {
+                renderer.textures.unload(member.id)
+            }
+            guard let reading = Footprint.current() else { return nil }
+            readings.append(reading)
+        }
+        _ = retained.count
+        return readings
+    }
+
+    static func withinTwoPercent(_ readings: [UInt64]) -> Bool {
+        guard let first = readings.first else { return false }
+        return readings.allSatisfy { Double($0) <= Double(first) * 1.02 && Double($0) >= Double(first) * 0.98 }
+    }
+
+    // MARK: E-MEM-2
+
+    @Test(.requiresGPU) func `E-MEM-2 live textures return to baseline over 20 cycles`() async throws {
+        let renderer = try await TextureGPUTests.renderer()
+        let members = try Self.fixtureSet()
+        let baseline = renderer.pages.census.live
+        for _ in 0..<20 {
+            for member in members {
+                _ = try await renderer.textures.load(member.id, from: member.source)
+            }
+            try autoreleasepool {
+                _ = try renderer.render(Self.frame, target: Self.target)
+            }
+            for member in members {
+                renderer.textures.unload(member.id)
+            }
+            #expect(renderer.pages.census.live == baseline)
+            #expect(renderer.textures.usage.bytes == 0)
+        }
+    }
+
+    @Test(.requiresGPU) func `E-MEM-2 footprint stays within 2 percent of cycle 1`() async {
+        let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) {
+            guard let readings = await TextureMemoryTests.cycleFootprints(retaining: false) else { exit(2) }
+            print("E-MEM-2 phys_footprint after each unload: \(readings)")
+            exit(TextureMemoryTests.withinTwoPercent(readings) ? 0 : 1)
+        }
+        print(String(decoding: result?.standardOutputContent ?? [], as: UTF8.self))
+    }
+
+    @Test(.requiresGPU) func `E-MEM-2 control a retained page is seen`() async throws {
+        let renderer = try await TextureGPUTests.renderer()
+        let members = try Self.fixtureSet()
+        var retained = [any TexturePage]()
+        for _ in 0..<3 {
+            for member in members {
+                _ = try await renderer.textures.load(member.id, from: member.source)
+            }
+            if let page = renderer.textures.registry.resident("m0")?.page {
+                retained.append(page)
+            }
+            for member in members {
+                renderer.textures.unload(member.id)
+            }
+        }
+        #expect(renderer.pages.census.live == 3)
+        retained.removeAll()
+        #expect(renderer.pages.census.live == 0)
+        let result = await #expect(processExitsWith: .failure, observing: [\.standardOutputContent]) {
+            guard let readings = await TextureMemoryTests.cycleFootprints(retaining: true) else { exit(0) }
+            print("E-MEM-2 control phys_footprint after each unload: \(readings)")
+            exit(TextureMemoryTests.withinTwoPercent(readings) ? 0 : 1)
+        }
+        print(String(decoding: result?.standardOutputContent ?? [], as: UTF8.self))
+    }
+
+    // MARK: E-MEM-3
+
+    @Test(.requiresGPU) func `E-MEM-3 a purge drops the accounted bytes and the next frame renders`() async throws {
+        let renderer = try await TextureGPUTests.renderer()
+        for member in try Self.fixtureSet() {
+            _ = try await renderer.textures.load(member.id, from: member.source)
+        }
+        _ = try await renderer.textures.load("used", from: try TextureGPUTests.flat(.green))
+        let frame = FrameDescription(quads: [Quad(x: 0, y: 0, width: 4, height: 4, texture: "used")])
+        let before = try renderer.render(frame, target: RenderTarget(width: 4, height: 4))
+        let total = renderer.textures.usage.bytes
+        let used = try #require(renderer.textures.info("used")?.bytes)
+        #expect(renderer.textures.purge(.unused) == total - used)
+        #expect(renderer.textures.usage.bytes == used && renderer.textures.usage.residentCount == 1)
+        #expect(try renderer.render(frame, target: RenderTarget(width: 4, height: 4)) == before)
+    }
+
+    @Test(.requiresGPU) func `E-MEM-3 purge all, the next frame draws placeholders on the GPU`() async throws {
+        let renderer = try await TextureGPUTests.renderer()
+        for member in try Self.fixtureSet() {
+            _ = try await renderer.textures.load(member.id, from: member.source)
+        }
+        try autoreleasepool {
+            _ = try renderer.render(Self.frame, target: Self.target)
+        }
+        #expect(renderer.pages.idleStagingBytes > 0)
+        renderer.textures.purge(.all)
+        #expect(renderer.pages.idleStagingBytes == 0)
+        #expect(renderer.textures.usage.bytes == 0)
+        #expect(renderer.pages.census.live == 0)
+        let image = try renderer.render(Self.frame, target: Self.target, options: RenderOptions(nonResident: .placeholder(.magenta)))
+        #expect(image == (try PixelImage(width: 16, height: 4, filledWith: .magenta)))
+    }
+
+    static func purgeDrop() async -> (drop: Int64, accounted: Int)? {
+        guard let renderer = try? await TextureGPUTests.renderer() else { return nil }
+        for index in 0..<4 {
+            guard let data = try? TextureFixtures.flatLevels(width: 2048, height: 2048, levels: 1, { _ in RGBA8(UInt8(index), 1, 2, 255) }),
+                  (try? await renderer.textures.load(TextureID("big\(index)"), from: .bytes(data))) != nil
+            else { return nil }
+        }
+        let accounted = renderer.textures.usage.bytes
+        guard let before = Footprint.current() else { return nil }
+        renderer.textures.purge(.all)
+        guard renderer.pages.idleStagingBytes == 0 else { return nil }
+        // The next frame renders (placeholders allowed); the reading is taken after it.
+        guard (try? renderer.render(FrameDescription(quads: [Quad(x: 0, y: 0, width: 4, height: 4, texture: "big0")]), target: RenderTarget(width: 4, height: 4))) != nil,
+              let after = Footprint.current()
+        else { return nil }
+        return (Int64(before) - Int64(after), accounted)
+    }
+
+    @Test(.requiresGPU) func `E-MEM-3 the footprint drops`() async {
+        let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) {
+            guard let (drop, accounted) = await TextureMemoryTests.purgeDrop() else { exit(2) }
+            print("E-MEM-3 purge of \(accounted) accounted bytes dropped phys_footprint by \(drop)")
+            exit(accounted >= 64 << 20 && drop > 0 ? 0 : 1)
+        }
+        print(String(decoding: result?.standardOutputContent ?? [], as: UTF8.self))
+    }
+
+    // MARK: E-TEX-11
+
+    static func replaceFootprints() async -> (UInt64, UInt64)? {
+        guard let renderer = try? await TextureGPUTests.renderer() else { return nil }
+        // Fixtures are made before the first reading: the measurement is of the engine, not of the test's arrays.
+        guard let red = try? TextureFixtures.flatLevels(width: 256, height: 256, { _ in .red }),
+              let blue = try? TextureFixtures.flatLevels(width: 256, height: 256, { _ in .blue })
+        else { return nil }
+        guard (try? await renderer.textures.load("a", from: .bytes(red))) != nil else { return nil }
+        var first: UInt64?
+        for cycle in 1...100 {
+            guard (try? await renderer.textures.replace("a", with: .bytes(cycle % 2 == 0 ? red : blue))) != nil else { return nil }
+            autoreleasepool {
+                _ = try? renderer.render(FrameDescription(quads: [Quad(x: 0, y: 0, width: 4, height: 4, texture: "a")]), target: RenderTarget(width: 4, height: 4))
+            }
+            if cycle == 1 {
+                first = Footprint.current()
+            }
+        }
+        guard let first, let last = Footprint.current() else { return nil }
+        return (first, last)
+    }
+
+    @Test(.requiresGPU) func `E-TEX-11 100 replaces leave the footprint at baseline`() async {
+        let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) {
+            guard let (first, last) = await TextureMemoryTests.replaceFootprints() else { exit(2) }
+            print("E-TEX-11 phys_footprint after replace 1: \(first), after replace 100: \(last)")
+            exit(TextureMemoryTests.withinTwoPercent([first, last]) ? 0 : 1)
+        }
+        print(String(decoding: result?.standardOutputContent ?? [], as: UTF8.self))
+    }
+}
