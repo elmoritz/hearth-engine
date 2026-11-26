@@ -136,6 +136,50 @@ import Testing
         #expect(try Repo.lintTree().filter { hit in floor.contains { hit.contains($0) } } == [])
     }
 
+    // MARK: E-TEX-1, E-TEX-2, E-TEX-6, E-TEX-7: texture lints
+
+    @Test func `E-TEX-1 the loader lint fires on image-framework loaders`() throws {
+        let loaders = ["let i = UI" + "Image(data: d)", "let n = NS" + "Image(data: d)", "let s = CGImageSource" + "CreateWithData(d, nil)", "let l = MTKTexture" + "Loader(device: d)"]
+        let hits = try Repo.lint(fixture: "loader", ["Sources/Engine/A.swift": loaders, "Tests/EngineTests/T.swift": loaders])
+        #expect(hits == ["Sources/Engine/A.swift:1: [loader]", "Sources/Engine/A.swift:2: [loader]", "Sources/Engine/A.swift:3: [loader]", "Sources/Engine/A.swift:4: [loader]"])
+        #expect(try Repo.lintTree().filter { $0.contains("[loader]") } == [])
+    }
+
+    @Test func `E-TEX-2 the mips lint fires on generateMipmaps`() throws {
+        let hits = try Repo.lint(fixture: "mips", ["Sources/Engine/A.swift": ["blit.generate" + "Mipmaps(for: t)", "// generate" + "Mipmaps is never called"]])
+        #expect(hits == ["Sources/Engine/A.swift:1: [mips]"])
+        #expect(try Repo.lintTree().filter { $0.contains("[mips]") } == [])
+    }
+
+    @Test func `E-TEX-7 textures are created in one place`() throws {
+        let create = "let t = device.make" + "Texture(descriptor: d)"
+        let hits = try Repo.lint(fixture: "texture-create", [
+            "Sources/Engine/A.swift": [create, "d.usage = [.shaderRead, .shader" + "Write]", "d.usage = .pixelFormat" + "View", "d.usage = .un" + "known", "t.re" + "place(region: r, mipmapLevel: 0, withBytes: p, bytesPerRow: 4)"],
+            "Sources/Engine/GPU/TextureDoor.swift": [create],
+            "Sources/Engine/GPU/TexturePolicy.swift": ["static let shader" + "Write = TextureUsageFlags(rawValue: 4)"],
+        ])
+        #expect(hits == [
+            "Sources/Engine/A.swift:1: [texture-create]", "Sources/Engine/A.swift:2: [texture-usage]", "Sources/Engine/A.swift:3: [texture-usage]",
+            "Sources/Engine/A.swift:4: [texture-usage]", "Sources/Engine/A.swift:5: [texture-replace]",
+        ])
+        let tree = try Repo.lintTree()
+        #expect(tree.filter { $0.contains("[texture-") } == [])
+        // The door is the one file that creates textures.
+        let creators = Repo.sourceFiles().filter { $0.hasPrefix("Sources/") && $0.hasSuffix(".swift") }.filter { path in
+            ((try? Repo.read(path)) ?? "").contains("make" + "Texture(descriptor:")
+        }
+        #expect(creators == ["Sources/HearthEngine/GPU/TextureDoor.swift"])
+    }
+
+    @Test func `E-API-1 the concurrency lint fires on unchecked lock state and allows only MetalHandle`() throws {
+        let hits = try Repo.lint(fixture: "unchecked-lock", ["Sources/Engine/A.swift": ["let l = OSAllocatedUnfairLock(unchecked" + "State: x)", "let v = l.withLock" + "Unchecked { $0 }"]])
+        #expect(hits == ["Sources/Engine/A.swift:1: [concurrency]", "Sources/Engine/A.swift:2: [concurrency]"])
+        let markers = Repo.sourceFiles().filter { $0.hasPrefix("Sources/") }.filter { path in
+            ((try? Repo.read(path)) ?? "").contains("lint:allow " + "concurrency")
+        }
+        #expect(markers == ["Sources/HearthEngine/GPU/MetalHandle.swift"])
+    }
+
     // MARK: B-TOOL-1
 
     @Test func `B-TOOL-1 the check passes where the Metal Toolchain is installed`() throws {
