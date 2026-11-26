@@ -16,10 +16,25 @@
    "unit": "passes",
    "value": 1.0
   },
+  "frame.table_publishes": {
+   "kind": "count",
+   "unit": "n",
+   "value": 0.0
+  },
   "loop.jump-frame-ratio": {
    "kind": "time",
    "unit": "ratio",
    "value": 1.0394514800680328
+  },
+  "preload.uploads_after_completion": {
+   "kind": "count",
+   "unit": "n",
+   "value": 0.0
+  },
+  "preload.uploads_per_member": {
+   "kind": "count",
+   "unit": "n",
+   "value": 1.0
   },
   "pso.after-warmup": {
    "kind": "count",
@@ -45,6 +60,21 @@
    "kind": "count",
    "unit": "pipelines",
    "value": 6.0
+  },
+  "replace.live_pages_after_100": {
+   "kind": "count",
+   "unit": "n",
+   "value": 1.0
+  },
+  "textures.live_pages_after_20_cycles": {
+   "kind": "count",
+   "unit": "n",
+   "value": 0.0
+  },
+  "textures.staged_bytes_fixture": {
+   "kind": "count",
+   "unit": "n",
+   "value": 21844.0
   }
  }
 }
