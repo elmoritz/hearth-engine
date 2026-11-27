@@ -311,8 +311,7 @@ final class MetalBackend: GPUBackend {
                     encoder.setFragmentBytes(&value, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
                 case .texture(let slot, let textured):
                     guard let page = plan.table.slots[slot]?.page as? MetalPage else {
-                        // cov:allow - a plan names only resident slots, and only Metal pages reach this back end
-                        encoder.endEncoding()
+                        encoder.endEncoding()  // cov:allow - a plan names only resident slots of Metal pages
                         throw .gpuFailure("texture slot \(slot) is not a Metal page")
                     }
                     var uniforms = ShaderTexturedDraw(textured)
