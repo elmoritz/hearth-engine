@@ -135,6 +135,41 @@ import Testing
         submitter.waitUntilScheduled(SubmissionID(value: 99))
     }
 
+    // MARK: E-TEX-10 on a real drawable
+
+    @Test(.requiresGPU) func `E-TEX-10 a frame on a real drawable draws a loaded page and holds it until it completes`() async throws {
+        let device = try Self.device()
+        let (layer, surface) = try Self.surface()
+        layer.drawableSize = CGSize(width: 8, height: 8)
+        let warmup = try await MetalBackend.warm(device: device, restrictions: .none, targetFormats: [.bgra8Unorm])
+        let submitter = try MetalFrameSubmitter(backend: MetalBackend(device: device, warmup: warmup), options: RenderOptions())
+        let pages = try #require(submitter.textures.backend as? MetalPageBackend)
+        let data = try TextureFixtures.flatLevels(width: 4, height: 4, levels: 1) { _ in .green }
+        _ = try await submitter.textures.load("page", from: .bytes(data))
+        #expect(pages.census.live == 1)
+        let frame = FrameDescription(quads: [Quad(x: 0, y: 0, width: 8, height: 8, texture: "page")])
+        let drawable = try #require(surface.nextDrawable())
+        let outcome = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<CommandBufferOutcome, any Error>) in
+            submitter.onCompletion = { _, outcome in continuation.resume(returning: outcome) }
+            do {
+                _ = try submitter.submit(frame, to: drawable, presentAfter: nil)
+                // Unloaded while the frame is in flight: its pinned table still holds the page.
+                submitter.textures.unload("page")
+                #expect(submitter.textures.usage.bytes == 0)
+                #expect(pages.census.live == 1)
+            } catch {
+                continuation.resume(throwing: error)
+            }
+        }
+        #expect(outcome == .completed)
+        #expect(submitter.backend.counters.draws == 2)
+        #expect(pages.census.live == 0)
+        // The next frame no longer knows the id.
+        #expect(throws: EngineError.missingTexture("page")) {
+            try submitter.submit(frame, to: try #require(surface.nextDrawable()), presentAfter: nil)
+        }
+    }
+
     // MARK: E-PSO-3, the public loop
 
     @Test(.requiresGPU) func `E-PSO-3 the on-screen loop is built with every pipeline warmed off the main thread`() async throws {

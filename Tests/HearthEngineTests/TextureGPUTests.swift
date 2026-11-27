@@ -73,6 +73,40 @@ import Testing
         #expect(try !Self.nearExact(try renderer.render(Self.rampFrame("srgb"), target: target), stored))
     }
 
+    @Test(.requiresGPU) func `E-TEX-1 both pass layouts decode, premultiply and blend a page the same`() async throws {
+        let straight = try Self.straightImage()
+        let blue = RGBA8(0, 0, 255, 255)
+        // Premultiplied on sampling, then source over an opaque blue: b = p.b + 255 (1 - a), alpha 1.
+        let expected = try TextureFixtures.image(width: 16, height: 16) { x, y in
+            let c = straight[x, y] ?? .clear
+            let a = Double(c.a) / 255
+            func m(_ v: UInt8) -> Double { Double(v) * a }
+            return RGBA8(UInt8(m(c.r).rounded()), UInt8(m(c.g).rounded()), UInt8(min(255, m(c.b) + 255 * (1 - a)).rounded()), 255)
+        }
+        var images = [PixelImage]()
+        for (restrictions, layout) in [(GPURestrictions.none, PassLayout.singlePass), (.floor, .twoPass)] {
+            let renderer = try await Self.renderer(restrictions: restrictions)
+            #expect(renderer.capabilities.passLayout == layout)
+            _ = try await renderer.textures.load("straight", from: Self.source(straight, .straight))
+            _ = try await renderer.textures.load("srgb", from: try Self.ramp(.sRGB))
+            let frame = FrameDescription(clearColor: .black, quads: [
+                Quad(x: 0, y: 0, width: 16, height: 16, color: blue),
+                Quad(x: 0, y: 16, width: 256, height: 1, texture: "srgb"),
+                Quad(x: 0, y: 0, width: 16, height: 16, texture: "straight", blend: .premultipliedOver),
+            ])
+            let image = try renderer.render(frame, target: RenderTarget(width: 256, height: 17))
+            let blended = try TextureFixtures.image(width: 16, height: 16) { x, y in image[x, y] ?? .clear }
+            #expect(try Self.nearExact(blended, expected))
+            let ramp = try TextureFixtures.image(width: 256, height: 1) { x, _ in image[x, 16] ?? .clear }
+            let decoded = try TextureFixtures.image(width: 256, height: 1) { x, _ in
+                RGBA8(Self.decoded(UInt8(x)), Self.decoded(UInt8(255 - x)), Self.decoded(UInt8(x / 2)), 255)
+            }
+            #expect(try Self.nearExact(ramp, decoded))
+            images.append(image)
+        }
+        #expect(images[0] == images[1])
+    }
+
     static func straightImage() throws -> PixelImage {
         try TextureFixtures.image(width: 16, height: 16) { x, y in
             RGBA8(UInt8(x * 16 + 15), UInt8(y * 16 + 3), UInt8((x * y * 7) % 256), UInt8((x * 16 + y * 5) % 256))

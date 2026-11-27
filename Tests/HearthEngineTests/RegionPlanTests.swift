@@ -52,6 +52,33 @@ import Testing
         #expect(try FramePlan(frame: unknown, target: RenderTarget(width: 8, height: 8), options: RenderOptions(), table: pending).draws.isEmpty)
     }
 
+    @Test func `E-TEX-3 every texture draw carries its quad's blend, fallbacks and placeholders too`() throws {
+        let table = TextureTable.testing(
+            resident: ["page": (8, 8)], regions: ["page": [TextureRegion(name: "a", x: 0, y: 0, width: 4, height: 4)]],
+            nonResident: ["loading"])
+        let over = Quad.Blend.premultipliedOver
+        let frame = FrameDescription(quads: [
+            Quad(x: 0, y: 0, width: 4, height: 4, color: .red),
+            Quad(x: 0, y: 0, width: 4, height: 4, texture: "page", region: "a", sampling: .nearest, blend: over),
+            Quad(x: 0, y: 0, width: 4, height: 4, texture: "page", blend: over),
+            Quad(x: 0, y: 0, width: 4, height: 4, texture: "page", region: "nope", blend: over),
+            Quad(x: 0, y: 0, width: 4, height: 4, texture: "absent", blend: over),
+            Quad(x: 0, y: 0, width: 4, height: 4, texture: "loading", region: "a", blend: over),
+        ])
+        #expect(frame.quads[1].fill == .region("page", "a", .nearest) && frame.quads[1].blend == over)
+        #expect(Quad(x: 0, y: 0, width: 1, height: 1, texture: "page", region: "a").blend == .opaque)
+        let options = RenderOptions(missingTexture: .fallback, nonResident: .placeholder(.green))
+        let plan = try FramePlan(frame: frame, target: RenderTarget(width: 8, height: 8), options: options, table: table)
+        #expect(plan.draws.map(\.blend) == [.opaque, over, over, over, over, over])
+        #expect(plan.draws[3].source == .color(RenderOptions.fallbackColor) && plan.draws[4].source == .color(RenderOptions.fallbackColor))
+        #expect(plan.draws[5].source == .color(.green))
+        // The order rule holds for textured quads as for colours.
+        let late = FrameDescription(quads: [frame.quads[1], Quad(x: 0, y: 0, width: 4, height: 4, texture: "page", region: "a")])
+        #expect(throws: EngineError.opaqueAfterBlended(index: 1)) {
+            try FramePlan(frame: late, target: RenderTarget(width: 8, height: 8), options: options, table: table)
+        }
+    }
+
     @Test func `E-TEX-3 the level follows the scale and stops at the region's alignment`() {
         let green = TextureRegion(name: "green", x: 16, y: 16, width: 16, height: 16)
         let unaligned = TextureRegion(name: "u", x: 17, y: 17, width: 14, height: 14)
