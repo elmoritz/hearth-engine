@@ -204,14 +204,19 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-TEX-11 100 replaces leave the footprint at baseline`() async {
+        // The child always exits cleanly and prints its verdict, so the readings reach the log when it fails too.
         let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) {
             guard let readings = await TextureMemoryTests.replaceFootprints(retaining: false),
                   let (baseline, last) = TextureMemoryTests.steadyState(readings)
             else { exit(2) }
-            print("E-TEX-11 phys_footprint after replace 1: \(readings[0]), 5: \(baseline), 100: \(last)")
-            exit(TextureMemoryTests.withinTwoPercent([baseline, last]) ? 0 : 1)
+            let verdict = TextureMemoryTests.withinTwoPercent([baseline, last]) ? "within" : "outside"
+            print("E-TEX-11 phys_footprint after each replace: \(readings)")
+            print("E-TEX-11 replace 5 to 100: \(baseline) to \(last), \(verdict) 2%")
+            exit(0)
         }
-        print(String(decoding: result?.standardOutputContent ?? [], as: UTF8.self))
+        let output = String(decoding: result?.standardOutputContent ?? [], as: UTF8.self)
+        print(output)
+        #expect(output.contains(" within 2%"))
     }
 
     @Test(.requiresGPU) func `E-TEX-11 control a page retained per replace is seen`() async {
