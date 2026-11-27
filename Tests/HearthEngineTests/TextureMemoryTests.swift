@@ -69,12 +69,16 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-MEM-2 footprint stays within 2 percent of cycle 1`() async {
+        // The child always exits cleanly and prints its verdict, so the readings reach the log when it fails too.
         let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) {
             guard let readings = await TextureMemoryTests.cycleFootprints(retaining: false) else { exit(2) }
-            print("E-MEM-2 phys_footprint after each unload: \(readings)")
-            exit(TextureMemoryTests.withinTwoPercent(readings) ? 0 : 1)
+            let verdict = TextureMemoryTests.withinTwoPercent(readings) ? "within" : "outside"
+            print("E-MEM-2 phys_footprint after each unload: \(readings), \(verdict) 2% of cycle 1")
+            exit(0)
         }
-        print(String(decoding: result?.standardOutputContent ?? [], as: UTF8.self))
+        let output = String(decoding: result?.standardOutputContent ?? [], as: UTF8.self)
+        print(output)
+        #expect(output.contains(" within 2% of cycle 1"))
     }
 
     @Test(.requiresGPU) func `E-MEM-2 control a retained page is seen`() async throws {
