@@ -54,6 +54,28 @@ import Testing
         }
     }
 
+    @Test func `E-TEX-1 the premultiplied flag is the data format's bit 0`() throws {
+        // KHR_DF_FLAG_ALPHA_PREMULTIPLIED is 1 in the Khronos data format; a file from another writer sets that
+        // bit, not whatever the engine's constant says.
+        #expect(KTX2Layout.flagPremultiplied == 1)
+        for (flags, alpha) in [(UInt8(1), TextureAlpha.premultiplied), (0, .straight), (2, .straight), (3, .premultiplied)] {
+            var file = try Self.base()
+            file.flags = flags
+            #expect(try TextureContainer(data: file.encode()).alpha == alpha)
+        }
+    }
+
+    @Test func `E-TEX-3 a region entry with an empty value is a bad table, not a missing one`() throws {
+        var empty = try Self.base()
+        empty.regions = []
+        empty.otherEntries = [(KTX2Layout.regionKey, [])]
+        #expect(Self.fault(empty) != nil)
+        var other = try Self.base()
+        other.regions = []
+        other.otherEntries = [("hearth.region", [1, 2, 3])]
+        #expect(try TextureContainer(data: other.encode()).regions.isEmpty)
+    }
+
     @Test func `E-TEX-1 a transfer function that contradicts the format throws`() throws {
         var srgbFormat = KTX2File(encoding: .rgba8, colorSpace: .sRGB, alpha: .premultiplied, width: 1, height: 1, levels: [[1, 2, 3, 4]])
         srgbFormat.transfer = KTX2Layout.transferLinear
