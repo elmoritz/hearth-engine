@@ -166,33 +166,78 @@ import Testing
 
     // MARK: E-TEX-11
 
-    static func replaceFootprints() async -> (UInt64, UInt64)? {
+    /// The warm-up the footprint baseline of E-TEX-11 waits for (owner decision on #2): the driver and the
+    /// concurrency runtime settle over the first few replaces, about three pages' worth, and stay flat after.
+    static let replaceWarmup = 5
+
+    /// The reading after replace `replaceWarmup` and the reading after the last replace, or `nil` when there are
+    /// fewer readings than the warm-up.
+    static func steadyState(_ readings: [UInt64]) -> (baseline: UInt64, last: UInt64)? {
+        guard readings.count >= replaceWarmup, let last = readings.last else { return nil }
+        return (readings[replaceWarmup - 1], last)
+    }
+
+    /// The footprint after each of 100 replaces of one 256 x 256 page, or `nil` without a device. `retaining`
+    /// keeps every replaced page alive: the negative control.
+    static func replaceFootprints(retaining: Bool) async -> [UInt64]? {
         guard let renderer = try? await TextureGPUTests.renderer() else { return nil }
         // Fixtures are made before the first reading: the measurement is of the engine, not of the test's arrays.
         guard let red = try? TextureFixtures.flatLevels(width: 256, height: 256, { _ in .red }),
               let blue = try? TextureFixtures.flatLevels(width: 256, height: 256, { _ in .blue })
         else { return nil }
         guard (try? await renderer.textures.load("a", from: .bytes(red))) != nil else { return nil }
-        var first: UInt64?
+        var retained = [any TexturePage]()
+        var readings = [UInt64]()
         for cycle in 1...100 {
+            if retaining, let page = renderer.textures.registry.resident("a")?.page {
+                retained.append(page)
+            }
             guard (try? await renderer.textures.replace("a", with: .bytes(cycle % 2 == 0 ? red : blue))) != nil else { return nil }
             autoreleasepool {
                 _ = try? renderer.render(FrameDescription(quads: [Quad(x: 0, y: 0, width: 4, height: 4, texture: "a")]), target: RenderTarget(width: 4, height: 4))
             }
-            if cycle == 1 {
-                first = Footprint.current()
-            }
+            guard let reading = Footprint.current() else { return nil }
+            readings.append(reading)
         }
-        guard let first, let last = Footprint.current() else { return nil }
-        return (first, last)
+        _ = retained.count
+        return readings
     }
 
     @Test(.requiresGPU) func `E-TEX-11 100 replaces leave the footprint at baseline`() async {
         let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) {
-            guard let (first, last) = await TextureMemoryTests.replaceFootprints() else { exit(2) }
-            print("E-TEX-11 phys_footprint after replace 1: \(first), after replace 100: \(last)")
-            exit(TextureMemoryTests.withinTwoPercent([first, last]) ? 0 : 1)
+            guard let readings = await TextureMemoryTests.replaceFootprints(retaining: false),
+                  let (baseline, last) = TextureMemoryTests.steadyState(readings)
+            else { exit(2) }
+            print("E-TEX-11 phys_footprint after replace 1: \(readings[0]), 5: \(baseline), 100: \(last)")
+            exit(TextureMemoryTests.withinTwoPercent([baseline, last]) ? 0 : 1)
         }
         print(String(decoding: result?.standardOutputContent ?? [], as: UTF8.self))
+    }
+
+    @Test(.requiresGPU) func `E-TEX-11 control a page retained per replace is seen`() async {
+        let result = await #expect(processExitsWith: .failure, observing: [\.standardOutputContent]) {
+            guard let readings = await TextureMemoryTests.replaceFootprints(retaining: true),
+                  let (baseline, last) = TextureMemoryTests.steadyState(readings)
+            else { exit(0) }
+            print("E-TEX-11 control phys_footprint after replace 5: \(baseline), 100: \(last)")
+            exit(TextureMemoryTests.withinTwoPercent([baseline, last]) ? 0 : 1)
+        }
+        print(String(decoding: result?.standardOutputContent ?? [], as: UTF8.self))
+    }
+
+    @Test func `E-TEX-11 the footprint baseline is the reading after replace 5`() throws {
+        // A warm-up in replaces 1 to 4 is not held against the engine; growth after replace 5 is.
+        let warming: [UInt64] = [100, 104, 106, 107] + Array(repeating: 108, count: 96)
+        let (baseline, last) = try #require(Self.steadyState(warming))
+        #expect(baseline == 108 && last == 108 && Self.withinTwoPercent([baseline, last]))
+        #expect(!Self.withinTwoPercent([warming[0], last]))
+        let growing: [UInt64] = Array(repeating: 100, count: 5) + (1...95).map { 100 + UInt64($0) / 30 }
+        let (from, to) = try #require(Self.steadyState(growing))
+        #expect(from == 100 && to == 103 && !Self.withinTwoPercent([from, to]))
+        #expect(Self.withinTwoPercent([100, 102]) && !Self.withinTwoPercent([100, 103]) && Self.withinTwoPercent([100, 98]))
+        // Fewer readings than the warm-up give no baseline; exactly five compare reading 5 with itself.
+        #expect(Self.steadyState([1, 2, 3, 4]) == nil && Self.steadyState([]) == nil)
+        let five = try #require(Self.steadyState([1, 2, 3, 4, 9]))
+        #expect(five.baseline == 9 && five.last == 9)
     }
 }
