@@ -75,7 +75,7 @@ final class MetalPageBackend: PageBackend {
     }
 
     func upload(_ container: TextureContainer, to page: any TexturePage) async throws(EngineError) {
-        let commands = try drained { () throws(EngineError) in try encode(container, to: page) }
+        let (commands, staging) = try drained { () throws(EngineError) in try encode(container, to: page) }
         if let hold = controls.beforeCommit {
             await hold()
         }
@@ -85,6 +85,9 @@ final class MetalPageBackend: PageBackend {
             }
             commands.commit()
         }
+        // The staging buffer is free again once the blit ran. Released here, after the continuation, rather than
+        // in the completion handler: the handler runs on Metal's thread, ordered by nothing Swift can see.
+        releaseStaging(staging)
         if let failure {
             // cov:allow - a committed blit cannot be made to fail from a test
             throw failure
@@ -93,9 +96,10 @@ final class MetalPageBackend: PageBackend {
 
     func uploadAndWait(_ container: TextureContainer, to page: any TexturePage) throws(EngineError) {
         try drained { () throws(EngineError) in
-            let commands = try encode(container, to: page)
+            let (commands, staging) = try encode(container, to: page)
             commands.commit()
             commands.waitUntilCompleted()
+            releaseStaging(staging)
             if let failure = MetalPageBackend.failure(of: commands) {
                 // cov:allow - a committed blit cannot be made to fail from a test
                 throw failure
@@ -109,7 +113,9 @@ final class MetalPageBackend: PageBackend {
     }
 
     /// One staging buffer holding every level, one blit per level with that level's own row and image strides.
-    private func encode(_ container: TextureContainer, to page: any TexturePage) throws(EngineError) -> MTLCommandBuffer {
+    private func encode(
+        _ container: TextureContainer, to page: any TexturePage
+    ) throws(EngineError) -> (MTLCommandBuffer, MetalHandle<MTLBuffer>) {
         guard let page = page as? MetalPage else {
             // cov:allow - every page this back end sees was made by it
             throw .gpuFailure("texture upload: a page of another back end")
@@ -145,10 +151,7 @@ final class MetalPageBackend: PageBackend {
                 destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
         }
         blit.endEncoding()
-        // The staging buffer is free again once the blit ran.
-        let stagingHandle = MetalHandle(staging)
-        commands.addCompletedHandler { [weak self] _ in self?.releaseStaging(stagingHandle) }
-        return commands
+        return (commands, MetalHandle(staging))
     }
 
     private func acquireStaging(length: Int) throws(EngineError) -> MTLBuffer {
