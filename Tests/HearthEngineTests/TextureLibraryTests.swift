@@ -592,6 +592,20 @@ import Testing
         #expect(backend.census.live == 0)
     }
 
+    @Test func `E-MEM-2 a load unloaded before its page is admitted lands nowhere`() async throws {
+        let (library, backend) = TextureLibrary.fake()
+        backend.change { $0.onMakePage = { library.unload("a") } }
+        let info = try await library.load("a", from: try Self.flat(.red))
+        #expect(info.id == "a" && info.width == 4)
+        #expect(library.info("a") == nil && library.registry.entries["a"] == nil)
+        #expect(backend.uploads.isEmpty)
+        #expect(library.usage.bytes == 0 && library.usage.pendingCount == 0)
+        #expect(backend.census.live == 0)
+        backend.change { $0.onMakePage = nil }
+        _ = try await library.load("a", from: try Self.flat(.red))
+        #expect(library.info("a") != nil && backend.uploads.count == 1)
+    }
+
     @Test func `E-MEM-2 the registry forgets an unloaded source`() async throws {
         let (library, _) = TextureLibrary.fake()
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("hearth-mem2-\(UUID().uuidString).ktx2")

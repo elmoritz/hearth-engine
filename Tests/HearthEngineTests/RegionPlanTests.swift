@@ -134,7 +134,7 @@ import Testing
         let page = Self.info(64, 64, levels: 4, regions: [trimmed])
         let geometry = FramePlan.geometry(Self.rect(10, 20, 128, 64), page, trimmed, .linear, regionClamp: true)
         #expect(geometry.left == 10 + 32 && geometry.top == 20 + 16 && geometry.right == 10 + 80 && geometry.bottom == 20 + 48)
-        #expect(geometry.uv == (0.125, 0.25, 0.5, 0.5))
+        #expect(geometry.uv == SIMD4(0.125, 0.25, 0.5, 0.5))
         // The level comes from the canvas: 64 texels over 128 pixels is magnification.
         #expect(geometry.draw.lod == 0)
         #expect(FramePlan.geometry(Self.rect(0, 0, 16, 8), page, trimmed, .linear, regionClamp: true).draw.lod == 2)

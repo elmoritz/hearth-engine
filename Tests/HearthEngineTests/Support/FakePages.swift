@@ -105,6 +105,8 @@ final class FakePageBackend: PageBackend {
         var gate: Gate?
         /// The bytes a page "allocates"; by default the sum of its level bytes.
         var allocatedSize: (@Sendable (TextureSpec) -> Int)?
+        /// Called after a page is made, before the library admits it.
+        var onMakePage: (@Sendable () -> Void)?
     }
 
     let census = PageCensus()
@@ -131,7 +133,9 @@ final class FakePageBackend: PageBackend {
         guard !behaviour.refuseAllocation else { throw .gpuFailure("texture page: the device returned nothing") }
         log.withLock { $0.specs.append(spec) }
         let size = behaviour.allocatedSize?(spec) ?? FakePageBackend.levelBytes(spec)
-        return FakePage(spec: spec, allocatedSize: size, census: census)
+        let page = FakePage(spec: spec, allocatedSize: size, census: census)
+        behaviour.onMakePage?()
+        return page
     }
 
     static func levelBytes(_ spec: TextureSpec) -> Int {

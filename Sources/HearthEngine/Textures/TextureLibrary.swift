@@ -220,8 +220,7 @@ public final class TextureLibrary: Sendable {
         } catch let error as EngineError {
             throw error
         } catch {
-            // cov:allow - perform throws only EngineError
-            throw .gpuFailure("load of '\(id.name)': \(error)")
+            throw .gpuFailure("load of '\(id.name)': \(error)")  // cov:allow - perform throws only EngineError
         }
     }
 

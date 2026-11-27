@@ -129,7 +129,7 @@ struct FramePlan {
 
     private mutating func append(_ rect: PixelRect, color: RGBA8, _ blend: Quad.Blend) {
         draws.append(Draw(firstVertex: vertices.count / FramePlan.floatsPerVertex, source: .color(color), blend: blend))
-        appendQuad(left: rect.x, top: rect.y, right: rect.x + rect.width, bottom: rect.y + rect.height, uv: (0, 0, 1, 1))
+        appendQuad(left: rect.x, top: rect.y, right: rect.x + rect.width, bottom: rect.y + rect.height, uv: SIMD4(0, 0, 1, 1))
     }
 
     private mutating func append(
@@ -142,8 +142,8 @@ struct FramePlan {
         appendQuad(left: geometry.left, top: geometry.top, right: geometry.right, bottom: geometry.bottom, uv: geometry.uv)
     }
 
-    private mutating func appendQuad(left: Float, top: Float, right: Float, bottom: Float, uv: (Float, Float, Float, Float)) {
-        let (u0, v0, u1, v1) = uv
+    private mutating func appendQuad(left: Float, top: Float, right: Float, bottom: Float, uv: SIMD4<Float>) {
+        let (u0, v0, u1, v1) = (uv.x, uv.y, uv.z, uv.w)
         vertices += [
             left, top, u0, v0,
             right, top, u1, v0,
@@ -160,13 +160,8 @@ struct FramePlan {
         var right: Float
         var bottom: Float
         /// u0, v0, u1, v1: the region's rectangle over the page.
-        var uv: (Float, Float, Float, Float)
+        var uv: SIMD4<Float>
         var draw: TexturedDraw
-
-        static func == (a: Geometry, b: Geometry) -> Bool {
-            a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom && a.uv == b.uv
-                && a.draw == b.draw
-        }
     }
 
     /// Where a region lands in `rect` and how it is sampled. `rect` is the cell's full canvas: a trimmed region
@@ -204,6 +199,6 @@ struct FramePlan {
             multiplyAlpha: TexturePolicy.sampling(info.encoding, info.colorSpace, info.alpha).multiplyAlpha)
         return Geometry(
             left: left, top: top, right: right, bottom: bottom,
-            uv: (x / pageWidth, y / pageHeight, (x + w) / pageWidth, (y + h) / pageHeight), draw: draw)
+            uv: SIMD4(x / pageWidth, y / pageHeight, (x + w) / pageWidth, (y + h) / pageHeight), draw: draw)
     }
 }

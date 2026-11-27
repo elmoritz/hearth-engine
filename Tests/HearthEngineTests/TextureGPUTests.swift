@@ -528,6 +528,23 @@ import Testing
         }
     }
 
+    @Test(.requiresGPU) func `E-TEX-7 the door logs what it made, newest kept, nothing for a refusal`() throws {
+        let device = try #require(HarnessGPU.current.device)
+        let door = TextureDoor(device: device, logCapacity: 2)
+        for width in 1...3 {
+            _ = try door.make(TexturePolicy.target(RenderTarget(width: width, height: 1)), label: "target")
+        }
+        #expect(door.created.map(\.width) == [2, 3])
+        let refused = TextureSpec(purpose: .page, format: .rgba8, width: 8193, height: 1, levelCount: 1, usage: .shaderRead, storage: .private)
+        #expect(throws: EngineError.texturePageTooLarge(width: 8193, height: 1)) { try door.make(refused, label: "page") }
+        #expect(door.created.map(\.width) == [2, 3])
+        let single = TextureDoor(device: device, logCapacity: 0)
+        _ = try single.make(TexturePolicy.target(RenderTarget(width: 4, height: 1)), label: "target")
+        _ = try single.make(TexturePolicy.target(RenderTarget(width: 5, height: 1)), label: "target")
+        #expect(single.created.map(\.width) == [5])
+        #expect(TextureDoor.logCapacity == 4096)
+    }
+
     @Test(.requiresGPU) func `E-TEX-9 every created page is at most 8192 on a side`() async throws {
         let renderer = try await Self.renderer()
         for scene in try HarnessScene.catalogue() {

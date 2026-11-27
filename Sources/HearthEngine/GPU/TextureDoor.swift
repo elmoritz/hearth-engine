@@ -14,16 +14,18 @@ final class TextureDoor: Sendable {
         var height: Int
     }
 
-    /// How many creations the log keeps (the newest).
+    /// How many creations the log keeps by default (the newest).
     static let logCapacity = 4096
 
     private let handle: MetalHandle<MTLDevice>
     private let log = OSAllocatedUnfairLock(initialState: [Created]())
+    private let capacity: Int
 
     var device: MTLDevice { handle.object }
 
-    init(device: MTLDevice) {
+    init(device: MTLDevice, logCapacity: Int = TextureDoor.logCapacity) {
         handle = MetalHandle(device)
+        capacity = max(1, logCapacity)
     }
 
     func make(_ spec: TextureSpec, label: String) throws(EngineError) -> MTLTexture {
@@ -42,7 +44,7 @@ final class TextureDoor: Sendable {
             spec: spec, mipmapLevelCount: texture.mipmapLevelCount, usage: texture.usage.rawValue,
             storageMode: texture.storageMode.rawValue, width: texture.width, height: texture.height)
         log.withLock { entries in
-            if entries.count == TextureDoor.logCapacity {
+            if entries.count == capacity {
                 entries.removeFirst()
             }
             entries.append(created)
