@@ -49,8 +49,8 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
 - **Values** (`EngineTime.swift`, `PixelImage.swift`, `FrameDescription.swift`, `EngineError.swift`): plain `Sendable`
   values with no GPU object and no closure.
 - **`SceneFile`** (`SceneFile.swift`, `SceneJSON.swift`): the scene file of D18. A scene is a list of tile layers
-  and a list of views (D24); a view is a name, a `RenderTarget` and a `FrameDescription`. Version 1 names its layers
-  and holds nothing else of them; their content is D16's (#25) and comes as a later version. The bytes are UTF-8
+  and a list of views (D24); a view is a name, a `RenderTarget` and a `FrameDescription`. Versions 1 and 2 name their
+  layers and hold nothing else of them; their content is D16's (#25) and comes as a later version. The bytes are UTF-8
   JSON with one spelling (E-SER-3): keys sorted by UTF-8 bytes, two-space indent, a container that is empty or holds
   only scalars on one line, `Float` as Swift's shortest round-trip decimal without a trailing `.0`. `SceneJSON` is
   the engine's own writer and parser, not `JSONEncoder`: a number keeps its text and becomes a `Float` once,

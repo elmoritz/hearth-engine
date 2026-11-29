@@ -15,8 +15,9 @@ public struct SceneView: Sendable, Hashable {
     }
 }
 
-/// A tile layer of a scene. Version 1 of the format names its layers and holds nothing else: the list is there so
-/// that more than one layer is not a format break (D24); the layer's contents (D16) arrive as a later version.
+/// A tile layer of a scene. Versions 1 and 2 of the format name their layers and hold nothing else: the list is
+/// there so that more than one layer is not a format break (D24); the layer's contents (D16) arrive as a later
+/// version.
 public struct SceneTileLayer: Sendable, Hashable {
     /// Unique among a scene's layers and not empty.
     public var name: String
@@ -45,8 +46,9 @@ public struct SceneTileLayer: Sendable, Hashable {
 public struct SceneFile: Sendable, Hashable {
     /// The `format` member of every scene file.
     public static let format = "hearth-scene"
-    /// The version this build writes.
-    public static let version = 1
+    /// The version this build writes. Version 2 adds region fills (`Quad.Fill.region`) to version 1, which reads
+    /// as HE-21 wrote it.
+    public static let version = 2
     /// The versions this build reads (E-SER-2). Each has a fixture in the tests that must keep decoding.
     public static let supportedVersions: ClosedRange<Int> = 1...version
 
@@ -206,12 +208,13 @@ enum SceneFileCodec {
         guard let version = members["version"] else { throw root.child("version").failure("missing") }
         let number = try version.int()
         guard SceneFile.supportedVersions.contains(number) else { throw .unsupportedSceneVersion(number) }
-        let scene = try decodeVersion1(root)
+        let scene = try decodeBody(root, version: number)
         try scene.validate()
         return scene
     }
 
-    private static func decodeVersion1(_ root: SceneValue) throws(EngineError) -> SceneFile {
+    /// Versions 1 and 2 share their shape; a fill of version 1 is a colour or a texture, version 2 adds a region.
+    private static func decodeBody(_ root: SceneValue, version: Int) throws(EngineError) -> SceneFile {
         let members = try root.members(exactly: ["format", "version", "layers", "views"])
         var layers = [SceneTileLayer]()
         for layer in try members.value("layers").elements() {
@@ -219,12 +222,12 @@ enum SceneFileCodec {
         }
         var views = [SceneView]()
         for view in try members.value("views").elements() {
-            views.append(try decodeView(view))
+            views.append(try decodeView(view, version: version))
         }
         return SceneFile(layers: layers, views: views)
     }
 
-    private static func decodeView(_ value: SceneValue) throws(EngineError) -> SceneView {
+    private static func decodeView(_ value: SceneValue, version: Int) throws(EngineError) -> SceneView {
         let members = try value.members(exactly: ["name", "target", "frame"])
         let target = try members.value("target").members(exactly: ["format", "width", "height"])
         let formatValue = try target.value("format")
@@ -235,7 +238,7 @@ enum SceneFileCodec {
         let frame = try members.value("frame").members(exactly: ["clearColor", "quads"])
         var quads = [Quad]()
         for quad in try frame.value("quads").elements() {
-            quads.append(try decodeQuad(quad))
+            quads.append(try decodeQuad(quad, version: version))
         }
         return SceneView(
             name: try members.value("name").string(),
@@ -243,7 +246,7 @@ enum SceneFileCodec {
             frame: FrameDescription(clearColor: try decodeColor(try frame.value("clearColor")), quads: quads))
     }
 
-    private static func decodeQuad(_ value: SceneValue) throws(EngineError) -> Quad {
+    private static func decodeQuad(_ value: SceneValue, version: Int) throws(EngineError) -> Quad {
         let members = try value.members(exactly: ["blend", "fill", "rect"])
         let blendValue = try members.value("blend")
         let blendName = try blendValue.string()
@@ -253,10 +256,15 @@ enum SceneFileCodec {
         let fillValue = try members.value("fill")
         let fillMembers = try fillValue.members()
         let fill: Quad.Fill
-        let kinds = ["color", "texture", "region"]
+        let kinds = version == 1 ? ["color", "texture"] : ["color", "texture", "region"]
         guard fillMembers.members.count == 1, let kind = kinds.first(where: { fillMembers.members[$0] != nil }),
             let content = fillMembers.members[kind]
-        else { throw fillValue.failure("expected exactly one of \"color\", \"texture\" and \"region\"") }
+        else {
+            throw fillValue.failure(
+                version == 1
+                    ? "expected exactly one of \"color\" and \"texture\""
+                    : "expected exactly one of \"color\", \"texture\" and \"region\"")
+        }
         switch kind {
         case "color": fill = .color(try decodeColor(content))
         case "texture": fill = .texture(TextureID(try content.string()))

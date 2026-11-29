@@ -329,16 +329,6 @@ import Testing
             ("{\"color\": [5, 6, 7, 8]}", "{\"texture\": 4}", "views[0].frame.quads[0].fill.texture"),
             ("{\"color\": [5, 6, 7, 8]}", "[5, 6, 7, 8]", "views[0].frame.quads[0].fill"),
             ("[5, 6, 7, 8]", "[5, 6, 7, 300]", "views[0].frame.quads[0].fill.color[3]"),
-            ("{\"color\": [5, 6, 7, 8]}", "{\"color\": [5, 6, 7, 8], \"region\": {}}", "views[0].frame.quads[0].fill"),
-            ("{\"color\": [5, 6, 7, 8]}", "{\"region\": 1}", "views[0].frame.quads[0].fill.region"),
-            ("{\"color\": [5, 6, 7, 8]}", "{\"region\": {\"name\": \"r\", \"sampling\": \"linear\"}}", "views[0].frame.quads[0].fill.region.texture"),
-            ("{\"color\": [5, 6, 7, 8]}", "{\"region\": {\"sampling\": \"linear\", \"texture\": \"t\"}}", "views[0].frame.quads[0].fill.region.name"),
-            ("{\"color\": [5, 6, 7, 8]}", "{\"region\": {\"name\": \"r\", \"texture\": \"t\"}}", "views[0].frame.quads[0].fill.region.sampling"),
-            ("{\"color\": [5, 6, 7, 8]}", "{\"region\": {\"name\": \"r\", \"sampling\": \"cubic\", \"texture\": \"t\"}}", "views[0].frame.quads[0].fill.region.sampling"),
-            ("{\"color\": [5, 6, 7, 8]}", "{\"region\": {\"name\": \"r\", \"sampling\": 1, \"texture\": \"t\"}}", "views[0].frame.quads[0].fill.region.sampling"),
-            ("{\"color\": [5, 6, 7, 8]}", "{\"region\": {\"name\": 2, \"sampling\": \"linear\", \"texture\": \"t\"}}", "views[0].frame.quads[0].fill.region.name"),
-            ("{\"color\": [5, 6, 7, 8]}", "{\"region\": {\"name\": \"r\", \"sampling\": \"linear\", \"texture\": 3}}", "views[0].frame.quads[0].fill.region.texture"),
-            ("{\"color\": [5, 6, 7, 8]}", "{\"region\": {\"name\": \"r\", \"sampling\": \"linear\", \"texture\": \"t\", \"trim\": 0}}", "views[0].frame.quads[0].fill.region.trim"),
             ("\"x\": 1", "\"x\": 1e39", "views[0].frame.quads[0].rect.x"),
             ("\"x\": 1", "\"x\": -1e39", "views[0].frame.quads[0].rect.x"),
             ("\"x\": 1", "\"x\": \"1\"", "views[0].frame.quads[0].rect.x"),
@@ -354,6 +344,36 @@ import Testing
         }
         #expect(Self.path(of: Self.failure("[]")) == "file")
         #expect(Self.path(of: Self.failure("\"scene\"")) == "file")
+    }
+
+    @Test func `E-SER-2 region fills are version 2's and version 1 reads as it did`() {
+        let v2 = Self.base.replacingOccurrences(of: "\"version\": 1", with: "\"version\": 2")
+        let region = "{\"region\": {\"name\": \"r\", \"sampling\": \"linear\", \"texture\": \"t\"}}"
+        let good = v2.replacingOccurrences(of: "{\"color\": [5, 6, 7, 8]}", with: region)
+        #expect(Self.failure(good) == nil)
+        #expect((try? Self.decode(Array(good.utf8)))?.views[0].frame.quads[0].fill == .region("t", "r", .linear))
+        // Version 1 is frozen as HE-21 wrote it: a region fill is not one of its fills.
+        let v1 = Self.base.replacingOccurrences(of: "{\"color\": [5, 6, 7, 8]}", with: region)
+        #expect(Self.failure(v1) == .invalidSceneFile(path: "views[0].frame.quads[0].fill", reason: "expected exactly one of \"color\" and \"texture\""))
+        #expect(Self.failure(v2.replacingOccurrences(of: "{\"color\": [5, 6, 7, 8]}", with: "{}"))
+            == .invalidSceneFile(path: "views[0].frame.quads[0].fill", reason: "expected exactly one of \"color\", \"texture\" and \"region\""))
+        let cases: [(String, String, String)] = [
+            ("{\"color\": [5, 6, 7, 8]}", "{\"color\": [5, 6, 7, 8], \"region\": {}}", "views[0].frame.quads[0].fill"),
+            ("{\"color\": [5, 6, 7, 8]}", "{\"region\": 1}", "views[0].frame.quads[0].fill.region"),
+            ("{\"color\": [5, 6, 7, 8]}", "{\"region\": {\"name\": \"r\", \"sampling\": \"linear\"}}", "views[0].frame.quads[0].fill.region.texture"),
+            ("{\"color\": [5, 6, 7, 8]}", "{\"region\": {\"sampling\": \"linear\", \"texture\": \"t\"}}", "views[0].frame.quads[0].fill.region.name"),
+            ("{\"color\": [5, 6, 7, 8]}", "{\"region\": {\"name\": \"r\", \"texture\": \"t\"}}", "views[0].frame.quads[0].fill.region.sampling"),
+            ("{\"color\": [5, 6, 7, 8]}", "{\"region\": {\"name\": \"r\", \"sampling\": \"cubic\", \"texture\": \"t\"}}", "views[0].frame.quads[0].fill.region.sampling"),
+            ("{\"color\": [5, 6, 7, 8]}", "{\"region\": {\"name\": \"r\", \"sampling\": 1, \"texture\": \"t\"}}", "views[0].frame.quads[0].fill.region.sampling"),
+            ("{\"color\": [5, 6, 7, 8]}", "{\"region\": {\"name\": 2, \"sampling\": \"linear\", \"texture\": \"t\"}}", "views[0].frame.quads[0].fill.region.name"),
+            ("{\"color\": [5, 6, 7, 8]}", "{\"region\": {\"name\": \"r\", \"sampling\": \"linear\", \"texture\": 3}}", "views[0].frame.quads[0].fill.region.texture"),
+            ("{\"color\": [5, 6, 7, 8]}", "{\"region\": {\"name\": \"r\", \"sampling\": \"linear\", \"texture\": \"t\", \"trim\": 0}}", "views[0].frame.quads[0].fill.region.trim"),
+        ]
+        for (from, to, path) in cases {
+            let text = v2.replacingOccurrences(of: from, with: to)
+            #expect(Self.path(of: Self.failure(text)) == path, "\(text): \(String(describing: Self.failure(text)))")
+            #expect(Self.path(of: Self.failure(Self.base.replacingOccurrences(of: from, with: to))) == "views[0].frame.quads[0].fill", "version 1: \(to)")
+        }
     }
 
     @Test func `E-SER-1 encoding a non-finite rectangle or an invalid name throws`() {
@@ -431,7 +451,7 @@ import Testing
             #expect(try Self.encode(decoded) == bytes)
         }
         #expect(String(decoding: try Self.encode(SceneFile()), as: UTF8.self)
-            == "{\n  \"format\": \"hearth-scene\",\n  \"layers\": [],\n  \"version\": 1,\n  \"views\": []\n}\n")
+            == "{\n  \"format\": \"hearth-scene\",\n  \"layers\": [],\n  \"version\": 2,\n  \"views\": []\n}\n")
     }
 
     @Test func `E-SER-1 1000 seeded corruptions throw a typed error or decode`() throws {
@@ -487,17 +507,37 @@ import Testing
                 frame: FrameDescription(clearColor: .clear)),
         ])
 
+    /// The version 2 fixture: version 1's scene and two region fills.
+    static let fixtureSceneV2: SceneFile = {
+        var scene = fixtureScene
+        scene.views[0].frame.quads += [
+            Quad(rect: PixelRect(x: 4, y: 0, width: 4, height: 4), fill: .region("sheet", "cell0", .linear), blend: .premultipliedOver),
+            Quad(rect: PixelRect(x: 6, y: 2, width: 2, height: 2), fill: .region("sheet", "cell1", .nearest), blend: .premultipliedOver),
+        ]
+        return scene
+    }()
+
     @Test func `E-SER-2 the version 1 fixture decodes to its known scene`() throws {
         let bytes = try Self.fixture(version: 1)
         let scene = try Self.decode(bytes)
         #expect(scene == Self.fixtureScene)
         #expect(scene.layers.count == 2 && scene.views.count == 2)
-        #expect(try Self.encode(scene) == bytes)
+        // It is written back as the current version, which spells everything version 1 holds the same way.
+        let text = String(decoding: bytes, as: UTF8.self)
+        #expect(String(decoding: try Self.encode(scene), as: UTF8.self) == text.replacingOccurrences(of: "\"version\": 1,", with: "\"version\": 2,"))
         #expect(scene.view(named: "minimap")?.target.format == .bgra8Unorm)
     }
 
+    @Test func `E-SER-2 the version 2 fixture decodes to its known scene`() throws {
+        let bytes = try Self.fixture(version: 2)
+        let scene = try Self.decode(bytes)
+        #expect(scene == Self.fixtureSceneV2)
+        #expect(try Self.encode(scene) == bytes)
+        #expect(scene.views[0].frame.quads.map(\.fill).suffix(2) == [.region("sheet", "cell0", .linear), .region("sheet", "cell1", .nearest)])
+    }
+
     @Test func `E-SER-2 a fixture exists for every supported version`() throws {
-        #expect(SceneFile.version == 1 && SceneFile.supportedVersions == 1...1)
+        #expect(SceneFile.version == 2 && SceneFile.supportedVersions == 1...2)
         #expect(SceneFile.supportedVersions.upperBound == SceneFile.version)
         for version in SceneFile.supportedVersions {
             let bytes = try Self.fixture(version: version)
@@ -510,7 +550,7 @@ import Testing
     }
 
     @Test func `E-SER-2 an unknown version throws unsupportedSceneVersion`() {
-        for version in [0, -1, 2, 999, Int.max, Int.min] {
+        for version in [0, -1, 3, 999, Int.max, Int.min] {
             let text = Self.base.replacingOccurrences(of: "\"version\": 1", with: "\"version\": \(version)")
             #expect(Self.failure(text) == .unsupportedSceneVersion(version))
         }
@@ -526,13 +566,13 @@ import Testing
     }
 
     @Test func `E-SER-2 the version is read before the body`() {
-        let newer = Self.base.replacingOccurrences(of: "\"version\": 1", with: "\"version\": 2")
+        let newer = Self.base.replacingOccurrences(of: "\"version\": 1", with: "\"version\": 3")
             .replacingOccurrences(of: "\"layers\": [{\"name\": \"a\"}]", with: "\"layers\": 7, \"tiles\": {}")
-        #expect(Self.failure(newer) == .unsupportedSceneVersion(2))
+        #expect(Self.failure(newer) == .unsupportedSceneVersion(3))
         #expect(Self.path(of: Self.failure(newer.replacingOccurrences(of: "\"hearth-scene\"", with: "\"other\""))) == "format")
         #expect(Self.failure(newer.replacingOccurrences(of: "\"format\": \"hearth-scene\", ", with: ""))
             == .invalidSceneFile(path: "format", reason: "missing"))
-        #expect(Self.failure("{\"version\": 2, \"format\": \"hearth-scene\"}") == .unsupportedSceneVersion(2))
+        #expect(Self.failure("{\"version\": 3, \"format\": \"hearth-scene\"}") == .unsupportedSceneVersion(3))
     }
 
     @Test func `E-SER-2 error descriptions name the version and the path`() {
