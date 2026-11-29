@@ -93,7 +93,7 @@ public final class TextureLibrary: Sendable {
 
     /// Loads `id` from `source` unless it is resident already, and returns when the page can be drawn. Two loads
     /// of one id share one upload. Throws the container's error, `unreadableAsset`, `texturePageTooLarge`,
-    /// `unsupportedFormat`, `textureOverBudget` or `gpuFailure`; the id then stays known and non-resident.
+    /// `unsupportedTextureEncoding`, `textureOverBudget` or `gpuFailure`; the id then stays known and non-resident.
     @concurrent
     public func load(_ id: TextureID, from source: TextureSource) async throws(EngineError) -> TextureInfo {
         try await run(id, source, kind: .load)
@@ -272,7 +272,7 @@ public final class TextureLibrary: Sendable {
 
     private func makePage(for container: TextureContainer) throws(EngineError) -> any TexturePage {
         if container.encoding == .astc4x4, !backend.supportsASTC {
-            throw .unsupportedFormat(.astc4x4)
+            throw .unsupportedTextureEncoding(.astc4x4)
         }
         return try backend.makePage(TexturePolicy.page(for: container))
     }

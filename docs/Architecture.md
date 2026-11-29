@@ -184,14 +184,14 @@ Inside `HearthHarness`:
 - `SceneFile` (`layers`, `views`, `init(data:)`, `encoded()`, `view(named:)`, `format`, `version`,
   `supportedVersions`), `SceneView`, `SceneTileLayer`.
 - `PixelImage`: RGBA8, row-major, top row first; sides in `1...16384`. As a texture it is a page: 8192 at most
-  (`texturePageTooLarge`, D18), less where the device allows less (`textureTooLarge`). `PixelFormat` names
-  `astc4x4` for errors.
+  (`texturePageTooLarge`, D18), less where the device allows less (`textureTooLarge`). `PixelFormat` is a
+  target's format only; a page's is its `TextureEncoding`.
 - `EngineTime`: absolute seconds as `Double`; `phase(period:)` wraps on the CPU, `gpuSeconds(period:)` is the
   wrapped `Float` a shader sees, `frameIndex(framesPerSecond:count:)` and `progress(since:duration:)`.
 - `EngineError`: `noDevice`, `missingTexture`, `malformedAssetHeader`, `unsupportedFormat`, `invalidTargetSize`,
   `invalidQuad`, `opaqueAfterBlended`, `textureTooLarge`, `gpuFailure`, `malformedContainer`, `texturePageTooLarge`,
-  `textureOverBudget`, `missingRegion`, `textureDescriptorRefused`, `unreadableAsset`, `invalidSceneFile(path:reason:)`,
-  `unsupportedSceneVersion`. Every throwing function is `throws(EngineError)`.
+  `textureOverBudget`, `missingRegion`, `textureDescriptorRefused`, `unreadableAsset`, `unsupportedTextureEncoding`,
+  `invalidSceneFile(path:reason:)`, `unsupportedSceneVersion`. Every throwing function is `throws(EngineError)`.
 
 `HearthHarness`:
 

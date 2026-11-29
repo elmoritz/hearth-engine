@@ -279,7 +279,7 @@ import Testing
         #expect(EngineError.missingRegion("a", "b").description == "texture 'a' has no region 'b'")
         #expect(EngineError.textureDescriptorRefused("x").description == "texture descriptor refused: x")
         #expect(EngineError.unreadableAsset("y").description == "unreadable asset: y")
-        #expect(EngineError.unsupportedFormat(.astc4x4).description == "unsupported format astc4x4")
+        #expect(EngineError.unsupportedTextureEncoding(.astc4x4).description == "unsupported texture encoding astc4x4")
     }
 
     @Test func `E-HAR-4 other key value entries are skipped`() throws {

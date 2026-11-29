@@ -148,10 +148,10 @@ import Testing
         #expect(backend.census.live == 0)
     }
 
-    @Test func `E-HAR-4 ASTC on a device without it throws unsupportedFormat`() async throws {
+    @Test func `E-HAR-4 ASTC on a device without it throws unsupportedTextureEncoding`() async throws {
         let (library, backend) = TextureLibrary.fake(.init(supportsASTC: false))
         let file = KTX2File(encoding: .astc4x4, colorSpace: .linear, alpha: .premultiplied, width: 4, height: 4, levels: [ASTCBlock.constant(.red)])
-        await #expect(throws: EngineError.unsupportedFormat(.astc4x4)) {
+        await #expect(throws: EngineError.unsupportedTextureEncoding(.astc4x4)) {
             _ = try await library.load("a", from: .bytes(file.encode()))
         }
         #expect(backend.specs.isEmpty)
@@ -230,7 +230,7 @@ import Testing
         let recorder = Recorder()
         let result = await library.preload(TextureSet(name: "set", members: members)) { recorder.record($0) }
         #expect(recorder.all == [0, 0.25, 0.5, 0.75, 1])
-        #expect(result.failures == ["broken": .malformedContainer(.truncated), "refused": .unsupportedFormat(.astc4x4)])
+        #expect(result.failures == ["broken": .malformedContainer(.truncated), "refused": .unsupportedTextureEncoding(.astc4x4)])
         #expect(result.resident == ["good1", "good2"])
     }
 

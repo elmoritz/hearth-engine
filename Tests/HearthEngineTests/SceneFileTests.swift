@@ -126,7 +126,7 @@ import Testing
                 name: randomName(&random, unique: index),
                 target: RenderTarget(
                     width: Int.random(in: 1...16384, using: &random), height: Int.random(in: 1...16384, using: &random),
-                    format: PixelFormat.allCases[Int(random.next() % UInt64(PixelFormat.allCases.count))]),
+                    format: PixelFormat.allCases[Int(random.next() % 3)]),
                 frame: FrameDescription(clearColor: randomColor(&random), quads: quads))
         }
         return SceneFile(layers: layers, views: views)

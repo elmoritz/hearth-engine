@@ -109,8 +109,8 @@ import Testing
         #expect(TexturePolicy.sampling(.astc4x4, .linear, .straight) == PageSampling(format: .astc4x4, multiplyAlpha: true))
         #expect(TexturePolicy.sampling(.astc4x4, .sRGB, .straight) == PageSampling(format: .astc4x4sRGB, multiplyAlpha: true))
         #expect([TextureSpec.Format.rgba8, .rgba8sRGB, .astc4x4, .astc4x4sRGB, .target(.rgba16Float)].map(\.metal) == [.rgba8Unorm, .rgba8Unorm_srgb, .astc_4x4_ldr, .astc_4x4_srgb, .rgba16Float])
-        #expect(PixelFormat.astc4x4.metal == .astc_4x4_ldr)
-        #expect(!PixelFormat.astc4x4.isEightBit)
+        // A page format is not a target format: the public target formats are the three of HE-1.
+        #expect(PixelFormat.allCases == [.rgba8Unorm, .bgra8Unorm, .rgba16Float])
         let usage = TextureUsageFlags([.shaderRead, .renderTarget, .shaderWrite]).metal
         #expect(usage == [.shaderRead, .renderTarget])
     }

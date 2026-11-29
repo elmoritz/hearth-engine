@@ -400,7 +400,6 @@ extension PixelFormat {
         case .rgba8Unorm: .rgba8Unorm
         case .bgra8Unorm: .bgra8Unorm
         case .rgba16Float: .rgba16Float
-        case .astc4x4: .astc_4x4_ldr
         }
     }
 }

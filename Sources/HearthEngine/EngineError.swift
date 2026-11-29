@@ -36,6 +36,8 @@ public enum EngineError: Error, Sendable, Equatable, CustomStringConvertible {
     case textureDescriptorRefused(String)
     /// A texture source that could not be read. The text names it.
     case unreadableAsset(String)
+    /// A page encoding this device cannot sample (ASTC where the device lacks it), probed by creating a page.
+    case unsupportedTextureEncoding(TextureEncoding)
 
     public var description: String {
         switch self {
@@ -73,6 +75,8 @@ public enum EngineError: Error, Sendable, Equatable, CustomStringConvertible {
             "texture descriptor refused: \(why)"
         case .unreadableAsset(let what):
             "unreadable asset: \(what)"
+        case .unsupportedTextureEncoding(let encoding):
+            "unsupported texture encoding \(encoding)"
         }
     }
 }

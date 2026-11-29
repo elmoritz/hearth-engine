@@ -85,7 +85,7 @@ the consumer suite for everything else. One asset per feature so a failure names
 | E-HAR-1 | Render headless into an offscreen texture of any size; no view, no display link | G | A 1x1 red quad reads back exactly where placed |
 | E-HAR-2 | Time is an input: every animated value is a function of an injected time; no clock reads in engine code | P+S | Two renders at one time are byte-identical; a lint fails on `Date()`, `CACurrentMediaTime`, `mach_absolute_time` outside the display-link adapter |
 | E-HAR-3 | Same inputs, same pixels on one GPU | G | 100 renders of the postcard scene hash identically |
-| E-HAR-4 | Typed errors, never a crash: missing texture, malformed asset header, unsupported format, nil device | P | Each throws its error; a fallback is drawn only when the caller asks. A container's header throws `malformedContainer` with the field at fault (truncated, wrong identifier, a size that contradicts the payload, ...); a block format the device lacks throws `unsupportedFormat` |
+| E-HAR-4 | Typed errors, never a crash: missing texture, malformed asset header, unsupported format, nil device | P | Each throws its error; a fallback is drawn only when the caller asks. A container's header throws `malformedContainer` with the field at fault (truncated, wrong identifier, a size that contradicts the payload, ...); a block format the device lacks throws `unsupportedTextureEncoding` (a page encoding is not a target `PixelFormat`) |
 | E-HAR-5 | GPU tests skip cleanly without a Metal device | P | On a nil device the GPU suite reports skipped, not failed; the receipt lists every skipped id and is marked incomplete (E-PROOF-2) |
 
 ### E-GOLD: golden comparison (*Golden-image method*)
