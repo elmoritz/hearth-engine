@@ -105,26 +105,65 @@ import Testing
 
     @Test func `E-TEX-3 region uv stays inside its rectangle`() {
         var random = SplitMix64(seed: 0x7E3)
+        var inverted = 0
         for _ in 0..<1000 {
-            let side = 1 << Int.random(in: 0...9, using: &random)
-            let levels = Int.random(in: 1...TextureContainer.maximumLevelCount(width: side, height: side), using: &random)
-            let w = Int.random(in: 1...side, using: &random)
-            let h = Int.random(in: 1...side, using: &random)
-            let region = TextureRegion(name: "r", x: Int.random(in: 0...(side - w), using: &random), y: Int.random(in: 0...(side - h), using: &random), width: w, height: h)
-            let size = Float.random(in: 0.01...2048, using: &random)
-            let page = Self.info(side, side, levels: levels, regions: [region])
-            let draw = FramePlan.geometry(Self.rect(0, 0, size, size * Float.random(in: 0.25...4, using: &random)), page, region, .linear, regionClamp: true).draw
-            let maxLevel = TextureContainer.maxLevel(of: region, width: side, height: side, levelCount: levels)
+            // Any page sides, not only powers of two, and pages much wider than tall and the reverse.
+            let width = random.next() % 2 == 0 ? 1 << Int.random(in: 0...9, using: &random) : Int.random(in: 1...700, using: &random)
+            let height = random.next() % 2 == 0 ? 1 << Int.random(in: 0...9, using: &random) : Int.random(in: 1...700, using: &random)
+            let levels = Int.random(in: 1...TextureContainer.maximumLevelCount(width: width, height: height), using: &random)
+            let whole = random.next() % 4 == 0
+            let w = whole ? width : Int.random(in: 1...width, using: &random)
+            let h = whole ? height : Int.random(in: 1...height, using: &random)
+            let region = TextureRegion(name: "r", x: whole ? 0 : Int.random(in: 0...(width - w), using: &random), y: whole ? 0 : Int.random(in: 0...(height - h), using: &random), width: w, height: h)
+            // Log-uniform, so minification deep enough to reach the cap is drawn as often as magnification.
+            let size = exp2(Float.random(in: -7...11, using: &random))
+            let sampling: Sampling = random.next() % 2 == 0 ? .linear : .nearest
+            let page = Self.info(width, height, levels: levels, regions: [region])
+            let draw = FramePlan.geometry(Self.rect(0, 0, size, size * Float.random(in: 0.25...4, using: &random)), page, region, sampling, regionClamp: true).draw
+            let maxLevel = TextureContainer.maxLevel(of: region, width: width, height: height, levelCount: levels)
             #expect(draw.lod >= 0 && draw.lod <= Float(maxLevel))
-            // Half a texel of the coarsest level read, in level-0 texels, never more than half the region.
-            let half = 0.5 * Float(1 << Int(draw.lod.rounded(.up)))
-            #expect(half <= Float(min(w, h)) / 2 || (region.x == 0 && region.y == 0 && w == side && h == side))
-            let s = Float(side)
-            #expect(draw.clampMin.x * s >= Float(region.x) + half - 1e-3)
-            #expect(draw.clampMax.x * s <= Float(region.x + w) - half + 1e-3)
-            #expect(draw.clampMin.y * s >= Float(region.y) + half - 1e-3)
-            #expect(draw.clampMax.y * s <= Float(region.y + h) - half + 1e-3)
+            // Linear: half a texel of the coarsest level read; nearest: half a level-0 texel; never past half the
+            // region on either axis, so the clamp never inverts.
+            let half = sampling == .linear ? 0.5 * Float(1 << Int(draw.lod.rounded(.up))) : 0.5
+            if half > Float(min(w, h)) / 2 { inverted += 1 }
+            let insetX = min(half, Float(w) / 2)
+            let insetY = min(half, Float(h) / 2)
+            let sx = Float(width)
+            let sy = Float(height)
+            #expect(abs(draw.clampMin.x * sx - (Float(region.x) + insetX)) < 1e-3)
+            #expect(abs(draw.clampMax.x * sx - (Float(region.x + w) - insetX)) < 1e-3)
+            #expect(abs(draw.clampMin.y * sy - (Float(region.y) + insetY)) < 1e-3)
+            #expect(abs(draw.clampMax.y * sy - (Float(region.y + h) - insetY)) < 1e-3)
+            #expect(draw.clampMin.x <= draw.clampMax.x && draw.clampMin.y <= draw.clampMax.y)
+            #expect(draw.clampMin.x * sx >= Float(region.x) && draw.clampMax.x * sx <= Float(region.x + w))
+            #expect(draw.clampMin.y * sy >= Float(region.y) && draw.clampMax.y * sy <= Float(region.y + h))
         }
+        // The cap is reached, so the property covers it.
+        #expect(inverted > 20)
+    }
+
+    @Test func `E-TEX-3 nearest keeps the outer texel ring at every level`() {
+        let green = TextureRegion(name: "green", x: 16, y: 16, width: 16, height: 16)
+        let page = Self.info(64, 64, levels: 7, regions: [green])
+        // Zoom 0.75: lod 0.415. Nearest reads level 0, so the clamp is half a level-0 texel, not a level-1 one.
+        let nearest = FramePlan.geometry(Self.rect(0, 0, 12, 12), page, green, .nearest, regionClamp: true).draw
+        #expect(nearest.clampMin == SIMD2(16.5 / 64, 16.5 / 64) && nearest.clampMax == SIMD2(31.5 / 64, 31.5 / 64))
+        // At every level the nearest clamp is half a level-0 texel; linear's follows the coarsest level read.
+        for (size, linearInset) in [(Float(16), Float(0.5)), (12, 1), (8, 1), (6, 2), (4, 2), (1, 8)] {
+            let n = FramePlan.geometry(Self.rect(0, 0, size, size), page, green, .nearest, regionClamp: true).draw
+            let l = FramePlan.geometry(Self.rect(0, 0, size, size), page, green, .linear, regionClamp: true).draw
+            #expect(n.clampMin.x * 64 == 16.5 && n.clampMax.x * 64 == 31.5, "nearest at \(size)")
+            #expect(l.clampMin.x * 64 == 16 + linearInset && l.clampMax.x * 64 == 32 - linearInset, "linear at \(size)")
+        }
+        // A 4x1 page drawn whole at level 2: x insets by 2 texels, y stops at the middle of the one row.
+        let strip = Self.info(4, 1, levels: 3, regions: [])
+        let whole = TextureRegion(name: "", x: 0, y: 0, width: 4, height: 1)
+        let deep = FramePlan.geometry(Self.rect(0, 0, 1, 1), strip, whole, .linear, regionClamp: true).draw
+        #expect(deep.lod == 2)
+        #expect(deep.clampMin == SIMD2(0.5, 0.5) && deep.clampMax == SIMD2(0.5, 0.5))
+        #expect(FramePlan.clampInset(lod: 2, sampling: .linear, width: 4, height: 1) == SIMD2(2, 0.5))
+        #expect(FramePlan.clampInset(lod: 2, sampling: .nearest, width: 4, height: 1) == SIMD2(0.5, 0.5))
+        #expect(FramePlan.clampInset(lod: 0, sampling: .linear, width: 0.5, height: 8) == SIMD2(0.25, 0.5))
     }
 
     // MARK: E-TEX-4

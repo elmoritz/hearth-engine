@@ -58,15 +58,18 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   Decoding reads `format`, then `version` (outside `supportedVersions` is `unsupportedSceneVersion`, whatever the
   body), then the body of that version; unknown, missing and duplicate keys are refused. Encode and decode check the
   same rules (names non-empty and unique, target sides in range, rectangles finite), so whatever encodes decodes.
-  Textures are named, never embedded: a fill is a colour, a texture by name or a named region of one (`region`:
-  `texture`, `name`, `sampling`). Names compare as `String`s (canonical equivalence) while the bytes follow
+  Textures are named, never embedded: a fill is a colour or a texture by name, and from version 2 (HE-2, which
+  writes it) a named region of one (`region`: `texture`, `name`, `sampling`); version 1 reads as HE-21 wrote it.
+  Names compare as `String`s (canonical equivalence) while the bytes follow
   the scalars, so `==` scenes may encode differently; one value always encodes the same. `RenderOptions` are not
   in the file: they are the replaying caller's choice.
 - **`FramePlan`** (internal): a frame validated against a target and one pinned `TextureTable`, turned into
   vertices and draws, opaque draws first. Pure; every refusal (target size, format, a quad that is not finite, a
   missing texture or region, an opaque quad after a blended one) is decided here, before a Metal call exists. Each
   `TextureID` is resolved once to a slot. Per textured draw it computes the region's uv, the level of detail (from the canvas size over the quad size, clamped to the
-  region's `maxLevel`) and the clamp rectangle (the region inset by half a texel of the coarsest level read).
+  region's `maxLevel`) and the clamp rectangle, per axis and never past half the region: linear sampling insets by half
+  a texel of the coarsest level its footprint reads, nearest by half a level-0 texel (it reads the texel it falls
+  in, which on an aligned region is always the region's own).
 - **`Textures/`**: `TextureContainer` and `KTX2Reader` (the container of D6: a strict KTX2 subset, parsed without
   touching texels; nothing else knows the byte format), `TextureRegistry` (internal, pure: entries, accounting, LRU
   by a counter, the published `TextureTable`) and `TextureLibrary` (the concurrency shell: one lock over the
@@ -130,8 +133,9 @@ Texture rules the code holds:
 - **Flags (provisional until HE-3 settles D1, E-COL-5).** An sRGB page has an `_srgb` format; a straight page is
   multiplied by alpha after sampling. The mapping is `TexturePolicy.sampling`, one function.
 - **The kit's contract for atlases.** Mips are built per region (offline, D6), and a region is aligned to 2^L for
-  the levels it should use; an unaligned region samples level 0 only. A trimmed region's rectangle and offset are
-  multiples of 2^(levelCount - 1) (the reader refuses others) and keep a transparent margin of that width, so it
+  the levels it should use, on a page whose sides are multiples of 2^L too (levels floor, so on any other page level
+  L's grid does not line up); an unaligned region samples level 0 only. A trimmed region's rectangle and offset, and
+  its page's sides, are multiples of 2^(levelCount - 1) (the reader refuses others) and keep a transparent margin of that width, so it
   renders as its full canvas does at every level (E-TEX-4).
 
 Inside `HearthHarness`:

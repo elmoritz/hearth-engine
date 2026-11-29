@@ -382,6 +382,14 @@ import Testing
         #expect(TextureContainer.maxLevel(of: odd, width: 6, height: 7, levelCount: 3) == 0)
         #expect(TextureContainer.maxLevel(of: TextureRegion(name: "r", x: 0, y: 0, width: 64, height: 32), width: 64, height: 64, levelCount: 7) == 5)
         #expect(TextureContainer.maxLevel(of: TextureRegion(name: "r", x: 0, y: 0, width: 32, height: 64), width: 64, height: 64, levelCount: 7) == 5)
+        // Levels floor, so the page's sides cap the level as the region's own alignment does. A 6x6 page's level 2
+        // is one texel over the whole page; a 5-wide page's level 1 is 2 wide and does not line up with x 2, w 2.
+        let four = TextureRegion(name: "r", x: 0, y: 0, width: 4, height: 4)
+        #expect(TextureContainer.maxLevel(of: four, width: 6, height: 6, levelCount: 3) == 1)
+        #expect(TextureContainer.maxLevel(of: TextureRegion(name: "r", x: 2, y: 0, width: 2, height: 2), width: 5, height: 8, levelCount: 3) == 0)
+        #expect(TextureContainer.maxLevel(of: TextureRegion(name: "r", x: 16, y: 16, width: 16, height: 16), width: 48, height: 40, levelCount: 6) == 3)
+        #expect(TextureContainer.maxLevel(of: TextureRegion(name: "r", x: 16, y: 16, width: 16, height: 16), width: 48, height: 64, levelCount: 6) == 4)
+        #expect(TextureContainer.maxLevel(of: TextureRegion(name: "r", x: 16, y: 16, width: 16, height: 16), width: 64, height: 40, levelCount: 6) == 3)
     }
 
     @Test func `E-TEX-3 an unaligned packer layout degrades to level 0`() throws {
@@ -394,20 +402,41 @@ import Testing
 
     @Test func `E-TEX-3 region alignment property`() {
         var random = SplitMix64(seed: 0xA11)
+        var nonPowerOfTwo = 0
         for _ in 0..<1000 {
-            let size = 1 << Int.random(in: 0...10, using: &random)
-            let levels = Int.random(in: 1...TextureContainer.maximumLevelCount(width: size, height: size), using: &random)
-            let w = Int.random(in: 1...size, using: &random)
-            let h = Int.random(in: 1...size, using: &random)
-            let region = TextureRegion(name: "r", x: Int.random(in: 0...(size - w), using: &random), y: Int.random(in: 0...(size - h), using: &random), width: w, height: h)
-            let level = TextureContainer.maxLevel(of: region, width: size, height: size, levelCount: levels)
+            // Page sides of any size, not only powers of two: levels floor, and the property must hold anyway.
+            let width = random.next() % 2 == 0 ? 1 << Int.random(in: 0...10, using: &random) : Int.random(in: 1...1024, using: &random)
+            let height = random.next() % 3 == 0 ? width : Int.random(in: 1...1024, using: &random)
+            if width.nonzeroBitCount > 1 || height.nonzeroBitCount > 1 { nonPowerOfTwo += 1 }
+            let levels = Int.random(in: 1...TextureContainer.maximumLevelCount(width: width, height: height), using: &random)
+            // Regions on a random alignment, so deep levels are reached, and fully random ones.
+            let unit = 1 << Int.random(in: 0...6, using: &random)
+            func pick(_ side: Int) -> (Int, Int) {
+                let w = random.next() % 2 == 0 && side >= unit ? unit * Int.random(in: 1...(side / unit), using: &random) : Int.random(in: 1...side, using: &random)
+                let x = (side - w) >= unit && random.next() % 2 == 0 ? unit * Int.random(in: 0...((side - w) / unit), using: &random) : Int.random(in: 0...(side - w), using: &random)
+                return (x, w)
+            }
+            let (x, w) = pick(width)
+            let (y, h) = pick(height)
+            let region = TextureRegion(name: "r", x: x, y: y, width: w, height: h)
+            let level = TextureContainer.maxLevel(of: region, width: width, height: height, levelCount: levels)
             #expect((0..<levels).contains(level))
-            let step = 1 << level
-            let coversPage = region.x == 0 && region.y == 0 && w == size && h == size
-            // The region lies on the grid of its deepest level, and no deeper level is also aligned.
-            #expect(coversPage || [region.x, region.y, w, h].allSatisfy { $0 % step == 0 })
-            #expect(coversPage || level == levels - 1 || ![region.x, region.y, w, h].allSatisfy { $0 % (step * 2) == 0 })
+            let coversPage = x == 0 && y == 0 && w == width && h == height
+            guard !coversPage else { continue }
+            // At every level up to the deepest the region may use, its edges fall on texel edges of that level as
+            // the GPU sizes it (floored, never below 1), so no footprint inside it reaches a foreign texel.
+            for l in 0...level {
+                let size = TextureContainer.levelSize(width: width, height: height, level: l)
+                #expect([x, x + w].allSatisfy { $0 * size.width % width == 0 }, "\(width)x\(height) \(region) level \(l)")
+                #expect([y, y + h].allSatisfy { $0 * size.height % height == 0 }, "\(width)x\(height) \(region) level \(l)")
+                // A level texel is 2^l level-0 texels on both axes, which the clamp's inset assumes.
+                #expect(size.width << l == width && size.height << l == height)
+            }
+            // No deeper level is aligned for the region and the page.
+            let step = 2 << level
+            #expect(level == levels - 1 || ![x, y, w, h, width, height].allSatisfy { $0 % step == 0 })
         }
+        #expect(nonPowerOfTwo > 300)
     }
 
     // MARK: E-TEX-4, the parser half
@@ -433,6 +462,14 @@ import Testing
                               trimmed(8, 8, 16, 12, 8, 8), trimmed(8, 8, 16, 16, 4, 8), trimmed(8, 8, 16, 16, 8, 4)].enumerated() {
             #expect(Self.fault(file) == .malformedContainer(.trimNotAligned("t")), "case \(index)")
         }
+        // The page's sides count too: on a 36x32 page with four levels, 36 is not a multiple of 8.
+        let wide = try MipChain.build(PixelImage(width: 36, height: 32, filledWith: .clear), levels: 4)
+        let onWide = KTX2File(levels: wide, regions: [TextureRegion(name: "t", x: 8, y: 8, width: 16, height: 16, trim: TextureTrim(sourceWidth: 64, sourceHeight: 64, offsetX: 8, offsetY: 16))])
+        #expect(Self.fault(onWide) == .malformedContainer(.trimNotAligned("t")))
+        let tall = try MipChain.build(PixelImage(width: 32, height: 36, filledWith: .clear), levels: 4)
+        #expect(Self.fault(KTX2File(levels: tall, regions: onWide.regions)) == .malformedContainer(.trimNotAligned("t")))
+        let three = try MipChain.build(PixelImage(width: 36, height: 36, filledWith: .clear), levels: 3)
+        #expect(Self.fault(KTX2File(levels: three, regions: onWide.regions)) == nil)
         // An untrimmed region is never refused for its alignment.
         #expect(Self.fault(KTX2File(levels: levels, regions: [TextureRegion(name: "u", x: 3, y: 5, width: 7, height: 9)])) == nil)
     }

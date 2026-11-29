@@ -6,16 +6,18 @@ public enum TextureFixtures {
     public static let green = RGBA8(0, 255, 0)
     public static let magenta = RGBA8(255, 0, 255)
 
-    /// A 64x64 page of 16-texel cells: the cell at (16, 16) is green and every other is magenta, so any foreign
-    /// contribution to a green sample shows in red and blue (E-TEX-3). Regions: `green` (aligned to 16),
-    /// `unaligned` (inside the green cell at x 17, aligned to nothing) and `page`.
-    public static func neighbourAtlas(filter: MipChain.Filter = .box) throws(EngineError) -> Data {
-        let base = try image(width: 64, height: 64) { x, y in x / 16 == 1 && y / 16 == 1 ? green : magenta }
-        let levels = try MipChain.build(base, levels: TextureContainer.maximumLevelCount(width: 64, height: 64), filter: filter)
+    /// A page of 16-texel cells, 64x64 unless asked: the cell at (16, 16) is green and every other is magenta, so
+    /// any foreign contribution to a green sample shows in red and blue (E-TEX-3). The full mip chain. Regions:
+    /// `green` (aligned to 16), `unaligned` (inside the green cell at x 17, aligned to nothing) and `page`.
+    public static func neighbourAtlas(
+        width: Int = 64, height: Int = 64, filter: MipChain.Filter = .box
+    ) throws(EngineError) -> Data {
+        let base = try image(width: width, height: height) { x, y in x / 16 == 1 && y / 16 == 1 ? green : magenta }
+        let levels = try MipChain.build(base, levels: TextureContainer.maximumLevelCount(width: width, height: height), filter: filter)
         let regions = [
             TextureRegion(name: "green", x: 16, y: 16, width: 16, height: 16),
             TextureRegion(name: "unaligned", x: 17, y: 17, width: 14, height: 14),
-            TextureRegion(name: "page", x: 0, y: 0, width: 64, height: 64),
+            TextureRegion(name: "page", x: 0, y: 0, width: width, height: height),
         ]
         return KTX2File(levels: levels, regions: regions).encode()
     }

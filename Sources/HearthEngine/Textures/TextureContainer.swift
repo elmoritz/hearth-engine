@@ -179,12 +179,15 @@ public struct TextureContainer: Sendable, Hashable {
 
     /// The deepest level at which `region` lies on that level's texel grid, capped at the last level. A region
     /// covering the whole page may use every level.
+    ///
+    /// Levels floor, so a level-L texel is 2^L level-0 texels only while both page sides are multiples of 2^L: the
+    /// page's own alignment caps the region's as well as the region's own (x, y, width, height).
     static func maxLevel(of region: TextureRegion, width: Int, height: Int, levelCount: Int) -> Int {
         let last = levelCount - 1
         if region.x == 0, region.y == 0, region.width == width, region.height == height {
             return last
         }
-        let bits = region.x | region.y | region.width | region.height
+        let bits = region.x | region.y | region.width | region.height | width | height
         return min(last, bits.trailingZeroBitCount)
     }
 }

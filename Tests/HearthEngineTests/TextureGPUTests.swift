@@ -312,6 +312,44 @@ import Testing
         #expect(try Self.sweep(renderer, region: "green", zoom: 0.0625).covered > 0)
     }
 
+    @Test(.requiresGPU) func `E-TEX-3 no foreign colour on a page whose sides are not powers of two`() async throws {
+        // 48x40: level 4 is 3x2, on whose grid the 16-aligned region does not lie (40 / 16 floors), so the region
+        // may use levels 0 to 3 only; deeper zooms read level 3.
+        let renderer = try await Self.renderer()
+        _ = try await renderer.textures.load("atlas", from: .bytes(try TextureFixtures.neighbourAtlas(width: 48, height: 40)))
+        let zooms = Self.sweepZooms.enumerated().filter { $0.offset % 8 == 0 }.map(\.element) + [0.25, 0.125, 0.0625, 0.03125, 0.015625]
+        for zoom in zooms {
+            let sweep = try Self.sweep(renderer, region: "green", zoom: zoom)
+            #expect(sweep.worstForeign <= 1, "zoom \(zoom): foreign \(sweep.worstForeign)/255")
+            #expect(sweep.uncoveredWrong == 0, "zoom \(zoom)")
+        }
+        #expect(try Self.sweep(renderer, region: "green", zoom: 0.0625).covered > 0)
+    }
+
+    @Test(.requiresGPU) func `E-TEX-3 nearest at zoom 0.75 keeps the outer texel ring`() async throws {
+        // A 16-texel cell with a red one-texel border and a green inside, on a mipped page; drawn at 12 px (lod 0.415,
+        // so nearest reads level 0). Its first and last pixel rows and columns fall in the border texels.
+        let renderer = try await Self.renderer()
+        let page = try TextureFixtures.image(width: 64, height: 64) { x, y in
+            guard (16..<32).contains(x), (16..<32).contains(y) else { return .blue }
+            return x == 16 || x == 31 || y == 16 || y == 31 ? .red : .green
+        }
+        let cell = try TextureFixtures.image(width: 16, height: 16) { x, y in x == 0 || x == 15 || y == 0 || y == 15 ? .red : .green }
+        _ = try await renderer.textures.load("atlas", from: .bytes(KTX2File(
+            levels: try MipChain.build(page, levels: 7), regions: [TextureRegion(name: "cell", x: 16, y: 16, width: 16, height: 16)]).encode()))
+        _ = try await renderer.textures.load("whole", from: .bytes(KTX2File(levels: try MipChain.build(cell, levels: 5)).encode()))
+        for quad in [Quad(x: 0, y: 0, width: 12, height: 12, texture: "atlas", region: "cell", sampling: .nearest),
+                     Quad(x: 0, y: 0, width: 12, height: 12, texture: "whole")] {
+            let image = try renderer.render(FrameDescription(quads: [quad]), target: RenderTarget(width: 12, height: 12))
+            for y in 0..<12 {
+                for x in 0..<12 {
+                    let border = x == 0 || x == 11 || y == 0 || y == 11
+                    #expect(image[x, y] == (border ? .red : .green), "\(quad.fill) pixel \(x),\(y)")
+                }
+            }
+        }
+    }
+
     @Test(.requiresGPU) func `E-TEX-3 an unaligned region at zoom one quarter stays clean`() async throws {
         let renderer = try await Self.renderer()
         _ = try await renderer.textures.load("atlas", from: .bytes(try TextureFixtures.neighbourAtlas()))

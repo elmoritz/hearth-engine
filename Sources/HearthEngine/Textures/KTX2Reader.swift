@@ -126,7 +126,9 @@ enum KTX2Reader {
             var trim: TextureTrim?
             if trimmed == 1 {
                 guard ox + w <= sw, oy + h <= sh else { throw .malformedContainer(.badRegionTable) }
-                guard [x, y, w, h, ox, oy].allSatisfy({ $0 % alignment == 0 }) else {
+                // The page's sides too: on a page whose sides are not multiples of the alignment the last level's
+                // grid does not line up with the region (`TextureContainer.maxLevel`).
+                guard [x, y, w, h, ox, oy, width, height].allSatisfy({ $0 % alignment == 0 }) else {
                     throw .malformedContainer(.trimNotAligned(name))
                 }
                 trim = TextureTrim(sourceWidth: sw, sourceHeight: sh, offsetX: ox, offsetY: oy)

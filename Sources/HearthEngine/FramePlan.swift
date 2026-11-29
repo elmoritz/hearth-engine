@@ -164,6 +164,23 @@ struct FramePlan {
         var draw: TexturedDraw
     }
 
+    /// How far inside a region, in level-0 texels per axis, sampling is clamped.
+    ///
+    /// Linear: half a texel of the coarsest level the trilinear footprint reads (`ceil(lod)`), so no footprint
+    /// reaches past the region. Nearest: half a level-0 texel at every level. A nearest read at level L takes the
+    /// texel the coordinate falls in, and the region lies on level L's grid for every L up to its `maxLevel`, so any
+    /// coordinate strictly inside it reads one of its own texels; a deeper inset would drop the outer texel ring of
+    /// the level read. Either inset is capped at half the region on its axis, so the clamp never inverts (a 4x1 page
+    /// drawn whole at level 2 clamps y to the middle row).
+    static func clampInset(lod: Float, sampling: Sampling, width: Float, height: Float) -> SIMD2<Float> {
+        let inset: Float =
+            switch sampling {
+            case .linear: 0.5 * Float(1 << Int(lod.rounded(.up)))
+            case .nearest: 0.5
+            }
+        return SIMD2(min(inset, width / 2), min(inset, height / 2))
+    }
+
     /// Where a region lands in `rect` and how it is sampled. `rect` is the cell's full canvas: a trimmed region
     /// draws into the part its trim describes. The level of detail is computed here from the canvas size, so a
     /// trimmed cell and its full-canvas original get the same level (E-TEX-4).
@@ -187,14 +204,14 @@ struct FramePlan {
         let maxLevel = TextureContainer.maxLevel(of: region, width: info.width, height: info.height, levelCount: info.levelCount)
         let scale = max(canvasWidth / rect.width, canvasHeight / rect.height)
         let lod = min(max(log2(scale), 0), Float(maxLevel))
-        let inset = 0.5 * Float(1 << Int(lod.rounded(.up)))
         let x = Float(region.x)
         let y = Float(region.y)
         let w = Float(region.width)
         let h = Float(region.height)
+        let inset = clampInset(lod: lod, sampling: sampling, width: w, height: h)
         let draw = TexturedDraw(
-            clampMin: regionClamp ? SIMD2((x + inset) / pageWidth, (y + inset) / pageHeight) : SIMD2(0, 0),
-            clampMax: regionClamp ? SIMD2((x + w - inset) / pageWidth, (y + h - inset) / pageHeight) : SIMD2(1, 1),
+            clampMin: regionClamp ? SIMD2((x + inset.x) / pageWidth, (y + inset.y) / pageHeight) : SIMD2(0, 0),
+            clampMax: regionClamp ? SIMD2((x + w - inset.x) / pageWidth, (y + h - inset.y) / pageHeight) : SIMD2(1, 1),
             lod: lod, linear: sampling == .linear,
             multiplyAlpha: TexturePolicy.sampling(info.encoding, info.colorSpace, info.alpha).multiplyAlpha)
         return Geometry(

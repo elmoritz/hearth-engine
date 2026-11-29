@@ -44,8 +44,8 @@ fragment float4 quad_solid_fragment(QuadVertexOut in [[stage_in]], constant floa
     return color;
 }
 
-// The one textured path. Sampling is clamped to the region inset by half a texel of the coarsest level read, at an
-// explicit level, so no footprint reaches a texel outside the region (E-TEX-3). A straight page is premultiplied
+// The one textured path. Sampling is clamped inside the region (FramePlan.clampInset: half a texel of the coarsest
+// level a linear footprint reads, half a level-0 texel for nearest), at an explicit level, so no footprint reaches a texel outside the region (E-TEX-3). A straight page is premultiplied
 // after sampling, a premultiplied one never (TexturePolicy.sampling, provisional until HE-3); an sRGB page is
 // decoded by its format.
 static float4 sample_textured(float2 uv, texture2d<float> source, sampler nearest, sampler filtered,
