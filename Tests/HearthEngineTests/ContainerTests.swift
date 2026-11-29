@@ -243,6 +243,13 @@ import Testing
         }
         // The header is whole but the level index is cut.
         #expect(Self.fault(file.prefix(KTX2Layout.levelIndexOffset + 30)) == .malformedContainer(.truncated))
+        // Exactly the header is a whole header: it is read, and a header that ships no levels is refused for that,
+        // one byte less for its length.
+        var empty = try Self.base()
+        empty.levelCount = 0
+        let header = empty.encode().prefix(KTX2Layout.levelIndexOffset)
+        #expect(Self.fault(header) == .malformedContainer(.noLevels))
+        #expect(Self.fault(header.prefix(KTX2Layout.levelIndexOffset - 1)) == .malformedContainer(.truncated))
         // A key/value entry that runs past its block, and a block that ends inside an entry's length word.
         var other = try Self.base()
         other.regions = []
