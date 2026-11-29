@@ -24,10 +24,14 @@ final class MetalFrameSubmitter: FrameSubmitter {
 
     var maxTextureSide: Int { backend.capabilities.maxTextureSide }
 
-    init(backend: MetalBackend, options: RenderOptions, textureBudget: Int = .max) throws(EngineError) {
+    init(
+        backend: MetalBackend, options: RenderOptions, textureBudget: Int = .max,
+        controls: MetalPageBackend.Controls = MetalPageBackend.Controls()
+    ) throws(EngineError) {
         self.backend = backend
         self.options = options
-        let pages = try MetalPageBackend(door: backend.door, maxTextureSide: backend.capabilities.maxTextureSide)
+        let pages = try MetalPageBackend(
+            door: backend.door, maxTextureSide: backend.capabilities.maxTextureSide, controls: controls)
         textures = TextureLibrary(backend: pages, budget: textureBudget)
         let device = backend.device
         queue = try requireGPU("command queue") { device.makeCommandQueue() }

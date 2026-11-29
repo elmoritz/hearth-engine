@@ -42,6 +42,9 @@ public enum EngineEvent: Sendable, Equatable {
     case commandBufferFailed(CommandBufferFailure)
     /// The host's frame was refused before any GPU work (a missing texture, a malformed quad).
     case frameRefused(EngineError)
+    /// A memory warning purged `FrameLoop.textures` at this level, releasing `bytes` accounted bytes (E-MEM-3).
+    /// The purged textures are non-resident until the host loads them again.
+    case texturesPurged(PurgeLevel, bytes: Int)
 }
 
 /// Which display link drives the loop (D9).
@@ -62,13 +65,17 @@ public struct FrameLoopConfiguration: Sendable, Hashable {
     /// The display's maximum rate. 120 covers 60 Hz displays too: their rates are also 120 / n.
     public var maximumFramesPerSecond: Int
     public var restrictions: GPURestrictions
+    /// What a frame does with a missing or non-resident texture. The loop never waits for a load and never reloads
+    /// on its own: a non-resident texture draws as `options.nonResident` says (E-TEX-5).
     public var options: RenderOptions
     public var idiom: DeviceIdiom
+    /// Bounds the bytes of resident pages in `FrameLoop.textures` (E-MEM-1); the host chooses it. Negative reads 0.
+    public var textureBudget: Int
 
     public init(
         link: DisplayLinkKind = .metalDisplayLink, highRateAllowed: Bool = false, start: EngineTime = .zero,
         maximumFramesPerSecond: Int = 120, restrictions: GPURestrictions = .none, options: RenderOptions = RenderOptions(),
-        idiom: DeviceIdiom = .current
+        idiom: DeviceIdiom = .current, textureBudget: Int = .max
     ) {
         self.link = link
         self.highRateAllowed = highRateAllowed
@@ -77,6 +84,7 @@ public struct FrameLoopConfiguration: Sendable, Hashable {
         self.restrictions = restrictions
         self.options = options
         self.idiom = idiom
+        self.textureBudget = textureBudget
     }
 }
 
@@ -140,6 +148,8 @@ protocol FrameSubmitter: AnyObject {
     /// Called on the main actor when a submitted frame's command buffer completes.
     var onCompletion: ((SubmissionID, CommandBufferOutcome) -> Void)? { get set }
     var maxTextureSide: Int { get }
+    /// The textures its frames sample; each frame pins its table (E-TEX-10).
+    var textures: TextureLibrary { get }
     /// Plans, encodes, presents and commits one frame. Throws before any GPU work for a frame it refuses.
     func submit(_ frame: FrameDescription, to drawable: any FrameDrawable, presentAfter: Double?) throws(EngineError) -> SubmissionID
     func waitUntilScheduled(_ id: SubmissionID)
@@ -177,6 +187,10 @@ public final class FrameLoop {
 
     public private(set) var stats = FrameLoopStats()
 
+    /// Every texture the loop's frames sample: load, replace, preload, unload, purge and accounting. A frame naming
+    /// a texture still loading draws without it (or the placeholder of `configuration.options`) and never waits.
+    public var textures: TextureLibrary { submitter.textures }
+
     private let link: any DisplayLinkDriver
     private let layer: any DrawableLayer
     let submitter: any FrameSubmitter
@@ -184,6 +198,7 @@ public final class FrameLoop {
     private let configuration: FrameLoopConfiguration
     private let events: (EngineEvent) -> Void
     private let systemConditions: SystemConditions?
+    let memoryWarnings: MemoryWarnings?
     private var lowPower = false
     private var thermal = ThermalLevel.nominal
     private var gate = LifecycleGate()
@@ -216,17 +231,19 @@ public final class FrameLoop {
             device: device, restrictions: configuration.restrictions, targetFormats: [MetalFrameSubmitter.drawableFormat])
         let backend = try MetalBackend(device: device, warmup: warmup)
         let surface = MetalLayerSurface(layer: layer, device: device)
-        let submitter = try MetalFrameSubmitter(backend: backend, options: configuration.options)
+        let submitter = try MetalFrameSubmitter(
+            backend: backend, options: configuration.options, textureBudget: configuration.textureBudget)
         let link = makeDisplayLink(configuration.link, layer: layer)
         self.init(
             link: link, layer: surface, submitter: submitter, source: source, configuration: configuration,
-            info: Bundle.main.infoDictionary, systemConditions: SystemConditions(), events: events)
+            info: Bundle.main.infoDictionary, systemConditions: SystemConditions(), memoryWarnings: MemoryWarnings(),
+            events: events)
     }
 
     init(
         link: any DisplayLinkDriver, layer: any DrawableLayer, submitter: any FrameSubmitter, source: any FrameSource,
         configuration: FrameLoopConfiguration, info: [String: Any]?, systemConditions: SystemConditions? = nil,
-        events: @escaping (EngineEvent) -> Void
+        memoryWarnings: MemoryWarnings? = nil, events: @escaping (EngineEvent) -> Void
     ) {
         self.link = link
         self.layer = layer
@@ -235,12 +252,14 @@ public final class FrameLoop {
         self.configuration = configuration
         self.events = events
         self.systemConditions = systemConditions
+        self.memoryWarnings = memoryWarnings
         clock = FrameClock(start: configuration.start)
         estimator = RateEstimator(maximumFramesPerSecond: configuration.maximumFramesPerSecond)
         link.isPaused = true
         link.onTick = { [weak self] tick in self?.tick(tick) }
         submitter.onCompletion = { [weak self] id, outcome in self?.completed(id, outcome) }
         systemConditions?.onChange = { [weak self] lowPower, thermal in self?.setSystem(lowPower: lowPower, thermal: thermal) }
+        memoryWarnings?.onWarning = { [weak self] level in self?.memoryWarning(level) }
         if let systemConditions {
             lowPower = systemConditions.lowPower
             thermal = systemConditions.thermal
@@ -282,6 +301,15 @@ public final class FrameLoop {
     public func invalidate() {
         link.invalidate()
         systemConditions?.invalidate()
+        memoryWarnings?.invalidate()
+    }
+
+    /// A memory warning: purge the textures at `level` and tell the host, in any lifecycle state. No frame is
+    /// requested: frames in flight keep their pinned pages until they complete (D20), and the next frame the host
+    /// asks for draws what is resident (E-MEM-3).
+    func memoryWarning(_ level: PurgeLevel) {
+        let released = textures.purge(level)
+        emit(.texturesPurged(level, bytes: released))
     }
 
     /// Low Power Mode and thermal state, from `SystemConditions` or a test.

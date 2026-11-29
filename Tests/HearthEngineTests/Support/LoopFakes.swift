@@ -59,6 +59,8 @@ final class FakeLayer: DrawableLayer {
 final class FakeSubmitter: FrameSubmitter {
     var onCompletion: ((SubmissionID, CommandBufferOutcome) -> Void)?
     var maxTextureSide = 16384
+    let textures: TextureLibrary
+    let pages: FakePageBackend
     var submitted: [(frame: FrameDescription, presentAfter: Double?)] = []
     var waits: [SubmissionID] = []
     var refusal: EngineError?
@@ -69,6 +71,10 @@ final class FakeSubmitter: FrameSubmitter {
     private var next = 0
 
     var lastID: SubmissionID? { next == 0 ? nil : SubmissionID(value: next - 1) }
+
+    init() {
+        (textures, pages) = TextureLibrary.fake()
+    }
 
     func submit(_ frame: FrameDescription, to drawable: any FrameDrawable, presentAfter: Double?) throws(EngineError) -> SubmissionID {
         if let refusal { throw refusal }

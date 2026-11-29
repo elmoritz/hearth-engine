@@ -1,0 +1,431 @@
+import Dispatch
+import Foundation
+import HearthHarness
+import Metal
+import QuartzCore
+import Testing
+
+@testable import HearthEngine
+
+/// A loop over a real `CAMetalLayer` and the real submitter, its link fired by hand: the on-screen path of the
+/// texture rows without a run loop or a clock.
+@MainActor
+struct ScreenRig {
+    let link = FakeLink()
+    let source = FakeSource()
+    let recorder = EventRecorder()
+    let submitter: MetalFrameSubmitter
+    let warnings: MemoryWarnings
+    let loop: FrameLoop
+
+    var events: [EngineEvent] { recorder.events }
+    let pages: MetalPageBackend
+
+    init(
+        options: RenderOptions = RenderOptions(), budget: Int = .max,
+        controls: MetalPageBackend.Controls = MetalPageBackend.Controls()
+    ) async throws {
+        let device = try #require(HarnessGPU.current.device)
+        let warmup = try await MetalBackend.warm(device: device, restrictions: .none, targetFormats: [.bgra8Unorm])
+        submitter = try MetalFrameSubmitter(
+            backend: MetalBackend(device: device, warmup: warmup), options: options, textureBudget: budget,
+            controls: controls)
+        pages = try #require(submitter.textures.backend as? MetalPageBackend)
+        warnings = MemoryWarnings()
+        let recorder = self.recorder
+        loop = FrameLoop(
+            link: link, layer: MetalLayerSurface(layer: CAMetalLayer(), device: device), submitter: submitter,
+            source: source, configuration: FrameLoopConfiguration(options: options, idiom: .mac), info: nil,
+            memoryWarnings: warnings, events: { recorder.events.append($0) })
+        loop.layoutChanged(size: CGSize(width: 4, height: 4), scale: 2)
+    }
+
+    /// Asks for a frame, fires the link once and returns how the frame's command buffer ended, or `nil` when the
+    /// loop encoded nothing.
+    func draw() async -> CommandBufferOutcome? {
+        let before = loop.stats.framesEncoded
+        let submitter = self.submitter
+        let inner = submitter.onCompletion
+        return await withCheckedContinuation { (continuation: CheckedContinuation<CommandBufferOutcome?, Never>) in
+            submitter.onCompletion = { id, outcome in
+                inner?(id, outcome)
+                submitter.onCompletion = inner
+                continuation.resume(returning: outcome)
+            }
+            loop.setNeedsFrame()
+            link.fire()
+            if loop.stats.framesEncoded == before {
+                submitter.onCompletion = inner
+                continuation.resume(returning: nil)
+            }
+        }
+    }
+
+    /// Draws calls of the last frame: its quads plus the final stage.
+    var draws: Int { submitter.backend.counters.draws }
+}
+
+@MainActor
+@Suite struct LoopTextureTests {
+    static func flat(_ color: RGBA8, _ side: Int = 4) throws -> TextureSource {
+        .bytes(try TextureFixtures.flatLevels(width: side, height: side, levels: 1) { _ in color })
+    }
+
+    static func textured(_ id: TextureID) -> Quad {
+        Quad(x: 0, y: 0, width: 4, height: 4, texture: id)
+    }
+
+    static let blue = Quad(x: 4, y: 0, width: 4, height: 4, color: .blue)
+
+    // MARK: E-TEX-5
+
+    @Test func `E-TEX-5 the loop hands out its submitter's library`() {
+        let rig = LoopRig()
+        #expect(rig.loop.textures === rig.submitter.textures)
+    }
+
+    @Test(.requiresGPU) func `E-TEX-5 the public loop hands out its submitter's library`() async throws {
+        let loop = try await FrameLoop(
+            layer: CAMetalLayer(), device: HarnessGPU.current.device, configuration: FrameLoopConfiguration(idiom: .mac),
+            source: FakeSource())
+        let submitter = try #require(loop.submitter as? MetalFrameSubmitter)
+        #expect(loop.textures === submitter.textures)
+        loop.invalidate()
+    }
+
+    @Test(.requiresGPU) func `E-TEX-5 on screen a frame during a pending load returns and draws without it`() async throws {
+        let gate = Gate()
+        let rig = try await ScreenRig(controls: MetalPageBackend.Controls(beforeCommit: { await gate.pass() }))
+        let textures = rig.loop.textures
+        let source = try Self.flat(.green)
+        let load = Task { try await textures.load("late", from: source) }
+        await gate.arrived(1)
+        rig.source.quads = [Self.textured("late"), Self.blue]
+        // The upload is held at the gate until after this frame completed: a frame that waited for it never would.
+        #expect(await rig.draw() == .completed)
+        #expect(textures.usage.pendingCount == 1 && textures.usage.residentCount == 0)
+        #expect(rig.draws == 2)
+        #expect(rig.events.isEmpty)
+        gate.open()
+        _ = try await load.value
+        #expect(await rig.draw() == .completed)
+        #expect(rig.draws == 3)
+    }
+
+    @Test(.requiresGPU) func `E-TEX-5 on screen the caller's placeholder is drawn`() async throws {
+        let gate = Gate()
+        let rig = try await ScreenRig(
+            options: RenderOptions(nonResident: .placeholder(.magenta)),
+            controls: MetalPageBackend.Controls(beforeCommit: { await gate.pass() }))
+        let textures = rig.loop.textures
+        let source = try Self.flat(.green)
+        let load = Task { try await textures.load("late", from: source) }
+        await gate.arrived(1)
+        rig.source.quads = [Self.textured("late"), Self.blue]
+        #expect(await rig.draw() == .completed)
+        #expect(textures.usage.pendingCount == 1)
+        #expect(rig.draws == 3)
+        gate.open()
+        _ = try await load.value
+    }
+
+    @Test(.requiresGPU) func `E-TEX-5 on screen a failed load leaves the id non-resident and the frame draws`() async throws {
+        let rig = try await ScreenRig(controls: MetalPageBackend.Controls(refuseStaging: true))
+        await #expect(throws: EngineError.gpuFailure("staging buffer: the device returned nothing")) {
+            _ = try await rig.loop.textures.load("a", from: try Self.flat(.red))
+        }
+        rig.source.quads = [Self.textured("a"), Self.blue]
+        #expect(await rig.draw() == .completed)
+        #expect(rig.draws == 2)
+        #expect(rig.events.isEmpty)
+    }
+
+    @Test(.requiresGPU) func `E-TEX-5 on screen an id never loaded is still refused`() async throws {
+        let rig = try await ScreenRig()
+        rig.source.quads = [Self.textured("absent"), Self.blue]
+        #expect(await rig.draw() == nil)
+        #expect(rig.events == [.frameRefused(.missingTexture("absent"))])
+        #expect(rig.loop.stats.framesEncoded == 0)
+    }
+
+    @Test(.requiresGPU) func `E-TEX-5 on screen a frame naming only the pending texture`() async throws {
+        #expect(FrameLoopConfiguration().options.nonResident == .drawNothing)
+        let gate = Gate()
+        let rig = try await ScreenRig(controls: MetalPageBackend.Controls(beforeCommit: { await gate.pass() }))
+        let textures = rig.loop.textures
+        let source = try Self.flat(.green)
+        let load = Task { try await textures.load("late", from: source) }
+        await gate.arrived(1)
+        rig.source.quads = [Self.textured("late"), Self.textured("late")]
+        #expect(await rig.draw() == .completed)
+        #expect(rig.draws == 1)
+        #expect(textures.usage.pendingCount == 1)
+        gate.open()
+        _ = try await load.value
+    }
+
+    // MARK: E-MEM-1
+
+    /// The allocated size of one 4x4 RGBA8 page on this device.
+    static func pageBytes() async throws -> Int {
+        let rig = try await ScreenRig()
+        return try await rig.loop.textures.load("probe", from: try flat(.red)).bytes
+    }
+
+    static func publicLoop(budget: Int) async throws -> FrameLoop {
+        try await FrameLoop(
+            layer: CAMetalLayer(), device: HarnessGPU.current.device,
+            configuration: FrameLoopConfiguration(idiom: .mac, textureBudget: budget), source: FakeSource())
+    }
+
+    @Test(.requiresGPU) func `E-MEM-1 on screen the configured budget bounds the loop's library`() async throws {
+        let page = try await Self.pageBytes()
+        let loop = try await Self.publicLoop(budget: 2 * page)
+        defer { loop.invalidate() }
+        let textures = loop.textures
+        #expect(textures.usage.budget == 2 * page)
+        _ = try await textures.load("a", from: try Self.flat(.red))
+        _ = try await textures.load("b", from: try Self.flat(.green))
+        _ = textures.pin(naming: ["a"])
+        _ = try await textures.load("c", from: try Self.flat(.blue))
+        #expect(textures.info("a") != nil && textures.info("b") == nil && textures.info("c") != nil)
+        let sum = [TextureID("a"), "c"].compactMap { textures.info($0)?.bytes }.reduce(0, +)
+        #expect(textures.usage.bytes == sum && sum == 2 * page)
+        // The replacement is admitted beside the page it replaces, so it evicts the least recently used other one.
+        _ = try await textures.replace("a", with: try Self.flat(.magenta))
+        let residents = [TextureID("a"), "b", "c"].compactMap { textures.info($0)?.bytes }
+        #expect(textures.info("a") != nil && textures.info("c") == nil)
+        #expect(textures.usage.bytes == residents.reduce(0, +) && textures.usage.residentCount == residents.count)
+    }
+
+    @Test(.requiresGPU) func `E-MEM-1 on screen a page beyond the budget throws and evicts nothing`() async throws {
+        let page = try await Self.pageBytes()
+        let loop = try await Self.publicLoop(budget: page)
+        defer { loop.invalidate() }
+        _ = try await loop.textures.load("a", from: try Self.flat(.red))
+        let big = try Self.flat(.red, 64)
+        do {
+            _ = try await loop.textures.load("big", from: big)
+            Issue.record("a page beyond the budget loaded")
+        } catch {
+            guard case .textureOverBudget(let id, let bytes, let budget) = error else {
+                Issue.record("expected textureOverBudget, got \(error)")
+                return
+            }
+            #expect(id == "big" && bytes > page && budget == page)
+        }
+        #expect(loop.textures.info("big") == nil)
+        #expect(loop.textures.info("a") != nil && loop.textures.usage.bytes == page)
+    }
+
+    @Test(.requiresGPU) func `E-MEM-1 on screen budget zero and the default`() async throws {
+        #expect(FrameLoopConfiguration().textureBudget == .max)
+        let negative = try await Self.publicLoop(budget: -1)
+        #expect(negative.textures.usage.budget == 0)
+        negative.invalidate()
+        let zero = try await Self.publicLoop(budget: 0)
+        defer { zero.invalidate() }
+        let red = try Self.flat(.red)
+        do {
+            _ = try await zero.textures.load("a", from: red)
+            Issue.record("a load into a zero budget succeeded")
+        } catch {
+            guard case .textureOverBudget(let id, let bytes, let budget) = error else {
+                Issue.record("expected textureOverBudget, got \(error)")
+                return
+            }
+            #expect(id == "a" && bytes > 0 && budget == 0)
+        }
+        #expect(zero.textures.usage.bytes == 0 && zero.textures.usage.residentCount == 0)
+        let page = try await Self.pageBytes()
+        let exact = try await Self.publicLoop(budget: page)
+        defer { exact.invalidate() }
+        _ = try await exact.textures.load("a", from: try Self.flat(.red))
+        #expect(exact.textures.usage.bytes == page && exact.textures.usage.residentCount == 1)
+    }
+
+    // MARK: E-MEM-3
+
+    @Test(.requiresGPU) func `E-MEM-3 on screen a memory warning purges unused textures and the next frame renders`() async throws {
+        let rig = try await ScreenRig()
+        let textures = rig.loop.textures
+        _ = try await textures.load("used", from: try Self.flat(.green))
+        let unused = try await textures.load("unused", from: try Self.flat(.red, 8)).bytes
+        rig.source.quads = [Self.textured("used")]
+        #expect(await rig.draw() == .completed)
+        let before = textures.usage.bytes
+        #expect(rig.pages.census.live == 2)
+        rig.warnings.deliver(.warning)
+        #expect(textures.usage.bytes == before - unused)
+        #expect(rig.pages.census.live == 1)
+        #expect(rig.events == [.texturesPurged(.unused, bytes: unused)])
+        #expect(await rig.draw() == .completed)
+        #expect(rig.draws == 2)
+    }
+
+    @Test(.requiresGPU) func `E-MEM-3 on screen critical pressure purges all and the next frame draws placeholders`() async throws {
+        let rig = try await ScreenRig(options: RenderOptions(nonResident: .placeholder(.magenta)))
+        let textures = rig.loop.textures
+        let bytes = try await textures.load("used", from: try Self.flat(.green)).bytes
+        rig.source.quads = [Self.textured("used")]
+        #expect(await rig.draw() == .completed)
+        #expect(rig.pages.idleStagingBytes > 0)
+        rig.warnings.deliver(.critical)
+        #expect(textures.usage.bytes == 0 && textures.usage.residentCount == 0)
+        #expect(rig.pages.census.live == 0 && rig.pages.idleStagingBytes == 0)
+        #expect(rig.events == [.texturesPurged(.all, bytes: bytes)])
+        #expect(await rig.draw() == .completed)
+        #expect(rig.draws == 2)
+        // Purged textures come back through the loop's library.
+        _ = try await textures.load("used", from: try Self.flat(.green))
+        #expect(textures.usage.bytes == bytes)
+    }
+
+    @Test(.requiresGPU) func `E-MEM-3 on screen a warning during a frame in flight keeps its page until it completes`() async throws {
+        let rig = try await ScreenRig()
+        let textures = rig.loop.textures
+        _ = try await textures.load("used", from: try Self.flat(.green))
+        rig.source.quads = [Self.textured("used")]
+        let submitter = rig.submitter
+        let inner = submitter.onCompletion
+        let pages = rig.pages
+        let outcome = await withCheckedContinuation { (continuation: CheckedContinuation<CommandBufferOutcome, Never>) in
+            submitter.onCompletion = { id, outcome in
+                inner?(id, outcome)
+                continuation.resume(returning: outcome)
+            }
+            rig.loop.setNeedsFrame()
+            rig.link.fire()
+            rig.warnings.deliver(.critical)
+            // Accounted bytes go at once; the page the frame pinned lives until its command buffer completes.
+            #expect(textures.usage.bytes == 0)
+            #expect(pages.census.live == 1)
+        }
+        submitter.onCompletion = inner
+        #expect(outcome == .completed)
+        #expect(pages.census.live == 0)
+    }
+
+    static func fakeLoop(_ rig: LoopRig, _ warnings: MemoryWarnings, _ recorder: EventRecorder) -> FrameLoop {
+        FrameLoop(
+            link: rig.link, layer: rig.layer, submitter: rig.submitter, source: rig.source,
+            configuration: FrameLoopConfiguration(idiom: .mac), info: nil, memoryWarnings: warnings,
+            events: { recorder.events.append($0) })
+    }
+
+    @Test func `E-MEM-3 a warning in the background still purges`() async throws {
+        let rig = LoopRig(layout: false)
+        let warnings = MemoryWarnings()
+        let recorder = EventRecorder()
+        let loop = Self.fakeLoop(rig, warnings, recorder)
+        loop.layoutChanged(size: CGSize(width: 10, height: 10), scale: 1)
+        _ = try await loop.textures.load("a", from: try Self.flat(.red))
+        loop.lifecycle = .background
+        warnings.deliver(.warning)
+        #expect(recorder.events == [.texturesPurged(.unused, bytes: 64)])
+        #expect(loop.textures.usage.bytes == 0)
+        rig.link.fire()
+        #expect(rig.frames == 0)
+        loop.invalidate()
+    }
+
+    @Test func `E-MEM-3 memory pressure maps to a purge level`() {
+        // Every mask of the three pressure bits: the level of the highest bit set.
+        for mask in 0..<8 {
+            let event = DispatchSource.MemoryPressureEvent(rawValue: UInt(mask))
+            let expected: PurgeLevel? = mask & 4 != 0 ? .all : mask & 2 != 0 ? .unused : nil
+            #expect(MemoryWarnings.level(for: event) == expected, "mask \(mask)")
+        }
+        #expect(MemoryWarnings.level(for: .normal) == nil)
+        #expect(MemoryWarnings.level(for: .warning) == .unused)
+        #expect(MemoryWarnings.level(for: .critical) == .all)
+        #expect(MemoryWarnings.level(for: [.warning, .critical]) == .all)
+        // A return to normal reaches no handler and purges nothing.
+        let rig = LoopRig(layout: false)
+        let warnings = MemoryWarnings()
+        let recorder = EventRecorder()
+        let loop = Self.fakeLoop(rig, warnings, recorder)
+        warnings.deliver(.normal)
+        #expect(recorder.events.isEmpty && rig.submitter.pages.cachePurges == 0)
+        loop.invalidate()
+    }
+
+    @Test func `E-MEM-3 a warning on an empty library and twice`() async throws {
+        let rig = LoopRig(layout: false)
+        let warnings = MemoryWarnings()
+        let recorder = EventRecorder()
+        let loop = Self.fakeLoop(rig, warnings, recorder)
+        warnings.deliver(.critical)
+        _ = try await loop.textures.load("a", from: try Self.flat(.red))
+        warnings.deliver(.critical)
+        warnings.deliver(.critical)
+        #expect(recorder.events == [
+            .texturesPurged(.all, bytes: 0), .texturesPurged(.all, bytes: 64), .texturesPurged(.all, bytes: 0),
+        ])
+        #expect(rig.submitter.pages.cachePurges == 3)
+        loop.invalidate()
+    }
+
+    @Test func `E-MEM-3 the adapter delivers until invalidated`() async throws {
+        let warnings = MemoryWarnings()
+        #expect(warnings.isObserving)
+        var seen: [PurgeLevel] = []
+        warnings.onWarning = { seen.append($0) }
+        warnings.deliver(.warning)
+        warnings.deliver(.critical)
+        #expect(seen == [.unused, .all])
+        warnings.invalidate()
+        #expect(!warnings.isObserving)
+        warnings.deliver(.critical)
+        #expect(seen == [.unused, .all])
+        warnings.invalidate()
+
+        // The loop's invalidate, and its release, invalidate the adapter.
+        let rig = LoopRig(layout: false)
+        let held = MemoryWarnings()
+        let loop = Self.fakeLoop(rig, held, EventRecorder())
+        loop.invalidate()
+        #expect(!held.isObserving)
+        let released = MemoryWarnings()
+        func run() {
+            let loop = Self.fakeLoop(LoopRig(layout: false), released, EventRecorder())
+            #expect(released.isObserving && loop.memoryWarnings === released)
+        }
+        run()
+        #expect(!released.isObserving)
+    }
+
+    @Test(.requiresGPU) func `E-MEM-3 the public loop installs the memory-warning adapter`() async throws {
+        let loop = try await Self.publicLoop(budget: .max)
+        let warnings = try #require(loop.memoryWarnings)
+        #expect(warnings.isObserving)
+        loop.invalidate()
+        #expect(!warnings.isObserving)
+    }
+
+    /// Four 2048 x 2048 pages through the loop's library, critical pressure, then the next frame: the drop in
+    /// `phys_footprint` and the bytes accounted before the purge, or `nil` without a device.
+    static func loopPurgeDrop() async -> (drop: Int64, accounted: Int)? {
+        guard let rig = try? await ScreenRig() else { return nil }
+        for index in 0..<4 {
+            guard let data = try? TextureFixtures.flatLevels(width: 2048, height: 2048, levels: 1, { _ in RGBA8(UInt8(index), 1, 2, 255) }),
+                  (try? await rig.loop.textures.load(TextureID("big\(index)"), from: .bytes(data))) != nil
+            else { return nil }
+        }
+        let accounted = rig.loop.textures.usage.bytes
+        guard let before = Footprint.current() else { return nil }
+        rig.warnings.deliver(.critical)
+        rig.source.quads = [textured("big0")]
+        guard await rig.draw() == .completed, let after = Footprint.current() else { return nil }
+        return (Int64(before) - Int64(after), accounted)
+    }
+
+    @Test(.requiresGPU) func `E-MEM-3 on screen the footprint drops`() async {
+        let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) {
+            guard let (drop, accounted) = await LoopTextureTests.loopPurgeDrop() else { exit(2) }
+            print("E-MEM-3 on screen: purge of \(accounted) accounted bytes dropped phys_footprint by \(drop)")
+            exit(accounted >= 64 << 20 && drop > 0 ? 0 : 1)
+        }
+        print(String(decoding: result?.standardOutputContent ?? [], as: UTF8.self))
+    }
+}

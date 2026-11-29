@@ -72,8 +72,8 @@ public enum PurgeLevel: Sendable, Hashable {
 ///
 /// Loads run off the caller's thread; a frame never waits for one. A texture that is pending, evicted, purged or
 /// failed is *non-resident*: frames draw nothing or the caller's placeholder for it (E-TEX-5). `TextureID` is the
-/// handle and stays valid across all of that, including `replace` (D20). The engine observes no memory
-/// notification: the host calls `purge` on a warning (E-MEM-3).
+/// handle and stays valid across all of that, including `replace` (D20). The library observes no memory
+/// notification: on screen `FrameLoop`'s adapter calls `purge` on a warning; offscreen the host does (E-MEM-3).
 public final class TextureLibrary: Sendable {
     private struct State: Sendable {
         var registry: TextureRegistry

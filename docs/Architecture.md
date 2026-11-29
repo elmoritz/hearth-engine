@@ -8,7 +8,8 @@ As of HE-2 the engine draws flat and textured quads, opaque or premultiplied-ove
 foundation since HE-1) and on screen through a frame loop (HE-9): display link, frame-rate policy, lifecycle gate and
 pipelines warmed at init, one render pass per frame or the two-pass fallback. Since HE-21 a frame description is
 written to and read from a versioned scene file (D18). Textures load from the engine's own container into a texture
-library that accounts, evicts, purges and replaces them.
+library that accounts, evicts, purges and replaces them; since HE-47 the frame loop hands its library to the host and
+purges it on a memory warning.
 
 ## Invariants
 
@@ -108,11 +109,16 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   targets, absolute, `dt` clamped to 0.1 s, `discontinuity` on a jump; E-TIME-2..4), `RateEstimator` (the delivered
   rate snapped to the display's cadences, E-RATE-4), `LifecycleGate` (E-LIFE-1), `PixelSize` (drawable size from
   layout, E-LIFE-4), `HostChecks` (E-PLIST-1). `FrameLoop` ties them to four seams, each faked in the tests:
-  `DisplayLinkDriver`, `DrawableLayer`, `FrameSubmitter` and the host's `FrameSource`. `DisplayLink.swift` holds
+  `DisplayLinkDriver`, `DrawableLayer`, `FrameSubmitter` (which also carries the `TextureLibrary` its frames pin,
+  handed to the host as `FrameLoop.textures`) and the host's `FrameSource`. `DisplayLink.swift` holds
   the `CAMetalDisplayLink` driver and the iOS `CADisplayLink` one (D9): the one file the clock lint exempts, though
   it reads no clock. `MetalLayerSurface` configures the host's layer once (`framebufferOnly`, three drawables,
   `.topLeft` gravity so a pending resize never scales old pixels). `SystemConditions` watches Low Power Mode and
-  thermal state. A released loop invalidates its link and observers (`isolated deinit`): the run loop would keep a
+  thermal state. `MemoryWarnings` is the memory-warning adapter: a dispatch memory-pressure source on the main queue,
+  one mechanism on iOS and macOS (UIKit's warning comes from the same events; the engine imports no UIKit);
+  critical pressure purges `.all`, a warning `.unused`, a return to normal nothing. The loop purges in any lifecycle
+  state, reports `texturesPurged(level, bytes:)` and requests no frame. A released loop invalidates its link and
+  observers (`isolated deinit`): the run loop would keep a
   link firing for an owner that is gone. Command-buffer failures carry the activation they were submitted in; one
   from before the latest return to `.active` is logged and does not pause the loop.
 - **`Shaders/Quad.metal`**: compiled by the build into the target's bundle. Nothing compiles shader source at run
@@ -125,6 +131,10 @@ Texture rules the code holds:
 - **Residency.** A texture is unknown, pending, resident, evicted or failed. A frame draws only resident ones; a
   known non-resident one draws nothing or the caller's placeholder, and is listed in the plan's `nonResident`. A
   table is published only when residency changes; a frame's pin publishes nothing.
+- **Non-resident on screen (HE-47).** The frame loop draws a frame naming a pending, evicted, purged or failed
+  texture at once, as `FrameLoopConfiguration.options.nonResident` says; it never waits for a load and never reloads
+  on its own. The host owns its sources: it reloads through `FrameLoop.textures`, and learns of a purge from
+  `EngineEvent.texturesPurged`. An id the library never knew is still `missingTexture` (`frameRefused`).
 - **Frame boundary (D20).** A frame pins the table when its plan is built. Replace, eviction and purge publish a new
   table; a pinned one keeps its pages alive until its frame completes.
 - **Accounting (E-MEM-1).** Bytes are `MTLTexture.allocatedSize`, counted from admission (before the upload) until
@@ -179,11 +189,12 @@ Inside `HearthHarness`:
   fallback colour; `nonResident`: draw nothing, the default, or a placeholder colour).
 - `FrameLoop`: the on-screen entry point, `@MainActor`. `init(layer:device:configuration:source:events:) async`;
   the host sets `lifecycle`, `interacting`, `isPaused` and calls `layoutChanged(size:scale:)`, `setNeedsFrame()`,
-  `invalidate()`; it reads `contentRate` and `stats`. `FrameLoopConfiguration` (link kind, high rate, start time,
-  display maximum, restrictions, options, idiom). `FrameSource` (the host: `motion` and
+  `invalidate()`; it reads `contentRate`, `stats` and `textures` (its `TextureLibrary`, as `OffscreenRenderer`'s).
+  `FrameLoopConfiguration` (link kind, high rate, start time, display maximum, restrictions, options, idiom,
+  `textureBudget`, default `.max`). `FrameSource` (the host: `motion` and
   `frame(for: FrameContext)`), `FrameContext`, `FrameClock`. `FramePolicy`, `FrameConditions`, `FrameRate`,
   `FrameRateRange`, `ContentMotion`, `ThermalLevel`, `Lifecycle`, `DisplayLinkKind`, `DeviceIdiom`.
-  `EngineEvent` (`warning`, `commandBufferFailed`, `frameRefused`), `EngineWarning`, `CommandBufferFailure`,
+  `EngineEvent` (`warning`, `commandBufferFailed`, `frameRefused`, `texturesPurged`), `EngineWarning`, `CommandBufferFailure`,
   `FrameLoopStats`.
 - `SceneFile` (`layers`, `views`, `init(data:)`, `encoded()`, `view(named:)`, `format`, `version`,
   `supportedVersions`), `SceneView`, `SceneTileLayer`.
@@ -213,9 +224,10 @@ Inside `HearthHarness`:
   API-free. The Simulator's two-pass path (D18) is not a back end but a `PassLayout` of the Metal one, selected by
   the probe; #29 proves it equivalent (E-PASS-4).
 - **A pipeline**: a `PipelineKey.Stage` and its functions; `precompiled` grows with it, so the warm-up builds it.
-- **Texture loading**: `TextureLibrary` is shared by whatever renders. The frame loop's submitter owns one; handing
-  it to the host is the loop's next step. The viewer's hot reload (#30) calls `replace`. Reloading a non-resident
-  texture on use is the frame loop's policy: `FramePlan.nonResident` lists what a frame named. Array textures are
+- **Texture loading**: `TextureLibrary` is shared by whatever renders; the frame loop's submitter owns one and the
+  host reaches it as `FrameLoop.textures`. The viewer's hot reload (#30) calls `replace`. A reload-on-use policy
+  would read `FramePlan.nonResident` (what a frame named and could not draw) inside the loop; today the host
+  reloads. Array textures are
   refused (`arraysUnsupported`) until a ticket needs them. Batching (#6) moves the per-draw `TexturedDraw` into
   per-instance data; the shader already has one textured path for both pass layouts.
 - **Time**: on screen, time enters through `FrameContext.clock`, from the link's target timestamps; offscreen,
