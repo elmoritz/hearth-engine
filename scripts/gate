@@ -260,14 +260,37 @@ def step_repeat(r):
            flaky or (["%s: %s" % f for f in fails] if code else ()), time.time() - t)
 
 
+def child_process_tests(root=ROOT):
+    """Names of the @Test functions whose body runs a child process (`#expect(processExitsWith:`).
+
+    Under --sanitize=thread such a child aborts before it runs ("Interceptors are not working"), so the tsan step
+    leaves these out (owner decision, #48). They still run in test, repeat and validation."""
+    names = []
+    for path in sorted(glob.glob(os.path.join(root, "Tests", "**", "*.swift"), recursive=True)):
+        with open(path, encoding="utf-8") as f:
+            chunks = re.split(r"^\s*@Test\b", f.read(), flags=re.M)[1:]
+        for chunk in chunks:
+            m = re.search(r"\bfunc\s+(`[^`]+`|\w+)\s*\(", chunk)
+            if m and "processExitsWith" in chunk[m.end():]:
+                names.append(m.group(1).strip("`"))
+    return names
+
+
+def tsan_skips(names):
+    return [a for n in names for a in ("--skip", re.escape(n))]
+
+
 def step_tsan(r):
     if os.environ.get("GATE_TSAN", "1") == "0":
         r.note("tsan", "skip", "GATE_TSAN=0")
         return
     t = time.time()
-    code, out, res, fails = r.swift_test("tsan", ["--sanitize=thread"], scratch=os.path.join(ROOT, ".build", "tsan"))
+    left_out = child_process_tests()
+    code, out, res, fails = r.swift_test("tsan", ["--sanitize=thread"] + tsan_skips(left_out),
+                                         scratch=os.path.join(ROOT, ".build", "tsan"))
     races = [l.strip() for l in out.splitlines() if "ThreadSanitizer" in l][:6]
-    r.note("tsan", "ok" if code == 0 and not races else "FAIL", "%d report line(s)" % len(races),
+    detail = "%d report line(s)" % len(races) + (", %d child-process test(s) left out" % len(left_out) if left_out else "")
+    r.note("tsan", "ok" if code == 0 and not races else "FAIL", detail,
            (races + ["%s: %s" % f for f in fails] or error_lines(out)) if code != 0 or races else (), time.time() - t)
 
 
@@ -619,6 +642,28 @@ def self_test():
             ("other ticket not covered", not covers(mk(0, ticket="8"), "x", 7, [])[0]),
             ("missing run not covered", not covers(os.path.join(tmp, "none"), "x", 7, [])[0]),
         ]
+    tdir = os.path.join(tmp, "childtests")
+    os.makedirs(os.path.join(tdir, "Tests", "T"))
+    with open(os.path.join(tdir, "Tests", "T", "M.swift"), "w") as f:
+        f.write("struct M {\n"
+                "    static func helper() {}\n"
+                "    @Test(.requiresGPU) func `E-MEM-2 footprint stays within 2 percent`() async {\n"
+                "        let r = await #expect(processExitsWith: .success) { exit(0) }\n"
+                "    }\n"
+                "    @Test func plainName() async {\n"
+                "        await #expect(processExitsWith: .failure) { exit(1) }\n"
+                "    }\n"
+                "    @Test func `E-MEM-2 live textures return to baseline`() {\n"
+                "        #expect(1 == 1)\n"
+                "    }\n"
+                "}\n")
+    found = child_process_tests(tdir)
+    checks += [
+        ("child-process tests found by body, not name", found == ["E-MEM-2 footprint stays within 2 percent", "plainName"]),
+        ("a test without a child process stays in tsan", "E-MEM-2 live textures return to baseline" not in found),
+        ("each one becomes an escaped --skip", tsan_skips(["a-b c", "x"]) == ["--skip", re.escape("a-b c"), "--skip", "x"]),
+        ("no child-process tests, no skips", tsan_skips(child_process_tests(os.path.join(tmp, "none"))) == []),
+    ]
     failed = [n for n, ok in checks if not ok]
     for n in failed:
         print("FAIL " + n)
