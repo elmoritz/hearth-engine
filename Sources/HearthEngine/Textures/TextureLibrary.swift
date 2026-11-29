@@ -190,19 +190,23 @@ public final class TextureLibrary: Sendable {
             case joined(Task<TextureInfo, any Error>)
         }
         let next = try locked { state throws(EngineError) -> Next in
-            switch try state.registry.begin(id, sourceURL: url, kind: kind) {
-            case .resident(let info):
-                return .done(info)
-            case .pending:
-                guard let running = state.inFlight[id] else {
-                    // cov:allow - a pending entry always has its task registered in the same lock
-                    throw .gpuFailure("load of '\(id.name)' pending without a task")
-                }
-                return .joined(running.task)
-            case .start(let token):
+            func start(_ token: UInt64) -> Next {
                 let task = Task<TextureInfo, any Error> { try await self.perform(id, source, token: token) }
                 state.inFlight[id] = (token, task)
                 return .started(task)
+            }
+            switch try state.registry.begin(id, sourceURL: url, kind: kind) {
+            case .resident(let info):
+                return .done(info)
+            case .pending(let token):
+                if let running = state.inFlight[id], running.token == token {
+                    return .joined(running.task)
+                }
+                // Pending through a synchronous install (no task to join) or a load an install superseded: a
+                // load of its own, which supersedes that one.
+                return start(state.registry.restart(id, sourceURL: url))
+            case .start(let token):
+                return start(token)
             }
         }
         let task: Task<TextureInfo, any Error>
@@ -258,8 +262,9 @@ public final class TextureLibrary: Sendable {
         }
         do {
             let page = try makePage(for: container)
+            // A load, replace or unload of the shared library may supersede the install while it makes its page:
+            // that call wins, and the install's page is dropped unaccounted.
             guard try locked({ (state) throws(EngineError) -> Bool in try state.registry.admit(id, token: token, bytes: page.allocatedSize) }) else {
-                // cov:allow - nothing supersedes a synchronous install while it holds the caller
                 return
             }
             try backend.uploadAndWait(container, to: page)

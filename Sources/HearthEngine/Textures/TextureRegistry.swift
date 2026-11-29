@@ -76,8 +76,8 @@ struct TextureRegistry: Sendable {
     enum Begin: Equatable {
         /// Already resident: nothing to load.
         case resident(TextureInfo)
-        /// A load of this id is running: join it.
-        case pending
+        /// A load of this id is running under this token: join it if it is that load's.
+        case pending(UInt64)
         /// Start a load with this token.
         case start(UInt64)
     }
@@ -127,7 +127,7 @@ struct TextureRegistry: Sendable {
         if kind == .load {
             switch entry.state {
             case .resident(let resident): return .resident(resident.info)
-            case .pending: return .pending
+            case .pending: return .pending(entry.token)
             case .evicted, .failed: entry.state = .pending
             }
         }
@@ -135,6 +135,15 @@ struct TextureRegistry: Sendable {
         entry.sourceURL = sourceURL
         entries[id] = entry
         return .start(token)
+    }
+
+    /// Starts a new load of `id`, pending under a token no task of its own runs (a synchronous install, or a load
+    /// an install superseded): the new one supersedes it, as a later replace does an earlier one.
+    mutating func restart(_ id: TextureID, sourceURL: URL?) -> UInt64 {
+        let token = tick()
+        entries[id]?.token = token
+        entries[id]?.sourceURL = sourceURL
+        return token
     }
 
     /// Accounts `need` bytes for the page of load `token`, evicting least-recently-used residents until it fits.

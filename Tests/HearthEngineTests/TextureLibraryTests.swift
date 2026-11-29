@@ -134,6 +134,90 @@ import Testing
         #expect(backend.uploads.count == 1)
     }
 
+    /// Holds the synchronous install that makes the fake's first page until `release` is signalled: by the next
+    /// page made, a load joining, or the overlapping load ending. On a regression the test fails instead of hanging.
+    static func holdInstall(_ backend: FakePageBackend, release: DispatchSemaphore, _ body: @escaping @Sendable () -> Void) {
+        let calls = OSAllocatedUnfairLock(initialState: 0)
+        backend.change {
+            $0.onMakePage = {
+                let now = calls.withLock { count in
+                    count += 1
+                    return count
+                }
+                if now == 1 {
+                    body()
+                    release.wait()
+                } else {
+                    release.signal()
+                }
+            }
+        }
+    }
+
+    /// A library over `backend` whose joins signal `release`.
+    static func library(_ backend: FakePageBackend, release: DispatchSemaphore) -> TextureLibrary {
+        TextureLibrary(backend: backend, budget: .max, onJoin: { _ in release.signal() })
+    }
+
+    @Test func `E-TEX-5 a load that meets a synchronous install supersedes it`() async throws {
+        let release = DispatchSemaphore(value: 0)
+        let backend = FakePageBackend()
+        let library = Self.library(backend, release: release)
+        let blue = try TextureContainer(data: TextureFixtures.flatLevels(width: 4, height: 4, levels: 1) { _ in .blue })
+        let red = try Self.flat(.red, 8, 8)
+        let load = OSAllocatedUnfairLock<Task<TextureInfo, any Error>?>(initialState: nil)
+        // The install's page is made and held until the load, started then, has made its own.
+        Self.holdInstall(backend, release: release) {
+            load.withLock {
+                $0 = Task {
+                    defer { release.signal() }
+                    return try await library.load("a", from: red)
+                }
+            }
+        }
+        try await Task.detached { try library.install("a", blue) }.value
+        let info = try await #require(load.withLock { $0 }).value
+        // The later call wins: the load's 8x8 page is resident, the install's page was dropped unaccounted.
+        #expect(info.width == 8 && library.info("a")?.width == 8)
+        #expect(backend.uploads.count == 1 && backend.census.live == 1)
+        #expect(library.usage.bytes == 8 * 8 * 4 && library.usage.pendingCount == 0)
+    }
+
+    @Test func `E-TEX-5 a load that meets an install which superseded a load runs its own`() async throws {
+        let gate = Gate()
+        let release = DispatchSemaphore(value: 0)
+        let backend = FakePageBackend(.init(gate: gate))
+        let library = Self.library(backend, release: release)
+        let first = Task { try await library.load("a", from: try Self.flat(.red)) }
+        await gate.arrived(1)
+        // The install supersedes the first load; a load during the install finds the first load's task, which is
+        // no longer the entry's, and starts its own rather than joining a load that will land nowhere.
+        let blue = try TextureContainer(data: TextureFixtures.flatLevels(width: 4, height: 4, levels: 1) { _ in .blue })
+        let green = try Self.flat(.green, 2, 2)
+        let third = OSAllocatedUnfairLock<Task<TextureInfo, any Error>?>(initialState: nil)
+        Self.holdInstall(backend, release: release) {
+            third.withLock { $0 = Task { try await library.load("a", from: green) } }
+        }
+        try await Task.detached { try library.install("a", blue) }.value
+        gate.open()
+        _ = try await first.value
+        let info = try await #require(third.withLock { $0 }).value
+        #expect(info.width == 2 && library.info("a")?.width == 2)
+        #expect(library.usage.bytes == 2 * 2 * 4 && library.usage.pendingCount == 0)
+        #expect(backend.census.live == 1)
+    }
+
+    @Test func `E-TEX-5 an unload during a synchronous install drops it`() async throws {
+        let release = DispatchSemaphore(value: 1)
+        let backend = FakePageBackend()
+        let library = Self.library(backend, release: release)
+        Self.holdInstall(backend, release: release) { library.unload("a") }
+        let blue = try TextureContainer(data: TextureFixtures.flatLevels(width: 4, height: 4, levels: 1) { _ in .blue })
+        try library.install("a", blue)
+        #expect(library.info("a") == nil && library.registry.entries["a"] == nil)
+        #expect(backend.uploads.isEmpty && backend.census.live == 0 && library.usage.bytes == 0)
+    }
+
     @Test func `E-TEX-5 unload during a pending load`() async throws {
         let gate = Gate()
         let (library, backend) = TextureLibrary.fake(.init(gate: gate))
