@@ -18,7 +18,9 @@ final class TextureDoor: Sendable {
     static let logCapacity = 4096
 
     private let handle: MetalHandle<MTLDevice>
-    private let log = OSAllocatedUnfairLock(initialState: [Created]())
+    /// A ring of the newest creations: `next` is where the next one goes once the ring is full, so a creation
+    /// costs O(1) however long the log.
+    private let log = OSAllocatedUnfairLock(initialState: (entries: [Created](), next: 0))
     private let capacity: Int
 
     var device: MTLDevice { handle.object }
@@ -43,17 +45,21 @@ final class TextureDoor: Sendable {
         let created = Created(
             spec: spec, mipmapLevelCount: texture.mipmapLevelCount, usage: texture.usage.rawValue,
             storageMode: texture.storageMode.rawValue, width: texture.width, height: texture.height)
-        log.withLock { entries in
-            if entries.count == capacity {
-                entries.removeFirst()
+        log.withLock { [capacity] log in
+            if log.entries.count < capacity {
+                log.entries.append(created)
+            } else {
+                log.entries[log.next] = created
+                log.next = (log.next + 1) % capacity
             }
-            entries.append(created)
         }
         return texture
     }
 
     /// The newest creations, oldest first.
-    var created: [Created] { log.withLock { $0 } }
+    var created: [Created] {
+        log.withLock { log in Array(log.entries[log.next...] + log.entries[..<log.next]) }
+    }
 }
 
 extension TextureUsageFlags {

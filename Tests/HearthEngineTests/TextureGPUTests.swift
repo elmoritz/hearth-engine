@@ -580,6 +580,14 @@ import Testing
         _ = try single.make(TexturePolicy.target(RenderTarget(width: 4, height: 1)), label: "target")
         _ = try single.make(TexturePolicy.target(RenderTarget(width: 5, height: 1)), label: "target")
         #expect(single.created.map(\.width) == [5])
+        // A ring: before it fills, oldest first; after it wraps more than once, still the newest, oldest first.
+        let ring = TextureDoor(device: device, logCapacity: 3)
+        var seen = [[Int]]()
+        for width in 1...8 {
+            _ = try ring.make(TexturePolicy.target(RenderTarget(width: width, height: 1)), label: "target")
+            seen.append(ring.created.map(\.width))
+        }
+        #expect(seen == [[1], [1, 2], [1, 2, 3], [2, 3, 4], [3, 4, 5], [4, 5, 6], [5, 6, 7], [6, 7, 8]])
         #expect(TextureDoor.logCapacity == 4096)
     }
 
