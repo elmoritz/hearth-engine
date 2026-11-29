@@ -32,6 +32,8 @@ final class MetalPageBackend: PageBackend {
     struct Controls: Sendable {
         /// Tell the blit each row is four bytes longer than staged: the negative control of E-TEX-6.
         var wrongRowStride = false
+        /// Treat every new staging buffer as refused by the device (E-TEX-6's unhappy row).
+        var refuseStaging = false
         /// Awaited after the staging copy and before the commit, so a test can hold an upload (E-TEX-5).
         var beforeCommit: (@Sendable () async -> Void)?
     }
@@ -163,7 +165,8 @@ final class MetalPageBackend: PageBackend {
             return idle.object
         }
         let device = door.device
-        return try requireGPU("staging buffer") { device.makeBuffer(length: length, options: .storageModeShared) }
+        let refuse = controls.refuseStaging
+        return try requireGPU("staging buffer") { refuse ? nil : device.makeBuffer(length: length, options: .storageModeShared) }
     }
 
     func purgeCaches() {

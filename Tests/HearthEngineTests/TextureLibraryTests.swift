@@ -576,50 +576,82 @@ import Testing
         #expect(backend.census.live == 1)
     }
 
+    /// One event of the accounting property, drawn before it is applied so it can be applied to two registries.
+    struct AccountingEvent {
+        var id: Int
+        var op: Int
+        var replace: Bool
+        var size: Int
+        var purgeAll: Bool
+    }
+
+    /// Applies `event` to `registry`, naming id `i` as `name(i)`, and checks the per-event invariants.
+    static func apply(_ event: AccountingEvent, to registry: inout TextureRegistry, name: (Int) -> TextureID, census: PageCensus) {
+        let id = name(event.id)
+        switch event.op {
+        case 0, 1, 2:
+            let kind: TextureRegistry.Kind = registry.entries[id] != nil && event.replace ? .replace : .load
+            guard case .start(let token) = (try? registry.begin(id, sourceURL: nil, kind: kind)) else { break }
+            let residents = registry.entries.compactMap { key, entry -> (TextureID, UInt64)? in
+                if key != id, case .resident = entry.state { (key, entry.lastUse) } else { nil }
+            }
+            let before = Set(residents.map(\.0))
+            do {
+                guard try registry.admit(id, token: token, bytes: event.size) else { break }
+            } catch {
+                registry.fail(id, token: token, error)
+                #expect(Set(registry.entries.compactMap { key, entry in if case .resident = entry.state { key } else { nil } }).isSuperset(of: before))
+                break
+            }
+            let evicted = before.filter { registry.resident($0) == nil }
+            let kept = before.subtracting(evicted)
+            let oldestKept = residents.filter { kept.contains($0.0) }.map(\.1).min() ?? .max
+            #expect(residents.filter { evicted.contains($0.0) }.allSatisfy { $0.1 < oldestKept })
+            let spec = TextureSpec(purpose: .page, format: .rgba8, width: 1, height: 1, levelCount: 1, usage: .shaderRead, storage: .private)
+            let info = TextureInfo(id: id, width: 1, height: 1, levelCount: 1, encoding: .rgba8, colorSpace: .linear, alpha: .premultiplied, regions: [:], bytes: event.size)
+            _ = registry.complete(id, token: token, ResidentTexture(page: FakePage(spec: spec, allocatedSize: event.size, census: census), info: info))
+        case 3:
+            _ = registry.pin(naming: [id])
+        case 4:
+            registry.unload(id)
+        default:
+            _ = registry.purge(event.purgeAll ? .all : .unused)
+        }
+        let sum = registry.entries.values.reduce(0) { total, entry in
+            if case .resident(let resident) = entry.state { total + resident.page.allocatedSize } else { total }
+        }
+        #expect(registry.bytes == sum)
+        #expect(registry.bytes <= registry.budget)
+        #expect(registry.table.index.count == registry.entries.count)
+    }
+
     @Test func `E-MEM-1 accounting`() {
         var random = SplitMix64(seed: 0x3E31)
         let census = PageCensus()
         for _ in 0..<1000 {
             let budget = Int.random(in: 0...6, using: &random) * 10
             var registry = TextureRegistry(budget: budget)
+            // The same events under other names, so the table's slots are numbered differently: the outcome must
+            // not depend on the numbering.
+            var renamed = TextureRegistry(budget: budget)
+            let permutation = Array(0..<6).shuffled(using: &random)
+            func residents(_ registry: TextureRegistry) -> [TextureID: Int] {
+                registry.entries.reduce(into: [:]) { out, item in
+                    if case .resident(let resident) = item.value.state { out[item.key] = resident.page.allocatedSize }
+                }
+            }
             for _ in 0..<40 {
-                let id = TextureID("t\(Int.random(in: 0..<6, using: &random))")
-                switch Int.random(in: 0..<6, using: &random) {
-                case 0, 1, 2:
-                    let kind: TextureRegistry.Kind = registry.entries[id] != nil && Bool.random(using: &random) ? .replace : .load
-                    guard case .start(let token) = (try? registry.begin(id, sourceURL: nil, kind: kind)) else { break }
-                    let size = Int.random(in: 1...30, using: &random)
-                    let residents = registry.entries.compactMap { key, entry -> (TextureID, UInt64)? in
-                        if key != id, case .resident = entry.state { (key, entry.lastUse) } else { nil }
-                    }
-                    let before = Set(residents.map(\.0))
-                    do {
-                        guard try registry.admit(id, token: token, bytes: size) else { break }
-                    } catch {
-                        registry.fail(id, token: token, error)
-                        #expect(Set(registry.entries.compactMap { key, entry in if case .resident = entry.state { key } else { nil } }).isSuperset(of: before))
-                        break
-                    }
-                    let evicted = before.filter { registry.resident($0) == nil }
-                    let kept = before.subtracting(evicted)
-                    let oldestKept = residents.filter { kept.contains($0.0) }.map(\.1).min() ?? .max
-                    #expect(residents.filter { evicted.contains($0.0) }.allSatisfy { $0.1 < oldestKept })
-                    let spec = TextureSpec(purpose: .page, format: .rgba8, width: 1, height: 1, levelCount: 1, usage: .shaderRead, storage: .private)
-                    let info = TextureInfo(id: id, width: 1, height: 1, levelCount: 1, encoding: .rgba8, colorSpace: .linear, alpha: .premultiplied, regions: [:], bytes: size)
-                    _ = registry.complete(id, token: token, ResidentTexture(page: FakePage(spec: spec, allocatedSize: size, census: census), info: info))
-                case 3:
-                    _ = registry.pin(naming: [id])
-                case 4:
-                    registry.unload(id)
-                default:
-                    _ = registry.purge(Bool.random(using: &random) ? .all : .unused)
-                }
-                let sum = registry.entries.values.reduce(0) { total, entry in
-                    if case .resident(let resident) = entry.state { total + resident.page.allocatedSize } else { total }
-                }
-                #expect(registry.bytes == sum)
-                #expect(registry.bytes <= budget)
-                #expect(registry.table.index.count == registry.entries.count)
+                let event = AccountingEvent(
+                    id: Int.random(in: 0..<6, using: &random), op: Int.random(in: 0..<6, using: &random),
+                    replace: Bool.random(using: &random), size: Int.random(in: 1...30, using: &random),
+                    purgeAll: Bool.random(using: &random))
+                Self.apply(event, to: &registry, name: { TextureID("t\($0)") }, census: census)
+                Self.apply(event, to: &renamed, name: { TextureID("u\(permutation[$0])") }, census: census)
+                #expect(registry.bytes == renamed.bytes)
+                let mapped = Dictionary(uniqueKeysWithValues: residents(registry).map { key, value in
+                    (TextureID("u\(permutation[Int(key.name.dropFirst())!])"), value)
+                })
+                #expect(mapped == residents(renamed))
             }
         }
     }

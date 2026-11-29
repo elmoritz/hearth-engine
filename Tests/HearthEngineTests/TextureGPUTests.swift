@@ -527,6 +527,38 @@ import Testing
         #expect(try renderer.pages.readBack(page, level: 0, encoding: .rgba8) != image.bytes)
     }
 
+    @Test(.requiresGPU) func `E-TEX-6 a refused staging buffer is a typed error`() async throws {
+        let renderer = try await Self.renderer(controls: .init(refuseStaging: true))
+        await #expect(throws: EngineError.gpuFailure("staging buffer: the device returned nothing")) {
+            try await renderer.textures.load("a", from: try Self.flat(.red))
+        }
+        // The id stays known and non-resident, its page is released and nothing stays accounted.
+        #expect(renderer.textures.info("a") == nil && renderer.textures.registry.entries["a"] != nil)
+        #expect(renderer.pages.census.live == 0 && renderer.textures.usage.bytes == 0 && renderer.pages.stagedBytes == 0)
+        let image = try renderer.render(FrameDescription(quads: [Quad(x: 0, y: 0, width: 2, height: 2, texture: "a")]), target: RenderTarget(width: 2, height: 2), options: RenderOptions(nonResident: .placeholder(.blue)))
+        #expect(image == (try Self.filled(2, 2, .blue)))
+    }
+
+    // MARK: E-TEX-8
+
+    @Test(.requiresGPU) func `E-TEX-8 a set preloads on the GPU`() async throws {
+        let renderer = try await Self.renderer()
+        let colors: [RGBA8] = [.red, .green, .blue, .white, .magenta]
+        let members = try colors.enumerated().map { TextureSet.Member(TextureID("p\($0.offset)"), try Self.flat($0.element)) }
+        let progress = TextureLibraryTests.Recorder()
+        let result = await renderer.textures.preload(TextureSet(name: "set", members: members)) { progress.record($0) }
+        #expect(result.failures.isEmpty && Set(result.resident) == Set(members.map(\.id)))
+        #expect(progress.all == [0, 0.2, 0.4, 0.6, 0.8, 1])
+        // After completion no upload happens for the set: ten frames naming every member stage nothing more.
+        let staged = renderer.pages.stagedBytes
+        let frame = FrameDescription(quads: colors.indices.map { Quad(x: Float($0 * 2), y: 0, width: 2, height: 2, texture: TextureID("p\($0)")) })
+        let expected = try TextureFixtures.image(width: 10, height: 2) { x, _ in colors[x / 2] }
+        for _ in 0..<10 {
+            #expect(try renderer.render(frame, target: RenderTarget(width: 10, height: 2)) == expected)
+        }
+        #expect(renderer.pages.stagedBytes == staged)
+    }
+
     // MARK: E-TEX-7, E-TEX-9
 
     @Test(.requiresGPU) func `E-TEX-7 every texture the engine created passes the audit`() async throws {
