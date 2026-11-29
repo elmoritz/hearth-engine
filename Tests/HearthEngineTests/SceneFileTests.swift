@@ -101,6 +101,16 @@ import Testing
               UInt8.random(in: 0...255, using: &random), UInt8.random(in: 0...255, using: &random))
     }
 
+    static func randomFill(_ random: inout SplitMix64) -> Quad.Fill {
+        switch random.next() % 3 {
+        case 0: .color(randomColor(&random))
+        case 1: .texture(TextureID(randomName(&random, unique: 0)))
+        default:
+            .region(TextureID(randomName(&random, unique: 0)), randomName(&random, unique: 1),
+                    random.next() % 2 == 0 ? .nearest : .linear)
+        }
+    }
+
     static func randomScene(_ random: inout SplitMix64) -> SceneFile {
         let layers = (0..<Int(random.next() % 4)).map { SceneTileLayer(name: randomName(&random, unique: $0)) }
         let views = (0..<Int(random.next() % 4)).map { index in
@@ -109,15 +119,14 @@ import Testing
                     rect: PixelRect(
                         x: randomFloat(&random), y: randomFloat(&random), width: randomFloat(&random),
                         height: randomFloat(&random)),
-                    fill: random.next() % 2 == 0
-                        ? .color(randomColor(&random)) : .texture(TextureID(randomName(&random, unique: 0))),
+                    fill: randomFill(&random),
                     blend: random.next() % 2 == 0 ? .opaque : .premultipliedOver)
             }
             return SceneView(
                 name: randomName(&random, unique: index),
                 target: RenderTarget(
                     width: Int.random(in: 1...16384, using: &random), height: Int.random(in: 1...16384, using: &random),
-                    format: PixelFormat.allCases[Int(random.next() % 3)]),
+                    format: PixelFormat.allCases[Int(random.next() % UInt64(PixelFormat.allCases.count))]),
                 frame: FrameDescription(clearColor: randomColor(&random), quads: quads))
         }
         return SceneFile(layers: layers, views: views)
@@ -320,6 +329,16 @@ import Testing
             ("{\"color\": [5, 6, 7, 8]}", "{\"texture\": 4}", "views[0].frame.quads[0].fill.texture"),
             ("{\"color\": [5, 6, 7, 8]}", "[5, 6, 7, 8]", "views[0].frame.quads[0].fill"),
             ("[5, 6, 7, 8]", "[5, 6, 7, 300]", "views[0].frame.quads[0].fill.color[3]"),
+            ("{\"color\": [5, 6, 7, 8]}", "{\"color\": [5, 6, 7, 8], \"region\": {}}", "views[0].frame.quads[0].fill"),
+            ("{\"color\": [5, 6, 7, 8]}", "{\"region\": 1}", "views[0].frame.quads[0].fill.region"),
+            ("{\"color\": [5, 6, 7, 8]}", "{\"region\": {\"name\": \"r\", \"sampling\": \"linear\"}}", "views[0].frame.quads[0].fill.region.texture"),
+            ("{\"color\": [5, 6, 7, 8]}", "{\"region\": {\"sampling\": \"linear\", \"texture\": \"t\"}}", "views[0].frame.quads[0].fill.region.name"),
+            ("{\"color\": [5, 6, 7, 8]}", "{\"region\": {\"name\": \"r\", \"texture\": \"t\"}}", "views[0].frame.quads[0].fill.region.sampling"),
+            ("{\"color\": [5, 6, 7, 8]}", "{\"region\": {\"name\": \"r\", \"sampling\": \"cubic\", \"texture\": \"t\"}}", "views[0].frame.quads[0].fill.region.sampling"),
+            ("{\"color\": [5, 6, 7, 8]}", "{\"region\": {\"name\": \"r\", \"sampling\": 1, \"texture\": \"t\"}}", "views[0].frame.quads[0].fill.region.sampling"),
+            ("{\"color\": [5, 6, 7, 8]}", "{\"region\": {\"name\": 2, \"sampling\": \"linear\", \"texture\": \"t\"}}", "views[0].frame.quads[0].fill.region.name"),
+            ("{\"color\": [5, 6, 7, 8]}", "{\"region\": {\"name\": \"r\", \"sampling\": \"linear\", \"texture\": 3}}", "views[0].frame.quads[0].fill.region.texture"),
+            ("{\"color\": [5, 6, 7, 8]}", "{\"region\": {\"name\": \"r\", \"sampling\": \"linear\", \"texture\": \"t\", \"trim\": 0}}", "views[0].frame.quads[0].fill.region.trim"),
             ("\"x\": 1", "\"x\": 1e39", "views[0].frame.quads[0].rect.x"),
             ("\"x\": 1", "\"x\": -1e39", "views[0].frame.quads[0].rect.x"),
             ("\"x\": 1", "\"x\": \"1\"", "views[0].frame.quads[0].rect.x"),
@@ -394,6 +413,15 @@ import Testing
             frame: FrameDescription(quads: [
                 Quad(x: specials[0], y: specials[1], width: specials[2], height: specials[3], texture: "unknown", blend: .premultipliedOver),
                 Quad(x: specials[4], y: specials[5], width: specials[6], height: specials[7], color: .blue),
+            ]))))
+        // A region fill of each sampling, an empty region name, and a texture and region of one name.
+        scenes.append(SceneFile(view: SceneView(
+            name: "regions", target: RenderTarget(width: 8, height: 8),
+            frame: FrameDescription(quads: Sampling.allCases.map {
+                Quad(rect: PixelRect(x: 0, y: 0, width: 4, height: 4), fill: .region(TextureID("atlas"), "cell", $0))
+            } + [
+                Quad(rect: PixelRect(x: 1, y: 1, width: 2, height: 2), fill: .region(TextureID("atlas"), "", .nearest)),
+                Quad(rect: PixelRect(x: 1, y: 1, width: 2, height: 2), fill: .texture(TextureID("atlas"))),
             ]))))
         for scene in scenes {
             let bytes = try Self.encode(scene)

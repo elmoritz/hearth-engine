@@ -121,6 +121,17 @@ extension PixelFormat {
         case .rgba8Unorm: "rgba8Unorm"
         case .bgra8Unorm: "bgra8Unorm"
         case .rgba16Float: "rgba16Float"
+        case .astc4x4: "astc4x4"
+        }
+    }
+}
+
+extension Sampling {
+    /// The spelling in a scene file.
+    var sceneName: String {
+        switch self {
+        case .nearest: "nearest"
+        case .linear: "linear"
         }
     }
 }
@@ -170,6 +181,10 @@ enum SceneFileCodec {
             switch quad.fill {
             case .color(let color): .object(["color": encode(color)])
             case .texture(let id): .object(["texture": .string(id.name)])
+            case .region(let id, let name, let sampling):
+                .object(["region": .object([
+                    "name": .string(name), "sampling": .string(sampling.sceneName), "texture": .string(id.name),
+                ])])
             }
         return .object([
             "blend": .string(quad.blend.sceneName),
@@ -239,10 +254,14 @@ enum SceneFileCodec {
         let fillValue = try members.value("fill")
         let fillMembers = try fillValue.members()
         let fill: Quad.Fill
-        switch (fillMembers.members["color"], fillMembers.members["texture"], fillMembers.members.count) {
-        case (let color?, nil, 1): fill = .color(try decodeColor(color))
-        case (nil, let texture?, 1): fill = .texture(TextureID(try texture.string()))
-        default: throw fillValue.failure("expected exactly one of \"color\" and \"texture\"")
+        let kinds = ["color", "texture", "region"]
+        guard fillMembers.members.count == 1, let kind = kinds.first(where: { fillMembers.members[$0] != nil }),
+            let content = fillMembers.members[kind]
+        else { throw fillValue.failure("expected exactly one of \"color\", \"texture\" and \"region\"") }
+        switch kind {
+        case "color": fill = .color(try decodeColor(content))
+        case "texture": fill = .texture(TextureID(try content.string()))
+        default: fill = try decodeRegion(content)
         }
         let rect = try members.value("rect").members(exactly: ["x", "y", "width", "height"])
         return Quad(
@@ -250,6 +269,16 @@ enum SceneFileCodec {
                 x: try rect.value("x").float(), y: try rect.value("y").float(),
                 width: try rect.value("width").float(), height: try rect.value("height").float()),
             fill: fill, blend: blend)
+    }
+
+    private static func decodeRegion(_ value: SceneValue) throws(EngineError) -> Quad.Fill {
+        let members = try value.members(exactly: ["name", "sampling", "texture"])
+        let samplingValue = try members.value("sampling")
+        let samplingName = try samplingValue.string()
+        guard let sampling = Sampling.allCases.first(where: { $0.sceneName == samplingName }) else {
+            throw samplingValue.failure("unknown sampling \"\(samplingName)\"")
+        }
+        return .region(TextureID(try members.value("texture").string()), try members.value("name").string(), sampling)
     }
 
     private static func decodeColor(_ value: SceneValue) throws(EngineError) -> RGBA8 {
