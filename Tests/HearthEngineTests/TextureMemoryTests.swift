@@ -42,9 +42,17 @@ import Testing
         return readings
     }
 
-    static func withinTwoPercent(_ readings: [UInt64]) -> Bool {
+    /// The absolute floor of the footprint limit (owner decision on #2, 2026-11-29).
+    static let footprintFloor: UInt64 = 2 << 20
+
+    /// Whether every reading lies within 2% or 2 MiB of the first, whichever is larger, in either direction
+    /// (E-MEM-2, E-TEX-11). Integer arithmetic, so the boundary is exact.
+    static func withinFootprintLimit(_ readings: [UInt64]) -> Bool {
         guard let first = readings.first else { return false }
-        return readings.allSatisfy { Double($0) <= Double(first) * 1.02 && Double($0) >= Double(first) * 0.98 }
+        return readings.allSatisfy { reading in
+            let change = reading > first ? reading - first : first - reading
+            return change <= footprintFloor || change * 50 <= first
+        }
     }
 
     // MARK: E-MEM-2
@@ -68,17 +76,17 @@ import Testing
         }
     }
 
-    @Test(.requiresGPU) func `E-MEM-2 footprint stays within 2 percent of cycle 1`() async {
+    @Test(.requiresGPU) func `E-MEM-2 footprint stays within 2 percent or 2 MiB of cycle 1`() async {
         // The child always exits cleanly and prints its verdict, so the readings reach the log when it fails too.
         let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) {
             guard let readings = await TextureMemoryTests.cycleFootprints(retaining: false) else { exit(2) }
-            let verdict = TextureMemoryTests.withinTwoPercent(readings) ? "within" : "outside"
-            print("E-MEM-2 phys_footprint after each unload: \(readings), \(verdict) 2% of cycle 1")
+            let verdict = TextureMemoryTests.withinFootprintLimit(readings) ? "within" : "outside"
+            print("E-MEM-2 phys_footprint after each unload: \(readings), \(verdict) 2% or 2 MiB of cycle 1")
             exit(0)
         }
         let output = String(decoding: result?.standardOutputContent ?? [], as: UTF8.self)
         print(output)
-        #expect(output.contains(" within 2% of cycle 1"))
+        #expect(output.contains(" within 2% or 2 MiB of cycle 1"))
     }
 
     @Test(.requiresGPU) func `E-MEM-2 control a retained page is seen`() async throws {
@@ -102,7 +110,7 @@ import Testing
         let result = await #expect(processExitsWith: .failure, observing: [\.standardOutputContent]) {
             guard let readings = await TextureMemoryTests.cycleFootprints(retaining: true) else { exit(0) }
             print("E-MEM-2 control phys_footprint after each unload: \(readings)")
-            exit(TextureMemoryTests.withinTwoPercent(readings) ? 0 : 1)
+            exit(TextureMemoryTests.withinFootprintLimit(readings) ? 0 : 1)
         }
         print(String(decoding: result?.standardOutputContent ?? [], as: UTF8.self))
     }
@@ -213,14 +221,14 @@ import Testing
             guard let readings = await TextureMemoryTests.replaceFootprints(retaining: false),
                   let (baseline, last) = TextureMemoryTests.steadyState(readings)
             else { exit(2) }
-            let verdict = TextureMemoryTests.withinTwoPercent([baseline, last]) ? "within" : "outside"
+            let verdict = TextureMemoryTests.withinFootprintLimit([baseline, last]) ? "within" : "outside"
             print("E-TEX-11 phys_footprint after each replace: \(readings)")
-            print("E-TEX-11 replace 5 to 100: \(baseline) to \(last), \(verdict) 2%")
+            print("E-TEX-11 replace 5 to 100: \(baseline) to \(last), \(verdict) 2% or 2 MiB")
             exit(0)
         }
         let output = String(decoding: result?.standardOutputContent ?? [], as: UTF8.self)
         print(output)
-        #expect(output.contains(" within 2%"))
+        #expect(output.contains(" within 2% or 2 MiB"))
     }
 
     @Test(.requiresGPU) func `E-TEX-11 control a page retained per replace is seen`() async {
@@ -229,24 +237,46 @@ import Testing
                   let (baseline, last) = TextureMemoryTests.steadyState(readings)
             else { exit(0) }
             print("E-TEX-11 control phys_footprint after replace 5: \(baseline), 100: \(last)")
-            exit(TextureMemoryTests.withinTwoPercent([baseline, last]) ? 0 : 1)
+            exit(TextureMemoryTests.withinFootprintLimit([baseline, last]) ? 0 : 1)
         }
         print(String(decoding: result?.standardOutputContent ?? [], as: UTF8.self))
     }
 
     @Test func `E-TEX-11 the footprint baseline is the reading after replace 5`() throws {
+        let mib: UInt64 = 1 << 20
         // A warm-up in replaces 1 to 4 is not held against the engine; growth after replace 5 is.
-        let warming: [UInt64] = [100, 104, 106, 107] + Array(repeating: 108, count: 96)
+        let warming: [UInt64] = [18 * mib, 21 * mib, 22 * mib, 23 * mib] + Array(repeating: 24 * mib, count: 96)
         let (baseline, last) = try #require(Self.steadyState(warming))
-        #expect(baseline == 108 && last == 108 && Self.withinTwoPercent([baseline, last]))
-        #expect(!Self.withinTwoPercent([warming[0], last]))
-        let growing: [UInt64] = Array(repeating: 100, count: 5) + (1...95).map { 100 + UInt64($0) / 30 }
+        #expect(baseline == 24 * mib && last == 24 * mib && Self.withinFootprintLimit([baseline, last]))
+        #expect(!Self.withinFootprintLimit([warming[0], last]))
+        let growing: [UInt64] = Array(repeating: 20 * mib, count: 5) + (1...95).map { 20 * mib + UInt64($0) * mib / 30 }
         let (from, to) = try #require(Self.steadyState(growing))
-        #expect(from == 100 && to == 103 && !Self.withinTwoPercent([from, to]))
-        #expect(Self.withinTwoPercent([100, 102]) && !Self.withinTwoPercent([100, 103]) && Self.withinTwoPercent([100, 98]))
+        #expect(from == 20 * mib && to > 23 * mib && !Self.withinFootprintLimit([from, to]))
         // Fewer readings than the warm-up give no baseline; exactly five compare reading 5 with itself.
         #expect(Self.steadyState([1, 2, 3, 4]) == nil && Self.steadyState([]) == nil)
         let five = try #require(Self.steadyState([1, 2, 3, 4, 9]))
         #expect(five.baseline == 9 && five.last == 9)
+    }
+
+    @Test func `E-MEM-2 the footprint limit is 2 percent or 2 MiB, whichever is larger`() {
+        let mib: UInt64 = 1 << 20
+        // Below 100 MiB the 2 MiB floor is the limit, on both sides of the baseline.
+        for base in [0, 1, 20 * mib, 100 * mib - 50] as [UInt64] {
+            #expect(Self.withinFootprintLimit([base, base + 2 * mib]))
+            #expect(!Self.withinFootprintLimit([base, base + 2 * mib + 1]))
+            if base >= 2 * mib + 1 {
+                #expect(Self.withinFootprintLimit([base, base - 2 * mib]))
+                #expect(!Self.withinFootprintLimit([base, base - 2 * mib - 1]))
+            }
+        }
+        // At 100 MiB the two limits meet; above it 2% is the larger, on both sides.
+        #expect(Self.withinFootprintLimit([100 * mib, 102 * mib]) && !Self.withinFootprintLimit([100 * mib, 102 * mib + 1]))
+        let base: UInt64 = 500 * mib
+        #expect(Self.withinFootprintLimit([base, base + 10 * mib]) && !Self.withinFootprintLimit([base, base + 10 * mib + 1]))
+        #expect(Self.withinFootprintLimit([base, base - 10 * mib]) && !Self.withinFootprintLimit([base, base - 10 * mib - 1]))
+        // Every reading is held to the first, not only the last; no readings is no verdict.
+        #expect(!Self.withinFootprintLimit([base, base + 11 * mib, base]))
+        #expect(Self.withinFootprintLimit([base]))
+        #expect(!Self.withinFootprintLimit([]))
     }
 }

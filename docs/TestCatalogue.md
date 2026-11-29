@@ -128,7 +128,7 @@ The comparison itself is code, so it has tests: a comparison that cannot fail pr
 | E-TEX-7 | Texture usage flags allow lossless compression: no `.unknown`, `.shaderWrite`, `.pixelFormatView` unless allow-listed | S | Descriptor audit over every created texture |
 | E-TEX-9 | Texture pages are at most 8192 px on a side, so every page also loads in the iOS Simulator (D18) | S | Audit over the corpus and every created texture |
 | E-TEX-10 | Replace a resource behind its handle at a frame boundary (D20) | P+G | A replace issued while a frame is in flight leaves that frame unchanged; the next frame uses the new resource; the old one is released only after in-flight frames finish; handles held by the caller stay valid |
-| E-TEX-11 | A failed reload keeps the old resource | P | A malformed replacement throws its typed error and the next frame renders with the old resource; 100 replace cycles leave live textures at baseline and `phys_footprint` after replace 100 within 2% of the reading after replace 5 (the steady state after 5 warm-up cycles; the 2% of E-MEM-2) |
+| E-TEX-11 | A failed reload keeps the old resource | P | A malformed replacement throws its typed error and the next frame renders with the old resource; 100 replace cycles leave live textures at baseline and `phys_footprint` after replace 100 within 2% or 2 MiB, whichever is larger, of the reading after replace 5 (the steady state after 5 warm-up cycles; the limit of E-MEM-2) |
 
 ### E-ALPHA: alpha correctness
 
@@ -382,7 +382,7 @@ Tested size 256x256 tiles; 4096x4096 must stay possible (E-LAYER-5, -6).
 | Id | Requirement | Kind | Pass |
 |---|---|---|---|
 | E-MEM-1 | Texture memory accounted from `allocatedSize` and bounded by a budget | P | Registry total equals the sum; loads beyond budget evict least-recently-used |
-| E-MEM-2 | No leaks across load/unload | P+M | 20 load/unload/reload cycles: `phys_footprint` within 2% of cycle 1; live textures back to baseline |
+| E-MEM-2 | No leaks across load/unload | P+M | 20 load/unload/reload cycles: `phys_footprint` within 2% or 2 MiB of cycle 1, whichever is larger; live textures back to baseline |
 | E-MEM-3 | Memory warning: purge regenerable caches, keep rendering | P+M | Footprint drops; the next frame renders (placeholders allowed) |
 
 ### E-LIFE: lifecycle
