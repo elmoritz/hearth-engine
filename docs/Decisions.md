@@ -123,6 +123,12 @@ for macOS; the package already builds for macOS because of `swift test`. One sce
 Previews, the viewer and the benchmark app (#13), which doubles as the on-device viewer. Control and verification
 go through the harness of D22, not through UI automation of the window.
 
+**D19 amendment (owner, 2026-12-01): a game may ship on macOS.** The tower defence (D25) is built and playtested on
+macOS first and ported to iPadOS after its slice. A game's macOS shell uses the same AppKit host view and display-link
+adapter as the viewer. Neither becomes a product surface of the engine, and no engine feature exists for macOS alone.
+The floor device for D10's budgets stays the iPad (9th gen): a game's performance on the Mac is no evidence; its
+peak-wave scene files are measured on the device (D25 consequence 4).
+
 **D20. Hot reload: assets and scene files in the macOS viewer.** The viewer watches a directory and reloads
 changed texture containers and scene files; a debug build in the Simulator can read the same host directory. The
 engine gains one operation: replace a resource behind its handle at a frame boundary, keeping the old one until
