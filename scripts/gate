@@ -37,7 +37,8 @@ run for the same head; a second one exits 2, and so does a `--wait` on it. To en
 process group of the pid in RUN_DIR/pid.txt.
 
 For the gate's own tests only: GATE_HOME moves .build/gate (runs and lock) elsewhere, and under it the tier
-`idle` is a run with no steps that ends when RUN_DIR/release exists. An idle run proves nothing (--covers).
+`idle` is a run with no steps that ends when RUN_DIR/release exists. An idle run proves nothing (--covers),
+and `fast` and `full` are refused under GATE_HOME, so a checkout has one lock for its real runs.
 
 Every run writes .build/gate/<stamp>/: meta.txt (head, tree, tier, base, ticket, gpu), one log per
 step, out.txt (what was printed), summary.json, exit.txt. The output is one line per step, the failing lines, and a last line
@@ -460,10 +461,21 @@ def detach(cmd, run_dir):
     SIGKILL. A session or a process group of its own does not take a process out of that tree (measured for
     HE-54; `nohup` only helps when its wrapper exits at once). So a child that exits at once starts the run:
     the run's parent is launchd, it leads its own session and group, ignores SIGHUP, reads /dev/null and writes
-    out.txt. pid.txt is in place when this returns, or the run could not be started."""
-    middle = os.fork()
+    out.txt.
+
+    -> None with pid.txt in place, or why the run could not be started: the fork failed, or the child could not
+    start the run and said why through the pipe."""
+    reader, writer = os.pipe()
+    try:
+        middle = os.fork()
+    except OSError as x:
+        os.close(reader)
+        os.close(writer)
+        return "fork failed: %s" % x
     if middle == 0:
+        code = 1
         try:
+            os.close(reader)
             signal.signal(signal.SIGHUP, signal.SIG_IGN)
             with open(os.path.join(run_dir, "out.txt"), "w") as out:
                 p = subprocess.Popen(cmd, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
@@ -471,9 +483,18 @@ def detach(cmd, run_dir):
             with open(os.path.join(run_dir, "pid.tmp"), "w") as f:
                 f.write("%d\n" % p.pid)
             os.replace(os.path.join(run_dir, "pid.tmp"), os.path.join(run_dir, "pid.txt"))
+            code = 0
+        except BaseException as x:
+            os.write(writer, ("%s: %s" % (type(x).__name__, x)).encode("utf-8", "replace"))
         finally:
-            os._exit(0)
-    os.waitpid(middle, 0)
+            os._exit(code)
+    os.close(writer)
+    with os.fdopen(reader, "rb") as f:
+        why = f.read().decode("utf-8", "replace").strip()
+    status = os.waitpid(middle, 0)[1]
+    if status != 0 or why:
+        return why or "the starting child ended with status %d" % status
+    return None
 
 
 def launch(tier, ticket, base):
@@ -484,7 +505,10 @@ def launch(tier, ticket, base):
     os.makedirs(run_dir)
     cmd = [sys.executable, "-I", os.path.abspath(__file__), tier, "--child", run_dir]
     cmd += (["--ticket", ticket] if ticket else []) + (["--base", base] if base else [])
-    detach(cmd, run_dir)
+    why = detach(cmd, run_dir)
+    if why:
+        print("gate: exit 3 the run at %s could not be started: %s" % (os.path.relpath(run_dir, ROOT), why))
+        return 3
     return follow(run_dir)
 
 
@@ -608,12 +632,15 @@ def run(tier, ticket, base, run_dir):
                       "exit": code, "steps": r.steps})
     with open(os.path.join(r.dir, "summary.json"), "w") as f:
         json.dump(r.summary, f, indent=1)
-    with open(os.path.join(r.dir, "exit.txt"), "w") as f:
-        f.write("%d\n" % code)
     t = r.summary.get("tests", {})
     print("gate: exit %d tier=%s head=%s tree=%s tests=%s/%s/%s run=%s" % (
         code, tier, head[:9], tree, t.get("passed", "-"), t.get("failed", "-"), t.get("skipped", "-"),
         os.path.relpath(r.dir, ROOT)))
+    sys.stdout.flush()
+    # exit.txt comes last and whole: whoever sees it has the complete output and the result.
+    with open(os.path.join(r.dir, "exit.tmp"), "w") as f:
+        f.write("%d\n" % code)
+    os.replace(os.path.join(r.dir, "exit.tmp"), os.path.join(r.dir, "exit.txt"))
     return code
 
 
@@ -769,6 +796,10 @@ def main():
         sys.exit(64)
     if tier == "idle" and not os.environ.get("GATE_HOME"):
         print("gate: the idle tier is the gate's own test (E-GATE-1) and runs only under GATE_HOME")
+        sys.exit(64)
+    if tier != "idle" and os.environ.get("GATE_HOME"):
+        # A second home is a second lock: a real run there could run beside another and still pass --covers.
+        print("gate: GATE_HOME is for the idle tier only; a %s run uses this checkout's .build/gate" % tier)
         sys.exit(64)
     sys.exit(run(tier, ticket, base, child) if child else launch(tier, ticket, base))
 

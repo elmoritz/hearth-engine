@@ -111,6 +111,34 @@ import Testing
         #expect(starter.firstLine.contains("runs only under GATE_HOME"))
     }
 
+    @Test func `E-GATE-1 a starter that cannot fork exits 3 and says why`() throws {
+        let home = try GateHome("forkless")
+        defer { home.remove() }
+        let starter = try GateProbe.spawn(["idle"], home: home.url, ownGroup: true, forkless: true)
+        let rest = starter.finish()
+        let output = starter.firstLine + rest.output
+
+        #expect(rest.code == 3)
+        #expect(output.hasPrefix("gate: exit 3 the run at "))
+        #expect(output.contains("could not be started: fork failed: "))
+        #expect(!output.contains("Traceback"))
+        let directory = try #require(try home.runDirectories().first)
+        #expect(GateRun(directory: directory, pid: 0).exitText == nil)
+    }
+
+    @Test func `E-GATE-1 fast and full are refused under a test home`() throws {
+        let home = try GateHome("realtier")
+        defer { home.remove() }
+        for tier in ["fast", "full"] {
+            let starter = try GateProbe.spawn([tier], home: home.url, ownGroup: false)
+            let refused = starter.finish()
+            #expect(refused.code == 64)
+            #expect(starter.firstLine.contains("GATE_HOME is for the idle tier only; a \(tier) run"))
+        }
+        #expect(try home.runDirectories() == [])
+        #expect(!FileManager.default.fileExists(atPath: home.url.appendingPathComponent("lock").path))
+    }
+
     @Test func `E-GATE-1 an idle run never covers a head`() throws {
         let home = try GateHome("covers")
         defer { home.remove() }
@@ -290,12 +318,17 @@ enum GateProbe {
         try spawn(["idle"], home: home, environment: environment, ownGroup: true)
     }
 
-    static func spawn(_ arguments: [String], home: URL?, environment: [String: String] = [:], ownGroup: Bool) throws -> Spawned {
+    /// `forkless` starts the gate under a process limit of one, so its own fork fails (EAGAIN).
+    static func spawn(
+        _ arguments: [String], home: URL?, environment: [String: String] = [:], ownGroup: Bool, forkless: Bool = false
+    ) throws -> Spawned {
         let gate = Repo.root.appendingPathComponent("scripts/gate").path
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         // The process leads a group and then becomes the gate itself, so its pid is also its group.
-        let lead = "import os, sys; os.setpgid(0, 0); os.execv(sys.executable, [sys.executable, '-I'] + sys.argv[1:])"
+        let limit = "import resource as r; r.setrlimit(r.RLIMIT_NPROC, (1, r.getrlimit(r.RLIMIT_NPROC)[1])); "
+        let lead = (forkless ? limit : "")
+            + "import os, sys; os.setpgid(0, 0); os.execv(sys.executable, [sys.executable, '-I'] + sys.argv[1:])"
         process.arguments = ["python3", "-I"] + (ownGroup ? ["-c", lead] : []) + [gate] + arguments
         process.currentDirectoryURL = Repo.root
         var all = ProcessInfo.processInfo.environment
