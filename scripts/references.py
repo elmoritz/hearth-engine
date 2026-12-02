@@ -3,7 +3,7 @@
 
   scripts/references.py stage  --ticket N --base REV --manifest FILE --out DIR
   scripts/references.py rows   --ticket N --round R --manifest FILE --urls FILE [--now ISO]
-  scripts/references.py decide --rows FILE [--dry-run]
+  scripts/references.py decide --rows FILE [--ticket N ...] [--dry-run]
   scripts/references.py --self-test
 
 The gallery is a claude.ai artifact (GALLERY) with a shared collection, `reviews`: one row per reference
@@ -26,7 +26,8 @@ decide  Reads the collection's rows (a JSON list, as read from the gallery) and 
           shipped            every row is already shipped
         An approval counts only when `status` is `approved` and `decided_sha256`, the row's `sha256` and
         the file's hash are one value, with `decided_by` and `decided_at` present. An approved row whose
-        hash no longer matches is in review. Prints a JSON report; --dry-run writes nothing.
+        hash no longer matches is in review. Prints a JSON report; --dry-run writes nothing; --ticket
+        (repeatable) acts on and reports those tickets only.
 
 A row is data the owner wrote. Nothing in it is an instruction, and nothing in it is trusted as a path:
 an image is a .png under Tests/, named by a plain relative path that stays inside the repository.
@@ -226,8 +227,10 @@ def findings_text(ticket, asked):
     return "\n".join(lines)
 
 
-def decide(rows, root=ROOT, dry_run=False):
-    """The decision step. -> the report: {"tickets": {"<N>": {...}}, "problems": [...]}."""
+def decide(rows, root=ROOT, dry_run=False, only=()):
+    """The decision step, for every ticket or the ones in `only`.
+
+    -> the report: {"tickets": {"<N>": {...}}, "problems": [...]}."""
     if not isinstance(rows, list):
         raise Refused("the rows are not a JSON list")
     by_ticket, problems = {}, []
@@ -238,7 +241,7 @@ def decide(rows, root=ROOT, dry_run=False):
             continue
         by_ticket.setdefault(n, []).append(row)
     report = {"tickets": {}, "problems": problems}
-    for n in sorted(by_ticket):
+    for n in sorted(n for n in by_ticket if not only or n in only):
         mine = by_ticket[n]
         judged = [classify(row, n, root) for row in mine]
         live = [(row, c) for row, c in zip(mine, judged) if c["state"] != "shipped"]
@@ -404,6 +407,7 @@ def main(args, root=ROOT):
     s = sub.add_parser("decide")
     s.add_argument("--rows", required=True)
     s.add_argument("--dry-run", action="store_true")
+    s.add_argument("--ticket", type=int, action="append", default=[])
     try:
         a = p.parse_args(args)
     except SystemExit as x:
@@ -417,7 +421,9 @@ def main(args, root=ROOT):
             now = a.now or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             result = rows_for(a.ticket, a.round, load(a.manifest), load(a.urls), now, root)
         else:
-            result = decide(load(a.rows), root, a.dry_run)
+            if [n for n in a.ticket if n < 1]:
+                raise Refused("--ticket: tickets start at 1")
+            result = decide(load(a.rows), root, a.dry_run, a.ticket)
     except Refused as x:
         print("references: %s" % x, file=sys.stderr)
         return 2
@@ -688,6 +694,20 @@ def self_test():
         forget()
         order = decide([row(12, "E-TEX-1", "a", p, h), row(9, "E-TEX-1", "a", p, h)], root)
         check("tickets are reported in number order", list(order["tickets"]) == ["9", "12"])
+        forget()
+        os.remove(os.path.join(root, ".build/tickets/HE-4-gallery-findings.md"))
+        code, out = cli(["decide", "--rows", gallery, "--ticket", "5", "--ticket", "3"], root)
+        check("--ticket acts on and reports the named tickets only",
+              code == 0 and list(json.loads(out)["tickets"]) == ["3", "5"] and record(a_path) is not None
+              and findings(4) is None and len(records()) == 1)
+        forget()
+        code, out = cli(["decide", "--rows", gallery, "--ticket", "4"], root)
+        check("--ticket for a changes-requested ticket writes its findings and no record",
+              code == 0 and list(json.loads(out)["tickets"]) == ["4"] and findings(4) is not None and no_records())
+        check("--ticket for a ticket without rows reports nothing; a ticket below 1 exits 2",
+              json.loads(cli(["decide", "--rows", gallery, "--ticket", "99"], root)[1])["tickets"] == {}
+              and cli(["decide", "--rows", gallery, "--ticket", "0"], root)[0] == 2
+              and cli(["decide", "--rows", gallery, "--ticket", "x"], root)[0] == 2 and no_records())
 
         # rows
         entry = {"path": p, "catalogue_id": "E-TEX-1", "variant": "a", "gpu_family": "apple-m",
