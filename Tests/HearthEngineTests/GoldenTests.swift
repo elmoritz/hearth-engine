@@ -384,6 +384,164 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: other.path))
     }
 
+    // MARK: E-GOLD-3, the form a person sees (HE-60)
+
+    /// The piecewise sRGB functions in `Double`, written here so the examples do not lean on the engine's.
+    static func decoded(_ byte: UInt8) -> Double {
+        let c = Double(byte) / 255
+        return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+    }
+
+    static func encodedByte(_ linear: Double) -> UInt8 {
+        let c = min(1, max(0, linear))
+        return UInt8(((c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c, 1 / 2.4) - 0.055) * 255).rounded())
+    }
+
+    /// What a viewer shows for a straight-alpha PNG pixel over an opaque background, composited in linear light as
+    /// the PNG specification asks.
+    static func viewed(_ pixel: RGBA8, over background: UInt8) -> UInt8 {
+        let alpha = Double(pixel.a) / 255
+        return encodedByte(decoded(pixel.r) * alpha + decoded(background) * (1 - alpha))
+    }
+
+    @Test func `E-GOLD-3 a half-transparent readback is un-premultiplied in linear light`() {
+        // The ticket's pixel: half-white over a transparent clear reads back (188,188,188,128).
+        #expect(RGBA8(188, 188, 188, 128).unpremultiplied() == RGBA8(255, 255, 255, 128))
+        #expect(RGBA8(188, 0, 0, 128).unpremultiplied() == RGBA8(255, 0, 0, 128))
+        for pixel in [RGBA8(100, 60, 20, 128), RGBA8(9, 30, 77, 80), RGBA8(3, 1, 0, 2), RGBA8(120, 240, 5, 250)] {
+            let alpha = Double(pixel.a) / 255
+            let expected = RGBA8(
+                Self.encodedByte(Self.decoded(pixel.r) / alpha), Self.encodedByte(Self.decoded(pixel.g) / alpha),
+                Self.encodedByte(Self.decoded(pixel.b) / alpha), pixel.a)
+            #expect(pixel.unpremultiplied() == expected)
+        }
+        // Dividing the encoded bytes instead would give 199 (`research/engine-pitfalls.md` 2.9, the other way round).
+        #expect(RGBA8(100, 60, 20, 128).unpremultiplied().r == 138)
+    }
+
+    @Test func `E-GOLD-3 a colour brighter than its alpha allows clamps and alpha 0 is clear`() {
+        #expect(RGBA8(255, 255, 255, 1).unpremultiplied() == RGBA8(255, 255, 255, 1))
+        #expect(RGBA8(200, 10, 0, 3).unpremultiplied() == RGBA8(255, Self.encodedByte(Self.decoded(10) * 85), 0, 3))
+        #expect(RGBA8(200, 100, 50, 0).unpremultiplied() == .clear)
+        #expect(RGBA8.clear.unpremultiplied() == .clear)
+    }
+
+    @Test func `E-GOLD-3 un-premultiplying is the identity at alpha 255 and inverts premultiplied() for every value and alpha`() {
+        var changedWhenOpaque = [UInt8]()
+        var notInverted = [RGBA8]()
+        for value in UInt8.min...UInt8.max {
+            let opaque = RGBA8(value, value, value, 255)
+            if opaque.unpremultiplied() != opaque {
+                changedWhenOpaque.append(value)
+            }
+            for alpha in UInt8(1)...UInt8(255) {
+                let readback = RGBA8(value, value, value, alpha).premultiplied()
+                if readback.unpremultiplied().premultiplied() != readback {
+                    notInverted.append(readback)
+                }
+            }
+        }
+        #expect(changedWhenOpaque.isEmpty)
+        #expect(notInverted.isEmpty, "first of \(notInverted.count): \(String(describing: notInverted.first))")
+
+        // The channels do not touch each other.
+        var random = SplitMix64(seed: 60)
+        for _ in 0..<2000 {
+            let straight = RGBA8(
+                UInt8.random(in: 0...255, using: &random), UInt8.random(in: 0...255, using: &random),
+                UInt8.random(in: 0...255, using: &random), UInt8.random(in: 1...255, using: &random))
+            let readback = straight.premultiplied()
+            let view = readback.unpremultiplied()
+            #expect(view.premultiplied() == readback)
+            #expect(view.r == RGBA8(readback.r, 0, 0, readback.a).unpremultiplied().r)
+            #expect(view.g == RGBA8(0, readback.g, 0, readback.a).unpremultiplied().g)
+            #expect(view.b == RGBA8(0, 0, readback.b, readback.a).unpremultiplied().b)
+        }
+    }
+
+    @Test func `E-GOLD-3 un-premultiplying is monotonic and never darkens`() {
+        var random = SplitMix64(seed: 61)
+        for _ in 0..<2000 {
+            let alpha = UInt8.random(in: 1...255, using: &random)
+            let low = UInt8.random(in: 0...254, using: &random)
+            let high = UInt8.random(in: (low + 1)...255, using: &random)
+            let other = UInt8.random(in: 0...255, using: &random)
+            let lower = RGBA8(low, other, high, alpha).unpremultiplied()
+            let higher = RGBA8(high, other, low, alpha).unpremultiplied()
+            #expect(lower.a == alpha && higher.a == alpha)
+            #expect(lower.r <= higher.r && lower.b >= higher.b && lower.g == higher.g)
+            #expect(lower.r >= low && lower.g >= other && lower.b >= high)
+        }
+    }
+
+    @Test func `E-GOLD-3 an image is un-premultiplied pixel by pixel`() throws {
+        let one = try PixelImage(width: 1, height: 1, filledWith: RGBA8(188, 188, 188, 128))
+        #expect(one.unpremultiplied() == (try PixelImage(width: 1, height: 1, filledWith: RGBA8(255, 255, 255, 128))))
+
+        let odd = try Self.noise(3, 5, seed: 62)
+        let view = odd.unpremultiplied()
+        #expect(view.width == 3 && view.height == 5 && view != odd)
+        for y in 0..<5 {
+            for x in 0..<3 {
+                #expect(view[x, y] == odd[x, y]?.unpremultiplied())
+            }
+        }
+        #expect(view[0, 0] == odd[0, 0]?.unpremultiplied() && view[2, 4] == odd[2, 4]?.unpremultiplied() && view[2, 4] != nil)
+
+        let opaque = try PixelImage(width: 4, height: 2, filledWith: RGBA8(10, 200, 30))
+        #expect(opaque.unpremultiplied() == opaque)
+    }
+
+    @Test func `E-GOLD-3 a failing check writes actual and expected in straight alpha and the map as it is`() throws {
+        let directory = Self.artifactDirectory("straight")
+        try? FileManager.default.removeItem(at: directory)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let grey = RGBA8(100, 100, 100)
+        var expected = try PixelImage(width: 6, height: 4, filledWith: grey)
+        var actual = expected
+        actual.set(x: 2, y: 1, to: RGBA8(188, 188, 188, 128))
+        expected.set(x: 4, y: 3, to: RGBA8(188, 0, 0, 128))
+
+        let tiers = [GoldenTier.nearExact(.exact), .flip(FLIPThreshold(mean: 0.001, percentile99: 0.01), pixelsPerDegree: 30)]
+        for (index, tier) in tiers.enumerated() {
+            let outcome = try GoldenCheck.check(actual, against: expected, tier: tier, name: "straight-\(index)", artifactDirectory: directory)
+            #expect(!outcome.passed && outcome.artifacts.count == 3)
+            let written = try outcome.artifacts.map { try PNGReader.decode([UInt8](Data(contentsOf: $0))) }
+            // What a person opens: the colour, not the colour times its alpha.
+            #expect(written[0] == actual.unpremultiplied() && written[1] == expected.unpremultiplied())
+            #expect(written[0][2, 1] == RGBA8(255, 255, 255, 128) && written[0][4, 3] == grey)
+            #expect(written[1][4, 3] == RGBA8(255, 0, 0, 128) && written[1][2, 1] == grey)
+            // Nothing the comparison saw is lost: premultiplying the file gives the image back.
+            #expect(try TextureFixtures.premultiplied(written[0]) == actual)
+            #expect(try TextureFixtures.premultiplied(written[1]) == expected)
+            // The map is data, written as it is.
+            let map = index == 0
+                ? try NearExact.differenceMap(actual, expected)
+                : try FLIP.compare(actual, expected, pixelsPerDegree: 30).mapImage
+            #expect(written[2] == map)
+        }
+    }
+
+    @Test func `E-GOLD-3 control the bytes written as they are show a half-transparent white as grey`() throws {
+        // Half-white over black, composited by the engine in linear light, is the premultiplied value itself: 188.
+        let readback = RGBA8(255, 255, 255, 128).premultiplied()
+        #expect(readback == RGBA8(188, 188, 188, 128))
+        let engine = readback.r
+
+        // The control: the readback's own bytes in a PNG. A viewer multiplies by alpha a second time.
+        let image = try PixelImage(width: 1, height: 1, filledWith: readback)
+        let raw = try #require(try PNGReader.decode(PNGEncoder.encode(image))[0, 0])
+        #expect(raw == readback && raw != RGBA8(255, 255, 255, 128))
+        #expect(Int(engine) - Int(Self.viewed(raw, over: 0)) > 2)
+
+        // The form GoldenCheck writes shows what the engine composites, over black and over mid-grey.
+        let view = try #require(try PNGReader.decode(PNGEncoder.encode(image.unpremultiplied()))[0, 0])
+        #expect(abs(Int(engine) - Int(Self.viewed(view, over: 0))) <= 1)
+        let overGrey = Self.encodedByte(Self.decoded(readback.r) + Self.decoded(128) * (1 - 128.0 / 255))
+        #expect(abs(Int(overGrey) - Int(Self.viewed(view, over: 128))) <= 1)
+        #expect(Int(overGrey) - Int(Self.viewed(raw, over: 128)) > 2)
+    }
+
     @Test func `E-GOLD-3 the PNG encoder is exact and deterministic`() throws {
         #expect(PNGEncoder.crc32(Array("123456789".utf8)) == 0xCBF4_3926)
         #expect(PNGEncoder.crc32([]) == 0)
