@@ -36,8 +36,10 @@ public enum Sampling: Sendable, Hashable, CaseIterable {
 
 /// An axis-aligned rectangle filled with a colour, a whole texture or a named region of one.
 ///
-/// Values are written verbatim (no colour space: Decisions D1 is open and the colour pipeline owns it). A texture
-/// leaves the sampling stage premultiplied as its flags say (`TexturePolicy.sampling`, provisional until HE-3). A
+/// A colour is sRGB-encoded and premultiplied in linear light (`RGBA8.premultiplied()` makes one from a straight
+/// colour); it is decoded into the scene, which is composited in linear light and encoded once by the final stage
+/// (Decisions D1, provisional; `ColorPipeline`). An opaque quad therefore reads back the bytes it was given. A
+/// texture leaves the sampling stage premultiplied linear as its flags say (`TexturePolicy.sampling`). A
 /// pixel is covered when its centre lies inside the rectangle. A quad whose width or height is not positive covers
 /// nothing. `blend` says how it meets what is under it (E-PASS-3).
 public struct Quad: Sendable, Hashable {
@@ -138,6 +140,9 @@ public struct RenderOptions: Sendable, Hashable {
     struct Controls: Sendable, Hashable {
         /// Clamp sampling to the region (E-TEX-3). Off only in that test's control.
         var regionClamp = true
+        /// Encode the scene at the final stage (E-COL-1). Off only in the colour tests' controls, where the
+        /// scene's linear values are written as they are.
+        var outputEncode = true
     }
 
     /// Applies to unknown textures and unknown regions.

@@ -4,7 +4,8 @@ using namespace metal;
 // Quads in target pixels (origin top-left, y down), composited into the scene attachment, then the final stage
 // writes the target. Single pass: the scene is attachment 1, memoryless, and the final stage reads it through
 // [[color(1)]] (programmable blending). Two passes (D18): the scene is a stored texture the final stage samples.
-// Blending is the pipeline's (E-PASS-3); values are otherwise written verbatim, no colour space (D1 is open).
+// Blending is the pipeline's (E-PASS-3). The scene holds premultiplied linear light (D1, provisional): colours
+// arrive decoded, sRGB pages are decoded by their format, and the final stage encodes once (E-COL-1).
 
 struct QuadVertexIn {
     float2 position [[attribute(0)]];
@@ -46,8 +47,8 @@ fragment float4 quad_solid_fragment(QuadVertexOut in [[stage_in]], constant floa
 
 // The one textured path. Sampling is clamped inside the region (FramePlan.clampInset: half a texel of the coarsest
 // level a linear footprint reads, half a level-0 texel for nearest), at an explicit level, so no footprint reaches a texel outside the region (E-TEX-3). A straight page is premultiplied
-// after sampling, a premultiplied one never (TexturePolicy.sampling, provisional until HE-3); an sRGB page is
-// decoded by its format.
+// after sampling, a premultiplied one never (TexturePolicy.sampling, provisional with D1); an sRGB page is
+// decoded by its format, before filtering, so filtering and the multiply happen in linear light.
 static float4 sample_textured(float2 uv, texture2d<float> source, sampler nearest, sampler filtered,
                               constant TexturedDraw &draw) {
     float2 clamped = clamp(uv, draw.clampMin, draw.clampMax);
@@ -98,10 +99,34 @@ vertex FinalVertexOut final_vertex(uint vid [[vertex_id]]) {
     return out;
 }
 
-fragment float4 final_fetch_fragment(FinalVertexOut in [[stage_in]], float4 scene [[color(1)]]) {
-    return scene;
+// What the final stage does to the scene (ColorPipeline, OutputTransfer). Grade and dither join this block.
+struct FinalStage {
+    uint transfer;
+};
+
+// The sRGB transfer function, exact piecewise form.
+static float3 srgb_encode(float3 c) {
+    float3 low = c * 12.92;
+    float3 high = 1.055 * pow(c, float3(1.0 / 2.4)) - 0.055;
+    return select(high, low, c <= float3(0.0031308));
 }
 
-fragment float4 final_sample_fragment(FinalVertexOut in [[stage_in]], texture2d<float> scene [[texture(0)]]) {
-    return scene.read(uint2(in.position.xy));
+// The one final stage of both pass layouts: the scene's premultiplied linear light, clamped to the displayable
+// range (no extended range in v1, D11) and encoded. Alpha is coverage and is not encoded.
+static float4 final_color(float4 scene, constant FinalStage &stage) {
+    float4 color = saturate(scene);
+    if (stage.transfer != 0) {
+        color.rgb = srgb_encode(color.rgb);
+    }
+    return color;
+}
+
+fragment float4 final_fetch_fragment(FinalVertexOut in [[stage_in]], float4 scene [[color(1)]],
+                                     constant FinalStage &stage [[buffer(0)]]) {
+    return final_color(scene, stage);
+}
+
+fragment float4 final_sample_fragment(FinalVertexOut in [[stage_in]], texture2d<float> scene [[texture(0)]],
+                                      constant FinalStage &stage [[buffer(0)]]) {
+    return final_color(scene.read(uint2(in.position.xy)), stage);
 }

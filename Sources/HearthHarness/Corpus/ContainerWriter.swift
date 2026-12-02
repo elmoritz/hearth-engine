@@ -45,9 +45,9 @@ public struct KTX2File: Sendable {
         self.regions = regions
     }
 
-    /// RGBA8 levels from images, level 0 first.
+    /// RGBA8 levels from images, level 0 first. sRGB unless asked: the form a colour page ships in (D1).
     public init(
-        colorSpace: TextureColorSpace = .linear, alpha: TextureAlpha = .premultiplied, levels: [PixelImage],
+        colorSpace: TextureColorSpace = .sRGB, alpha: TextureAlpha = .premultiplied, levels: [PixelImage],
         regions: [TextureRegion] = []
     ) {
         self.init(
@@ -157,7 +157,9 @@ public enum ASTCBlock {
 }
 
 /// Offline mips for fixtures, on premultiplied RGBA8 (image-quality 1.2 builds them per region; aligned regions
-/// make a whole-page box filter exactly that).
+/// make a whole-page box filter exactly that). Colour is averaged in linear light: for an sRGB page the texels
+/// are decoded, averaged and encoded again; for a linear page the bytes are linear light already. Alpha is
+/// coverage and is averaged as it is. Averaging the encoded bytes of an sRGB page darkens every edge (E-ALPHA-3).
 public enum MipChain {
     public enum Filter: Sendable {
         /// The 2x2 average of the level above: stays inside any region aligned to the level.
@@ -168,15 +170,20 @@ public enum MipChain {
     }
 
     /// `levels` levels, level 0 being `base`; each level is built from the one above it.
-    public static func build(_ base: PixelImage, levels: Int, filter: Filter = .box) throws(EngineError) -> [PixelImage] {
+    /// `colorSpace` is the page's: the space its texels are stored in.
+    public static func build(
+        _ base: PixelImage, levels: Int, filter: Filter = .box, colorSpace: TextureColorSpace = .sRGB
+    ) throws(EngineError) -> [PixelImage] {
         var chain = [base]
         while chain.count < levels, let last = chain.last {
-            chain.append(try next(last, filter))
+            chain.append(try next(last, filter, colorSpace))
         }
         return chain
     }
 
-    private static func next(_ image: PixelImage, _ filter: Filter) throws(EngineError) -> PixelImage {
+    private static func next(
+        _ image: PixelImage, _ filter: Filter, _ colorSpace: TextureColorSpace
+    ) throws(EngineError) -> PixelImage {
         let width = max(1, image.width / 2)
         let height = max(1, image.height / 2)
         var bytes = [UInt8](repeating: 0, count: width * height * 4)
@@ -185,16 +192,21 @@ public enum MipChain {
         for y in 0..<height {
             for x in 0..<width {
                 for channel in 0..<4 {
+                    let decodes = colorSpace == .sRGB && channel < 3
                     var sum = 0
+                    var light: Float = 0
                     for (dy, wy) in taps {
                         for (dx, wx) in taps {
                             let sx = min(max(2 * x + dx, 0), image.width - 1)
                             let sy = min(max(2 * y + dy, 0), image.height - 1)
-                            sum += Int(image.bytes[(sy * image.width + sx) * 4 + channel]) * wx * wy
+                            let byte = image.bytes[(sy * image.width + sx) * 4 + channel]
+                            sum += Int(byte) * wx * wy
+                            light += SRGB.linear(fromByte: byte) * Float(wx * wy)
                         }
                     }
                     let total = weight * weight
-                    bytes[(y * width + x) * 4 + channel] = UInt8((sum + total / 2) / total)
+                    bytes[(y * width + x) * 4 + channel] =
+                        decodes ? SRGB.byte(fromLinear: light / Float(total)) : UInt8((sum + total / 2) / total)
                 }
             }
         }

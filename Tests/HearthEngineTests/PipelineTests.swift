@@ -269,7 +269,12 @@ import Testing
         #expect(descriptor.colorAttachments[0].storeAction == .store)
         #expect(descriptor.colorAttachments[1].loadAction == .clear)
         #expect(descriptor.colorAttachments[1].storeAction == .dontCare)
-        #expect(descriptor.colorAttachments[1].clearColor.green == 34.0 / 255)
+        // The scene is cleared in linear light (E-COL-1): each channel decoded from its own byte, alpha as it is.
+        let cleared = descriptor.colorAttachments[1].clearColor
+        #expect(abs(cleared.red - ColorMathTests.decode(17.0 / 255)) < 1e-6)
+        #expect(abs(cleared.green - ColorMathTests.decode(34.0 / 255)) < 1e-6)
+        #expect(abs(cleared.blue - ColorMathTests.decode(51.0 / 255)) < 1e-6)
+        #expect(cleared.alpha == 1)
         #expect(Self.audit(passes))
     }
 
@@ -475,7 +480,8 @@ import Testing
             let renderer = try await HarnessGPU.makeRenderer(restrictions: restrictions)
             let image = try renderer.render(Self.blendFrame(.premultipliedOver), target: RenderTarget(width: 4, height: 4))
             let mixed = try #require(image[1, 2])
-            #expect(abs(Int(mixed.r) - 128) <= 1 && mixed.g == 0 && abs(Int(mixed.b) - 127) <= 1 && mixed.a == 255)
+            // Linear light (E-COL-1): red keeps its premultiplied value, blue is encode(1 - 128/255) = 187.
+            #expect(abs(Int(mixed.r) - 128) <= 1 && mixed.g == 0 && abs(Int(mixed.b) - 187) <= 1 && mixed.a == 255)
             #expect(image[0, 0] == .blue && image[3, 3] == .blue)
             // A quarter-alpha source keeps the destination's alpha at 1: `1 - source alpha`, not `source alpha`.
             let quarter = FrameDescription(clearColor: .black, quads: [
@@ -483,7 +489,7 @@ import Testing
                 Quad(x: 0, y: 0, width: 2, height: 2, color: RGBA8(64, 0, 0, 64), blend: .premultipliedOver),
             ])
             let thin = try #require(try renderer.render(quarter, target: RenderTarget(width: 2, height: 2))[1, 1])
-            #expect(abs(Int(thin.r) - 64) <= 1 && thin.g == 0 && abs(Int(thin.b) - 191) <= 1 && thin.a == 255)
+            #expect(abs(Int(thin.r) - 64) <= 1 && thin.g == 0 && abs(Int(thin.b) - 224) <= 1 && thin.a == 255)
         }
     }
 
@@ -504,7 +510,7 @@ import Testing
         let image = try renderer.render(Self.blendFrame(.opaque), target: RenderTarget(width: 4, height: 4))
         #expect(image[1, 2] == Self.halfRed)
         let mixed = try #require(image[1, 2])
-        #expect(!(abs(Int(mixed.b) - 127) <= 1 && mixed.a == 255))
+        #expect(!(abs(Int(mixed.b) - 187) <= 1 && mixed.a == 255))
     }
 
     @Test func `E-PASS-3 all opaque all blended and empty frames are valid`() throws {

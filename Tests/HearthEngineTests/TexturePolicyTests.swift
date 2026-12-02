@@ -118,6 +118,7 @@ import Testing
     @Test func `E-TEX-2 a page keeps the file's level count`() throws {
         let file = try ContainerTests.base().encode()
         let spec = TexturePolicy.page(for: try TextureContainer(data: file))
-        #expect(spec == TextureSpec(purpose: .page, format: .rgba8, width: 8, height: 8, levelCount: 4, usage: .shaderRead, storage: .private))
+        // The fixture writer's default page is sRGB since the colour pipeline (E-COL-1); the level count is the point.
+        #expect(spec == TextureSpec(purpose: .page, format: .rgba8sRGB, width: 8, height: 8, levelCount: 4, usage: .shaderRead, storage: .private))
     }
 }

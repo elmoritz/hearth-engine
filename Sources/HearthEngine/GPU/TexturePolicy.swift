@@ -84,10 +84,11 @@ enum TexturePolicy {
             usage: usage, storage: storage)
     }
 
-    /// How a page's flags are honoured on sampling. **Provisional** (D1 is open and settled by E-COL-5 in HE-3,
-    /// which may change this function and the E-TEX-1 goldens that pin it, nothing else): an sRGB page is created
-    /// with an `_srgb` format so the GPU decodes before filtering; a straight page is multiplied by its alpha
-    /// after sampling, a premultiplied one never. Texel bytes are never altered at load.
+    /// How a page's flags are honoured on sampling: the page half of the compositing space (`ColorPipeline` is
+    /// the other). **Provisional** (D1 is settled by E-COL-5, #49, which may change this function, `ColorPipeline`
+    /// and the goldens that pin them, nothing else): an sRGB page is created with an `_srgb` format so the GPU
+    /// decodes before filtering; a linear page's texels are linear light; a straight page is multiplied by its
+    /// alpha after sampling, a premultiplied one never. Texel bytes are never altered at load.
     static func sampling(_ encoding: TextureEncoding, _ colorSpace: TextureColorSpace, _ alpha: TextureAlpha) -> PageSampling {
         let format: TextureSpec.Format
         switch (encoding, colorSpace) {

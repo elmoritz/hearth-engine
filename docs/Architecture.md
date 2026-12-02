@@ -9,7 +9,8 @@ foundation since HE-1) and on screen through a frame loop (HE-9): display link, 
 pipelines warmed at init, one render pass per frame or the two-pass fallback. Since HE-21 a frame description is
 written to and read from a versioned scene file (D18). Textures load from the engine's own container into a texture
 library that accounts, evicts, purges and replaces them; since HE-47 the frame loop hands its library to the host and
-purges it on a memory warning.
+purges it on a memory warning. Since HE-3 the scene is composited in linear light and encoded once, by the final
+stage (D1, provisional until #49).
 
 ## Invariants
 
@@ -33,6 +34,9 @@ Numbered so a review can cite them. Each names where it comes from; an invariant
    nothing changing, no frame (D3, E-RATE-2).
 9. **No pipeline after warm-up.** Every pipeline is built at init, off the main thread; the set is frozen
    (E-PSO-1..3).
+10. **One compositing space.** The scene holds premultiplied linear light. A colour enters it through
+    `ColorPipeline.sceneColor`, a texel through `TexturePolicy.sampling`; the only encode is the final stage
+    (E-COL-1). Provisional with D1: #49 (E-COL-5) may change those two places and nothing else.
 
 ## Module map
 
@@ -49,6 +53,12 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
 
 - **Values** (`EngineTime.swift`, `PixelImage.swift`, `FrameDescription.swift`, `EngineError.swift`): plain `Sendable`
   values with no GPU object and no closure.
+- **`ColorPipeline.swift`**: `SRGB` (the exact piecewise transfer functions, clamped, a table for bytes),
+  `RGBA8.premultiplied()` and, internal, `ColorPipeline` and `OutputTransfer`: where D1 lives outside the page
+  mapping. An `RGBA8` the engine draws or reads back is sRGB-encoded and premultiplied in linear light
+  (`rgb = encode(linear rgb * a)`), the convention of a premultiplied sRGB page; `sceneColor` decodes it for solid
+  quads and the clear colour. Decode, float16 and encode are the identity on all 256 values, so an opaque draw
+  reads back the bytes it was given.
 - **`SceneFile`** (`SceneFile.swift`, `SceneJSON.swift`): the scene file of D18. A scene is a list of tile layers
   and a list of views (D24); a view is a name, a `RenderTarget` and a `FrameDescription`. Versions 1 and 2 name their
   layers and hold nothing else of them; their content is D16's (#25) and comes as a later version. The bytes are UTF-8
@@ -97,7 +107,9 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   feature off and the Simulator's 8192 limit), `GPUCapabilities` and the two pass layouts as data. Single pass: the
   target (don't-care, store) is attachment 0, the scene a memoryless `rgba16Float` attachment 1 (clear,
   don't-care) that the final stage reads through `[[color(1)]]`. Two passes (D18): the scene is a stored private
-  texture the final stage samples. The final stage is a copy until grade, encode and dither arrive (#3, #11).
+  texture the final stage samples. The final stage clamps the scene to `0...1` and encodes it (sRGB) through one
+  shader function, `final_color`, shared by both layouts and driven by a small uniform block (`FinalStage`: the
+  transfer, from `FramePlan.output`); grade and dither join that function and that block (#11).
 - **`GPU/PipelineKey`**: stage (solid, textured, final), blend, layout and target format; each key's attachments
   (in the single pass, scene stages never write attachment 0 and the final stage never writes attachment 1) and
   shader functions.
@@ -140,8 +152,11 @@ Texture rules the code holds:
 - **Accounting (E-MEM-1).** Bytes are `MTLTexture.allocatedSize`, counted from admission (before the upload) until
   release; a load that does not fit evicts least-recently-used residents, or throws `textureOverBudget` and evicts
   nothing. The registry keeps a file source's URL only, never a `.bytes` payload.
-- **Flags (provisional until HE-3 settles D1, E-COL-5).** An sRGB page has an `_srgb` format; a straight page is
-  multiplied by alpha after sampling. The mapping is `TexturePolicy.sampling`, one function.
+- **Flags (provisional until #49 settles D1, E-COL-5).** An sRGB page has an `_srgb` format, so the GPU decodes
+  before it filters; a linear page's texels are linear light and read back encoded; a straight page is multiplied by
+  alpha after sampling, in linear light. The mapping is `TexturePolicy.sampling`, one function. A straight page that
+  is filtered still averages the colour of its transparent texels before the multiply (the halo of pitfall 2.3):
+  pages ship premultiplied, with mips averaged in linear light (E-ALPHA-1, E-ALPHA-3).
 - **The kit's contract for atlases.** Mips are built per region (offline, D6), and a region is aligned to 2^L for
   the levels it should use, on a page whose sides are multiples of 2^L too (levels floor, so on any other page level
   L's grid does not line up); an unaligned region samples level 0 only. A trimmed region's rectangle and offset, and
@@ -162,7 +177,8 @@ Inside `HearthHarness`:
 - **`Corpus/SyntheticCorpus`**: the synthetic tier of D21, generated with integer arithmetic; no binary asset.
 - **`Corpus/ContainerWriter`** (`KTX2File`, `ASTCBlock`, `MipChain`) and **`Corpus/TextureFixtures`**: synthetic
   containers for the texture tests: every field of a file settable so one fault can be written, ASTC void-extent
-  blocks, box and wide-filter mips, the neighbour atlas and the trimmed sheet.
+  blocks, box and wide-filter mips, the neighbour atlas and the trimmed sheet. Pages are sRGB unless asked and
+  `MipChain` averages colour in linear light for them (bytes for a linear page).
 - **`Footprint`**: the process's `phys_footprint`.
 - **`HarnessScene`**: a named scene, its textures and its frame as a function of `EngineTime`. `catalogue()` is the
   scene catalogue of D19; `postcard` is its smoke-test scene.
@@ -173,7 +189,7 @@ Inside `HearthHarness`:
 `HearthEngine`:
 
 - `OffscreenRenderer`: the headless entry point. `init(device:restrictions:textureBudget:) async` (the warm-up),
-  `textures`, `setTexture(_:image:)` (a linear, premultiplied, one-level page through the same upload as a
+  `textures`, `setTexture(_:image:)` (an sRGB, premultiplied, one-level page through the same upload as a
   container), `render(_:target:options:)`, `capabilities`, `counters`. No view, no display link, no clock.
 - `TextureLibrary` (`Sendable`): `load(_:from:)`, `replace(_:with:)`, `unload(_:)`,
   `preload(_:onProgress:)`, `purge(_:)`, `usage`, `info(_:)`. With `TextureSource` (`.file(URL)`, `.bytes(Data)`),
@@ -184,7 +200,9 @@ Inside `HearthHarness`:
 - `FrameDescription`: clear colour and an ordered list of `Quad`. `Quad`: a `PixelRect` in target pixels (origin
   top-left, y down) filled with an `RGBA8`, a whole texture (nearest) or `.region(TextureID, name, Sampling)`, with
   a `Blend`: `.opaque` (blending off, the default) or `.premultipliedOver`. Opaque quads come first (E-PASS-3).
-  Values are otherwise written verbatim; the colour space arrives with the colour pipeline (D1 is open).
+  A colour is sRGB-encoded and premultiplied in linear light; an opaque quad reads back the bytes it was given.
+- `SRGB` (`linear(fromEncoded:)`, `encoded(fromLinear:)`, `linear(fromByte:)`, `byte(fromLinear:)`) and
+  `RGBA8.premultiplied()`, which turns a straight colour into the form the engine composites.
 - `RenderTarget` (size and `PixelFormat`), `RenderOptions` (`missingTexture`: throw, the default, or draw the
   fallback colour; `nonResident`: draw nothing, the default, or a placeholder colour).
 - `FrameLoop`: the on-screen entry point, `@MainActor`. `init(layer:device:configuration:source:events:) async`;

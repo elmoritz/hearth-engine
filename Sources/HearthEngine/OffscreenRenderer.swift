@@ -51,7 +51,7 @@ public final class OffscreenRenderer {
         textures = TextureLibrary(backend: pages, budget: textureBudget)
     }
 
-    /// Registers `image` under `id`, replacing what was there: linear, premultiplied, one level, stored verbatim,
+    /// Registers `image` under `id`, replacing what was there: sRGB, premultiplied, one level, stored verbatim,
     /// through the same page creation and staging upload as a container. Blocks until the upload is done. Throws
     /// `texturePageTooLarge` past 8192 on a side (D18) and `textureTooLarge` past a lower device limit (E-API-3).
     public func setTexture(_ id: TextureID, image: PixelImage) throws(EngineError) {

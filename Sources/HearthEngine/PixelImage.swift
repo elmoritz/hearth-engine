@@ -1,4 +1,5 @@
-/// One 8-bit RGBA value, exactly as stored. HE-1 attaches no colour space and no premultiplication to it.
+/// One 8-bit RGBA value, exactly as stored. As a colour the engine draws or reads back it is sRGB-encoded and
+/// premultiplied in linear light (`SRGB`, `premultiplied()`); as a texel its page's flags say what it is.
 public struct RGBA8: Sendable, Hashable {
     public var r: UInt8
     public var g: UInt8

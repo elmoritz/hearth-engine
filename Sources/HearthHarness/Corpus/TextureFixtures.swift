@@ -128,7 +128,7 @@ public enum TextureFixtures {
 
     /// A flat RGBA8 container with every level of the full chain (or `levels`) filled by `color(level)`.
     public static func flatLevels(
-        width: Int, height: Int, levels: Int? = nil, colorSpace: TextureColorSpace = .linear,
+        width: Int, height: Int, levels: Int? = nil, colorSpace: TextureColorSpace = .sRGB,
         alpha: TextureAlpha = .premultiplied, regions: [TextureRegion] = [], _ color: (Int) -> RGBA8
     ) throws(EngineError) -> Data {
         let count = levels ?? TextureContainer.maximumLevelCount(width: width, height: height)

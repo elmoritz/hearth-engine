@@ -307,7 +307,7 @@ final class MetalBackend: GPUBackend {
                 try bind(.scene(draw.source, blend: draw.blend, layout: layout, targetFormat: format), on: encoder)
                 switch draw.source {
                 case .color(let color):
-                    var value = SIMD4<Float>(Float(color.r), Float(color.g), Float(color.b), Float(color.a)) / 255
+                    var value = ColorPipeline.sceneColor(color)
                     encoder.setFragmentBytes(&value, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
                 case .texture(let slot, let textured):
                     guard let page = plan.table.slots[slot]?.page as? MetalPage else {
@@ -333,6 +333,8 @@ final class MetalBackend: GPUBackend {
         }
         if !skipsFinalStage {
             try bind(.final(layout: layout, targetFormat: format), on: finalEncoder)
+            var stage = ShaderFinalStage(transfer: plan.output.rawValue)
+            finalEncoder.setFragmentBytes(&stage, length: MemoryLayout<ShaderFinalStage>.stride, index: 0)
             finalEncoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             frame.draws += 1
         }
@@ -363,14 +365,15 @@ final class MetalBackend: GPUBackend {
     /// description's load and store actions (E-PASS-1).
     static func renderPass(_ pass: PassDescription, target: MTLTexture?, scene: MTLTexture?, clear: RGBA8) -> MTLRenderPassDescriptor {
         let descriptor = MTLRenderPassDescriptor()
+        // Only the scene is ever cleared, so the clear colour is the scene's: linear light.
+        let linear = ColorPipeline.sceneColor(clear)
         for (index, attachment) in pass.attachments.enumerated() {
             let color = descriptor.colorAttachments[index]
             color?.texture = attachment.role == .target ? target : scene
             color?.loadAction = attachment.load == .clear ? .clear : .dontCare
             color?.storeAction = attachment.store == .store ? .store : .dontCare
             color?.clearColor = MTLClearColor(
-                red: Double(clear.r) / 255, green: Double(clear.g) / 255, blue: Double(clear.b) / 255,
-                alpha: Double(clear.a) / 255)
+                red: Double(linear.x), green: Double(linear.y), blue: Double(linear.z), alpha: Double(linear.w))
         }
         return descriptor
     }
@@ -392,6 +395,11 @@ struct ShaderTexturedDraw {
         linear = draw.linear ? 1 : 0
         multiplyAlpha = draw.multiplyAlpha ? 1 : 0
     }
+}
+
+/// `FinalStage` in `Quad.metal`'s layout.
+struct ShaderFinalStage {
+    var transfer: UInt32
 }
 
 extension PixelFormat {

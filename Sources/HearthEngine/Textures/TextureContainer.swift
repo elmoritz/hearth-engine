@@ -133,15 +133,16 @@ public struct TextureContainer: Sendable, Hashable {
         self.data = data
     }
 
-    /// A one-level, linear, premultiplied RGBA8 container holding `image` verbatim: the offscreen path's
-    /// `setTexture(_:image:)` goes through the same page creation and staging upload as a file.
+    /// A one-level, sRGB, premultiplied RGBA8 container holding `image` verbatim: the offscreen path's
+    /// `setTexture(_:image:)` goes through the same page creation and staging upload as a file. sRGB, so an
+    /// image drawn texel for pixel reads back as the image it was.
     init(image: PixelImage) throws(EngineError) {
         let limit = TextureContainer.maximumPageDimension
         guard image.width <= limit, image.height <= limit else {
             throw .texturePageTooLarge(width: image.width, height: image.height)
         }
         self.init(
-            width: image.width, height: image.height, encoding: .rgba8, colorSpace: .linear, alpha: .premultiplied,
+            width: image.width, height: image.height, encoding: .rgba8, colorSpace: .sRGB, alpha: .premultiplied,
             levels: [0..<image.bytes.count], regions: [:], data: Data(image.bytes))
     }
 

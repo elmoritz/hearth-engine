@@ -25,11 +25,17 @@ import Testing
         try PixelImage(width: width, height: height, filledWith: color)
     }
 
-    /// The sRGB EOTF of an 8-bit value, as 8 bits.
-    static func decoded(_ value: UInt8) -> UInt8 {
-        let c = Double(value) / 255
-        let linear = c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
-        return UInt8((linear * 255).rounded())
+    /// An 8-bit value read as linear light and encoded with the sRGB transfer function: what a linear page's
+    /// texel reads back as (E-COL-1).
+    static func encoded(_ value: UInt8) -> UInt8 {
+        UInt8(ColorMathTests.encodedByte(Double(value) / 255))
+    }
+
+    /// The ramp's texels as a linear page shows them.
+    static func encodedRamp() throws -> PixelImage {
+        try TextureFixtures.image(width: 256, height: 1) { x, _ in
+            RGBA8(encoded(UInt8(x)), encoded(UInt8(255 - x)), encoded(UInt8(x / 2)), 255)
+        }
     }
 
     static func nearExact(_ actual: PixelImage, _ expected: PixelImage) throws -> Bool {
@@ -53,11 +59,10 @@ import Testing
         _ = try await renderer.textures.load("linear", from: try Self.ramp(.linear))
         let target = RenderTarget(width: 256, height: 1)
         let stored = try TextureFixtures.image(width: 256, height: 1) { x, _ in RGBA8(UInt8(x), UInt8(255 - x), UInt8(x / 2), 255) }
-        let decoded = try TextureFixtures.image(width: 256, height: 1) { x, _ in
-            RGBA8(Self.decoded(UInt8(x)), Self.decoded(UInt8(255 - x)), Self.decoded(UInt8(x / 2)), 255)
-        }
-        #expect(try Self.nearExact(try renderer.render(Self.rampFrame("srgb"), target: target), decoded))
-        #expect(try renderer.render(Self.rampFrame("linear"), target: target) == stored)
+        // The scene is linear light and the output is encoded (E-COL-1): an sRGB page, decoded on sampling,
+        // reads back as stored; a linear page's texels are linear light and read back encoded.
+        #expect(try renderer.render(Self.rampFrame("srgb"), target: target) == stored)
+        #expect(try Self.nearExact(try renderer.render(Self.rampFrame("linear"), target: target), try Self.encodedRamp()))
     }
 
     @Test(.requiresGPU) func `E-TEX-1 control the colour-space flag flipped fails the comparison`() async throws {
@@ -65,23 +70,23 @@ import Testing
         _ = try await renderer.textures.load("linear", from: try Self.ramp(.linear))
         _ = try await renderer.textures.load("srgb", from: try Self.ramp(.sRGB))
         let target = RenderTarget(width: 256, height: 1)
-        let decoded = try TextureFixtures.image(width: 256, height: 1) { x, _ in
-            RGBA8(Self.decoded(UInt8(x)), Self.decoded(UInt8(255 - x)), Self.decoded(UInt8(x / 2)), 255)
-        }
         let stored = try TextureFixtures.image(width: 256, height: 1) { x, _ in RGBA8(UInt8(x), UInt8(255 - x), UInt8(x / 2), 255) }
-        #expect(try !Self.nearExact(try renderer.render(Self.rampFrame("linear"), target: target), decoded))
-        #expect(try !Self.nearExact(try renderer.render(Self.rampFrame("srgb"), target: target), stored))
+        // Each page judged by the other flag's expectation.
+        #expect(try !Self.nearExact(try renderer.render(Self.rampFrame("linear"), target: target), stored))
+        #expect(try !Self.nearExact(try renderer.render(Self.rampFrame("srgb"), target: target), try Self.encodedRamp()))
     }
 
     @Test(.requiresGPU) func `E-TEX-1 both pass layouts decode, premultiply and blend a page the same`() async throws {
         let straight = try Self.straightImage()
         let blue = RGBA8(0, 0, 255, 255)
-        // Premultiplied on sampling, then source over an opaque blue: b = p.b + 255 (1 - a), alpha 1.
+        // Decoded and premultiplied on sampling, then source over an opaque blue, all in linear light (E-COL-1):
+        // b = lin(c.b) a + (1 - a), encoded; alpha 1.
         let expected = try TextureFixtures.image(width: 16, height: 16) { x, y in
             let c = straight[x, y] ?? .clear
             let a = Double(c.a) / 255
-            func m(_ v: UInt8) -> Double { Double(v) * a }
-            return RGBA8(UInt8(m(c.r).rounded()), UInt8(m(c.g).rounded()), UInt8(min(255, m(c.b) + 255 * (1 - a)).rounded()), 255)
+            func m(_ v: UInt8) -> Double { ColorMathTests.decode(Double(v) / 255) * a }
+            func e(_ v: Double) -> UInt8 { UInt8(ColorMathTests.encodedByte(v)) }
+            return RGBA8(e(m(c.r)), e(m(c.g)), e(m(c.b) + (1 - a)), 255)
         }
         var images = [PixelImage]()
         for (restrictions, layout) in [(GPURestrictions.none, PassLayout.singlePass), (.floor, .twoPass)] {
@@ -98,10 +103,8 @@ import Testing
             let blended = try TextureFixtures.image(width: 16, height: 16) { x, y in image[x, y] ?? .clear }
             #expect(try Self.nearExact(blended, expected))
             let ramp = try TextureFixtures.image(width: 256, height: 1) { x, _ in image[x, 16] ?? .clear }
-            let decoded = try TextureFixtures.image(width: 256, height: 1) { x, _ in
-                RGBA8(Self.decoded(UInt8(x)), Self.decoded(UInt8(255 - x)), Self.decoded(UInt8(x / 2)), 255)
-            }
-            #expect(try Self.nearExact(ramp, decoded))
+            let stored = try TextureFixtures.image(width: 256, height: 1) { x, _ in RGBA8(UInt8(x), UInt8(255 - x), UInt8(x / 2), 255) }
+            #expect(ramp == stored)
             images.append(image)
         }
         #expect(images[0] == images[1])
@@ -115,8 +118,11 @@ import Testing
 
     static func premultiplied(_ image: PixelImage) throws -> PixelImage {
         try TextureFixtures.image(width: image.width, height: image.height) { x, y in
+            // In linear light: the page is sRGB, so the multiply happens on decoded values (E-COL-1).
             let c = image[x, y] ?? .clear
-            func m(_ v: UInt8) -> UInt8 { UInt8((Double(v) * Double(c.a) / 255).rounded()) }
+            func m(_ v: UInt8) -> UInt8 {
+                UInt8(ColorMathTests.encodedByte(ColorMathTests.decode(Double(v) / 255) * Double(c.a) / 255))
+            }
             return RGBA8(m(c.r), m(c.g), m(c.b), c.a)
         }
     }
@@ -499,11 +505,13 @@ import Testing
                 #expect(try renderer.pages.readBack(page, level: level, encoding: .astc4x4) == levels[level], "\(id) level \(level)")
             }
         }
-        // A constant ASTC page samples as its colour, decoded by the GPU.
+        // A constant ASTC page samples as its colour, decoded by the GPU. The page is linear, so the colour is
+        // linear light and reads back encoded (E-COL-1).
         let constant = KTX2File(encoding: .astc4x4, colorSpace: .linear, alpha: .premultiplied, width: 8, height: 8, levels: [ASTCBlock.level(width: 8, height: 8) { _, _ in RGBA8(10, 120, 250, 255) }])
         _ = try await renderer.textures.load("constant", from: .bytes(constant.encode()))
         let image = try renderer.render(FrameDescription(quads: [Quad(x: 0, y: 0, width: 8, height: 8, texture: "constant")]), target: RenderTarget(width: 8, height: 8))
-        #expect(image == (try Self.filled(8, 8, RGBA8(10, 120, 250, 255))))
+        func encoded(_ value: Double) -> UInt8 { UInt8(ColorMathTests.encodedByte(value / 255)) }
+        #expect(image == (try Self.filled(8, 8, RGBA8(encoded(10), encoded(120), encoded(250), 255))))
     }
 
     @Test(.requiresGPU) func `E-TEX-6 pages are private and reached only through a staging blit`() async throws {

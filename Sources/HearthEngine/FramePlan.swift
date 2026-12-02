@@ -46,6 +46,8 @@ struct FramePlan {
     /// Known textures the frame named that were not resident, in the order first named. The frame loop (#9)
     /// decides whether to load them.
     var nonResident: [TextureID] = []
+    /// What the final stage does to the scene: `ColorPipeline.output`, or nothing in a negative control.
+    let output: OutputTransfer
 
     /// The ids `frame` names: what a pin records as used.
     static func named(_ frame: FrameDescription) -> Set<TextureID> {
@@ -73,6 +75,7 @@ struct FramePlan {
         }
         self.table = table
         clearColor = frame.clearColor
+        output = options.controls.outputEncode ? ColorPipeline.output : .identity
         var blended = false
         for (index, quad) in frame.quads.enumerated() {
             let rect = quad.rect
