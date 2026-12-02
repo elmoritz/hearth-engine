@@ -48,7 +48,8 @@ import time
 import xml.etree.ElementTree as ET
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-GATE = os.path.join(ROOT, ".build", "gate")
+# GATE_HOME moves the runs and the lock, so a test's run (E-GATE-1) never meets the lock of the run it is part of.
+GATE = os.environ.get("GATE_HOME") or os.path.join(ROOT, ".build", "gate")
 DOCS_ONLY = re.compile(r"^(docs/(?!TestCatalogue\.md$|perf/)|\.claude/|[^/]+\.md$|\.gitignore$)")
 STEPS_FAST = ["lint", "build", "test", "trace"]
 STEPS_FULL = ["lint", "selftest", "build", "test", "trace", "validation", "repeat", "tsan", "ios",
@@ -423,7 +424,7 @@ def gpu_name():
     return m.group(1).strip() if m else "unknown"
 
 
-def lock():
+def lock(run_dir):
     os.makedirs(GATE, exist_ok=True)
     path = os.path.join(GATE, "lock")
     if os.path.isfile(path):
@@ -431,6 +432,10 @@ def lock():
             pid = int(open(path).read().split()[0])
             os.kill(pid, 0)
             print("gate: exit 2 another gate (pid %d) is running in this checkout" % pid)
+            sys.stdout.flush()
+            # The starter and a later --wait read the result from the run directory, not from a return code.
+            with open(os.path.join(run_dir, "exit.txt"), "w") as f:
+                f.write("2\n")
             sys.exit(2)
         except (ValueError, IndexError, ProcessLookupError, PermissionError):
             pass
@@ -500,8 +505,58 @@ def follow(run_dir, proc=None):
     return 3
 
 
+def idle(r):
+    """The test tier (E-GATE-1): no steps. The run ends when RUN_DIR/release exists, with exit 1 when that file
+    holds `1` and 0 otherwise, or with exit 3 after GATE_IDLE_SECONDS, so a test that died leaves no process."""
+    release = os.path.join(r.dir, "release")
+    deadline = time.time() + float(os.environ.get("GATE_IDLE_SECONDS", "300"))
+    while not os.path.isfile(release):
+        if time.time() >= deadline:
+            r.note("idle", "FAIL", "nobody released the run")
+            return 3
+        time.sleep(0.05)
+    with open(release) as f:
+        red = f.read().strip() == "1"
+    r.note("idle", "FAIL" if red else "ok", "released")
+    return 1 if red else 0
+
+
+def steps(r, tier, gpu):
+    """The steps of a fast or full run, in order. -> 0, or 3 when the infrastructure cannot run them."""
+    code = 0
+    step_lint(r)
+    if tier == "full":
+        step_selftest(r)
+    if not r.has_package:
+        for s in (STEPS_FULL if tier == "full" else STEPS_FAST):
+            if s not in ("lint", "selftest"):
+                r.note(s, "skip", "no Package.swift yet")
+    elif tier == "full" and gpu in ("none", "unknown"):
+        r.note("build", "skip", "no Metal device (%s): a full run here proves nothing about GPU tests" % gpu)
+        code = 3
+    else:
+        built = step_build(r)
+        if built == "infra":
+            code = 3
+        later = [s for s in (STEPS_FULL if tier == "full" else STEPS_FAST) if s not in ("lint", "selftest", "build")]
+        if built is True:
+            green = step_test(r)
+            step_trace(r)
+            if tier == "full":
+                if green:
+                    for fn in (step_validation, step_repeat, step_tsan, step_ios, step_diffcov, step_mutation, step_perf):
+                        fn(r)
+                else:
+                    for s in later[2:]:
+                        r.note(s, "skip", "the test step failed")
+        elif built is False:
+            for s in later:
+                r.note(s, "skip", "the build failed")
+    return code
+
+
 def run(tier, ticket, base, run_dir):
-    lk = lock()
+    lk = lock(run_dir)
     r = Run(tier, ticket, base, run_dir)
     started = time.time()
     head = git("rev-parse", "HEAD")
@@ -513,36 +568,9 @@ def run(tier, ticket, base, run_dir):
         f.write("head=%s\ntree=%s\ntier=%s\nbase=%s\nticket=%s\ngpu=%s\nstarted=%d\n" % (
             head, tree, tier, base or "", ticket or "", gpu, started))
     print("gate: %s run at %s, head %s, tree %s" % (tier, os.path.relpath(r.dir, ROOT), head[:9], tree))
-    code = 0
+    sys.stdout.flush()
     try:
-        step_lint(r)
-        if tier == "full":
-            step_selftest(r)
-        if not r.has_package:
-            for s in (STEPS_FULL if tier == "full" else STEPS_FAST):
-                if s not in ("lint", "selftest"):
-                    r.note(s, "skip", "no Package.swift yet")
-        elif tier == "full" and gpu in ("none", "unknown"):
-            r.note("build", "skip", "no Metal device (%s): a full run here proves nothing about GPU tests" % gpu)
-            code = 3
-        else:
-            built = step_build(r)
-            if built == "infra":
-                code = 3
-            later = [s for s in (STEPS_FULL if tier == "full" else STEPS_FAST) if s not in ("lint", "selftest", "build")]
-            if built is True:
-                green = step_test(r)
-                step_trace(r)
-                if tier == "full":
-                    if green:
-                        for fn in (step_validation, step_repeat, step_tsan, step_ios, step_diffcov, step_mutation, step_perf):
-                            fn(r)
-                    else:
-                        for s in later[2:]:
-                            r.note(s, "skip", "the test step failed")
-            elif built is False:
-                for s in later:
-                    r.note(s, "skip", "the build failed")
+        code = idle(r) if tier == "idle" else steps(r, tier, gpu)
         if code == 0 and r.failed:
             code = 1
     finally:
@@ -707,8 +735,11 @@ def main():
         sys.exit(follow(args[i + 1]))
     child = opt("--child")
     tier = args[0] if args else "fast"
-    if tier not in ("fast", "full") or len(args) > 1:
+    if tier not in ("fast", "full", "idle") or len(args) > 1:
         print(__doc__)
+        sys.exit(64)
+    if tier == "idle" and not os.environ.get("GATE_HOME"):
+        print("gate: the idle tier is the gate's own test (E-GATE-1) and runs only under GATE_HOME")
         sys.exit(64)
     sys.exit(run(tier, ticket, base, child) if child else launch(tier, ticket, base))
 

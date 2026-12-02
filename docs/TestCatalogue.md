@@ -427,6 +427,15 @@ an id map (the topmost drawable per pixel) and a receipt.
 | E-PROOF-3 | Every golden test has a negative control | S+G | Each G test declares how its feature is broken; the control run must fail, as E-QUAL-7 does for dither |
 | E-PROOF-4 | Scenes carry their intent as checkable statements | P+R | In-front-of, visible, region colour and draw-count statements evaluate against the frame report; a false statement fails and quotes itself |
 
+### E-GATE: the gate
+
+`scripts/gate` is what every proof above runs through, so what it claims about itself has tests. They start runs of
+the `idle` tier (no steps; the run ends when it is released) under a `GATE_HOME` of their own.
+
+| Id | Requirement | Kind | Pass |
+|---|---|---|---|
+| E-GATE-1 | A gate run outlives the call that started it | S | Start a run whose steps are replaced by a wait (the `idle` tier); kill the starting process, its process group and every process that descends from it, which is what a stopped tool call does; the run keeps running, writes `exit.txt`, and `scripts/gate --wait <run_dir>` returns its result rather than exit 3 |
+
 ### E-VIEW: viewer and scene catalogue (D19, D20)
 
 | Id | Requirement | Kind | Pass |
