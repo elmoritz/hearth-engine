@@ -41,6 +41,83 @@ public enum PNGFault: Error, Sendable, Equatable {
 /// that view, which is not the image it was made from.
 public enum PNGDecoder {
     public static func decode(_ png: [UInt8]) throws(PNGFault) -> PixelImage {
-        throw .signature
+        let parts = try chunks(png)
+        guard parts.map(\.type) == ["IHDR", "IDAT", "IEND"], parts[0].payload.count == 13, parts[2].payload.isEmpty else {
+            throw .chunkLayout(parts.map(\.type))
+        }
+        let header = parts[0].payload
+        let format = Array(header[8...])
+        guard format == [8, 6, 0, 0, 0] else { throw .format(format) }
+        // Refused before any arithmetic: a header can name 2^32 - 1 pixels a side.
+        let width = Int(word(header, at: 0))
+        let height = Int(word(header, at: 4))
+        let sides = 1...PixelImage.maximumDimension
+        guard sides.contains(width), sides.contains(height) else { throw .size(width: width, height: height) }
+
+        let raw = try storedBytes(parts[1].payload)
+        let rowLength = width * 4 + 1
+        guard raw.count == height * rowLength else { throw .scanlines }
+        var bytes = [UInt8]()
+        bytes.reserveCapacity(raw.count - height)
+        for row in 0..<height {
+            let start = row * rowLength
+            guard raw[start] == 0 else { throw .filter(row: row) }
+            bytes += raw[(start + 1)..<(start + rowLength)]
+        }
+        let image: PixelImage
+        do {
+            image = try PixelImage(width: width, height: height, bytes: bytes)
+        } catch {
+            throw .size(width: width, height: height)  // cov:allow - the sides and the byte count were checked above
+        }
+        // The file is this image's encoding, or it is not read: no second layout of the same pixels passes.
+        guard PNGEncoder.encode(image) == png else { throw .notCanonical }
+        return image
+    }
+
+    /// The chunks of a file, each with its CRC checked.
+    static func chunks(_ png: [UInt8]) throws(PNGFault) -> [(type: String, payload: [UInt8])] {
+        guard png.count >= 8, Array(png[0..<8]) == PNGEncoder.signature else { throw .signature }
+        var out = [(type: String, payload: [UInt8])]()
+        var offset = 8
+        while offset < png.count {
+            // Length, type and CRC are twelve bytes around the payload.
+            guard offset + 12 <= png.count else { throw .truncated }
+            let length = Int(word(png, at: offset))
+            guard offset + 12 + length <= png.count else { throw .truncated }
+            let body = Array(png[(offset + 4)..<(offset + 8 + length)])
+            let type = String(decoding: body[0..<4], as: UTF8.self)
+            guard word(png, at: offset + 8 + length) == PNGEncoder.crc32(body) else { throw .checksum(chunk: type) }
+            out.append((type, Array(body[4...])))
+            offset += 12 + length
+        }
+        return out
+    }
+
+    /// The bytes a zlib stream of stored deflate blocks holds, with its Adler-32 checked.
+    static func storedBytes(_ data: [UInt8]) throws(PNGFault) -> [UInt8] {
+        guard data.count >= 2, data[0] == 0x78, data[1] == 0x01 else { throw .zlibHeader }
+        var raw = [UInt8]()
+        var offset = 2
+        var last = false
+        while !last {
+            // A stored block: the header byte, the length and its complement, then the bytes.
+            guard offset + 5 <= data.count else { throw .deflate }
+            guard data[offset] <= 1 else { throw .compressedBlock }
+            last = data[offset] == 1
+            let length = Int(data[offset + 1]) | Int(data[offset + 2]) << 8
+            let inverse = Int(data[offset + 3]) | Int(data[offset + 4]) << 8
+            guard length ^ inverse == 0xFFFF, offset + 5 + length <= data.count else { throw .deflate }
+            raw += data[(offset + 5)..<(offset + 5 + length)]
+            offset += 5 + length
+        }
+        guard offset + 4 == data.count else { throw .deflate }
+        guard word(data, at: offset) == PNGEncoder.adler32(raw) else { throw .adler }
+        return raw
+    }
+
+    /// Four bytes, big-endian. The caller has checked that they are there.
+    static func word(_ bytes: [UInt8], at offset: Int) -> UInt32 {
+        UInt32(bytes[offset]) << 24 | UInt32(bytes[offset + 1]) << 16 | UInt32(bytes[offset + 2]) << 8 | UInt32(bytes[offset + 3])
     }
 }
