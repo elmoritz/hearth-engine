@@ -117,14 +117,25 @@ The loop never waits for it and no agent ever writes a decision into it.
 **A row.** `id` (`HE-<N>-<catalogue id>-<variant>`), `ticket`, `catalogue_id`, `variant`, `gpu_family`, `round`,
 `status` (`in_review`, `changes_requested`, `approved`, `shipped`), `path` (the image in the repository), `sha256`,
 `intent` (what the image must show, one sentence), `gates` (one or two lines of numbers), `reference_url`,
-`render_url`, for a changed reference `old_reference_url` and `diff_url`, and `submitted_at`. On a decision the page
-writes `status`, `decision_note`, `decided_at`, `decided_by` and `decided_sha256`, the hash the owner saw.
+`render_url`, for a changed reference `old_reference_url` and `diff_url`, and `submitted_at`. A decision is the
+page's to write: `status`, `decision_note`, `decided_at`, `decided_by` and `decided_sha256`, the hash the owner saw.
+That is what the decision step requires of the page, not something checked against the published artifact: a page
+that writes no `decided_sha256` leaves every approval waiting. The supervisor, who published it, confirms the five
+fields before the first submission.
 
 **Submit**, when a ticket lands with candidates. The loop writes a manifest of them from the implementer's Evidence,
 `scripts/references.py stage` lays out what to upload (the candidate, the render it came from, and for a changed
 reference the old image and the diff), the loop uploads those to the gallery's asset store and writes the rows that
 `scripts/references.py rows` prints: always `in_review`, never a decision field. The ticket waits in review and the
-loop goes on. A new round replaces the row, with `round` one higher.
+loop goes on. A new round replaces the row, with `round` one higher. A headless run has no gallery tools: it leaves
+the staged files and a note in `.build/auto-loop/gallery-outbox/`, and the supervisor uploads and writes the rows
+after the run.
+
+What is uploaded is the stored file, byte for byte; `stage` converts nothing. A stored reference is the
+premultiplied readback until HE-60 lands, and a premultiplied PNG shows partly transparent edges too dark. So no
+submission goes out before HE-60 has landed (owner, 2026-12-02): `stage` refuses until then, and HE-60 lifts that
+when it settles which file the owner is shown. A ticket whose submission did not go out (this, or a failed upload)
+waits in review without a row and is listed in the run's report under *Needs a human*.
 
 **Act on decisions**, at the start of every run. The loop reads the collection into a file and
 `scripts/references.py decide` judges it, per ticket:
@@ -132,7 +143,9 @@ loop goes on. A new round replaces the row, with `round` one higher.
 - every open row approved: an approval record is written beside each image, the records land on `main` through a
   branch and a green full gate like any other change, the rows become `shipped` and the ticket ships (or keeps
   waiting for its device ids);
-- a row asks for changes: the owner's `decision_note` is the next round's findings, on a new branch of that ticket;
+- a row asks for changes: the owner's `decision_note` is the next round's findings, on a new branch of that ticket.
+  The report gives such a row a `reason` when its `sha256` is no longer the image's: the note is then about an
+  image that has since been replaced, and the image owed to the owner is the current one;
 - anything else: the ticket keeps waiting.
 
 An approval counts only when `status` is `approved` and `decided_sha256`, the row's `sha256` and the hash of the
