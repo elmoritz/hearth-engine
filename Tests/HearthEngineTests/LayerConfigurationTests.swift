@@ -168,12 +168,12 @@ import Testing
         }
     }
 
-    /// What a pixel of a layer tagged `tag` is in Display P3, as the system converts it. A layer without a colour
-    /// space is not colour-matched: its values go to the display as they are.
+    /// What a pixel of a layer tagged `tag` is in Display P3, as the system converts it. A layer needs a tag to be
+    /// converted at all: a missing one fails the test that asked.
     static func systemP3(_ pixel: RGBA8, tag: String?) throws -> [Double] {
         let components = [pixel.r, pixel.g, pixel.b].map { CGFloat($0) / 255 } + [1]
-        guard let tag else { return components.dropLast().map(Double.init) }
-        let source = try #require(CGColorSpace(name: tag as CFString))
+        let name = try #require(tag)
+        let source = try #require(CGColorSpace(name: name as CFString))
         let p3 = try #require(CGColorSpace(name: CGColorSpace.displayP3))
         let color = try #require(CGColor(colorSpace: source, components: components))
         let converted = try #require(color.converted(to: p3, intent: .defaultIntent, options: nil)?.components)
@@ -216,17 +216,19 @@ import Testing
         }
     }
 
-    @Test(.requiresGPU) func `E-COL-6 control an untagged layer is not colour-matched`() async throws {
+    @Test func `E-COL-6 a configuration without a colour space leaves the layer untagged and the engine's is tagged`() {
+        // What is observed here is the layer, not the display: a nil name is written and read back as nil (the
+        // state the documentation calls not colour-matched), and the engine's configuration never leaves it so.
         var untagged = LayerConfiguration.engine
         untagged.colorSpaceName = nil
         let layer = CAMetalLayer()
+        LayerConfiguration.engine.apply(to: layer)
+        #expect(layer.colorspace?.name == CGColorSpace.sRGB)
         untagged.apply(to: layer)
-        #expect(layer.colorspace == nil)
-        for pixel in try await Self.renderedReds() {
-            let p3 = try Self.systemP3(pixel, tag: LayerConfiguration(snapshotOf: layer).colorSpaceName)
-            #expect(p3 == [1, 0, 0])
-            #expect(!Self.close(p3, Self.redInP3))
-        }
+        #expect(layer.colorspace == nil && LayerConfiguration(snapshotOf: layer).colorSpaceName == nil)
+        #expect(LayerConfiguration(snapshotOf: layer) == untagged)
+        LayerConfiguration.engine.apply(to: layer)
+        #expect(LayerConfiguration(snapshotOf: layer).colorSpaceName == CGColorSpace.sRGB as String)
     }
 
     @Test func `E-COL-6 green, blue, white and black convert as the analytic matrix says`() throws {

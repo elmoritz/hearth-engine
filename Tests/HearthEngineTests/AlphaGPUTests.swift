@@ -181,6 +181,19 @@ import Testing
             let image = try renderer.render(Self.spriteFrame("straight", offset: offset, scale: 1.7), target: Self.target)
             #expect(Self.largestDifference(image, try Self.bilinearComposite(texels, offset: offset, scale: 1.7)) > 2)
         }
+        // The catalogue's own criterion, failing. A straight page darkens wherever the filtered alpha a is below
+        // lin(128/255) = 0.2158: a^2 + (1 - a) g < g. At 1.7x and no offset, pixel (88, 60) lies 0.853 of the way
+        // from the opaque texel 46 to the transparent texel 47, so a = 0.147 and the pixel reads about 125
+        // against the background's 128. The page as it ships passes the same check on the same frame.
+        let frame = { (id: TextureID) in Self.spriteFrame(id, offset: 0, scale: 1.7) }
+        let halo = try renderer.render(frame("straight"), target: Self.target)
+        #expect(Self.deficit(halo, below: Self.grey) > 1)
+        let a = 1 - ((88.5 - 8) / 1.7 - 0.5 - 46)
+        let dark = Int(Self.byte(a * a + (1 - a) * g))
+        #expect(abs(a - 0.147) < 0.001 && dark == 125)
+        let edge = try #require(halo[88, 60])
+        #expect(abs(Int(edge.r) - dark) <= 1 && Int(Self.grey.r) - Int(edge.r) > 1)
+        #expect(Self.deficit(try renderer.render(frame("white"), target: Self.target), below: Self.grey) <= 1)
     }
 
     @Test(.requiresGPU) func `E-ALPHA-1 control a straight page with green transparent texels loses the red hue`() async throws {
