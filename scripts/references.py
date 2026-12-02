@@ -1128,6 +1128,18 @@ def self_test():
               and bad_composites(listed(("#1e232b", dark_file), ("#F3F2EE", dark_file))) == wrong
               and bad_composites(["#1E232B", "#F3F2EE"]) == wrong
               and bad_composites([]) == wrong)
+        for background in BACKGROUNDS:
+            with open(os.path.join(root, "top.over-%s.png" % background[1:]), "wb") as f:
+                f.write(png + b"at the top")
+        with open(os.path.join(root, "top.view.json"), "w", encoding="utf-8") as f:
+            json.dump({"schema": VIEW_SCHEMA, "reference_sha256": n_sha, "opaque": False, "composites": [
+                {"background": b, "file": "top.over-%s.png" % b[1:], "sha256": digest(png + b"at the top")}
+                for b in BACKGROUNDS]}, f)
+        check("E-GOLD-7 stage: a view at the top of the repository finds its composites beside it",
+              stage_why(dict(new_entry, view="top.view.json")) == "STAGED"
+              and stage_why(dict(new_entry, view=view(n_path, "edges-top", opaque=False, composites=[
+                  {"background": b, "file": "top.over-%s.png" % b[1:], "sha256": digest(png + b"at the top")}
+                  for b in BACKGROUNDS]))) == pre + "composite top.over-1E232B.png: no such file in this checkout")
         os.symlink(beyond, os.path.join(root, views, "escape.view.json"))
         os.symlink(beyond, os.path.join(root, views, "escape.over-F3F2EE.png"))
         check("E-GOLD-7 stage: a view or a composite that leaves the repository through a link is refused",
