@@ -178,6 +178,47 @@ import Testing
         #expect(try Data(contentsOf: directory) == Data([1]))
     }
 
+    @Test func `E-GOLD-7 bytes that are not the encoding of the image are refused and nothing is written`() throws {
+        let directory = Self.directory("mismatch")
+        try? FileManager.default.removeItem(at: directory)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let image = try Self.edges()
+        let stored = PNGEncoder.encode(image)
+        let solid = try PixelImage(width: 3, height: 5, filledWith: .white)
+        var oneLevelOff = image
+        oneLevelOff.set(x: 1, y: 1, to: RGBA8(187, 188, 188, 128))
+        // A stored reference is the premultiplied readback, encoded (HE-66, Owner decision): nothing else is it.
+        let wrong: [(what: String, bytes: [UInt8])] = [
+            ("another image", PNGEncoder.encode(solid)),
+            ("one channel of one pixel", PNGEncoder.encode(oneLevelOff)),
+            ("the straight-alpha view", PNGEncoder.encode(image.unpremultiplied())),
+            ("a composite", PNGEncoder.encode(image.composited(over: Self.dark))),
+            ("one byte more", stored + [0]),
+            ("one byte fewer", Array(stored.dropLast())),
+            ("the last byte changed", Array(stored.dropLast()) + [stored[stored.count - 1] ^ 1]),
+            ("nothing", []),
+        ]
+        let encoded = ReferenceView.sha256(stored)
+        for (what, bytes) in wrong {
+            #expect(bytes != stored, "\(what)")
+            #expect(throws: GoldenError.referenceMismatch(stored: ReferenceView.sha256(bytes), encoded: encoded), "\(what)") {
+                try ReferenceView.write(image, storedAs: bytes, name: "mismatch", to: directory)
+            }
+        }
+        // An opaque image is held to its bytes as well: its view would stage the stored file itself.
+        #expect(throws: GoldenError.referenceMismatch(stored: encoded, encoded: ReferenceView.sha256(PNGEncoder.encode(solid)))) {
+            try ReferenceView.write(solid, storedAs: stored, name: "mismatch", to: directory)
+        }
+        // Refused before anything is created.
+        #expect(!FileManager.default.fileExists(atPath: directory.path))
+
+        // The control: the image's own encoding, as an array or as a file's `Data`, is written.
+        let files = try ReferenceView.write(image, storedAs: stored, name: "mismatch", to: directory)
+        #expect(files.composites.count == 2)
+        #expect(try String(contentsOf: files.view, encoding: .utf8).contains("\"reference_sha256\": \"\(encoded)\""))
+        #expect(try ReferenceView.write(image, storedAs: Data(stored), name: "mismatch", to: directory) == files)
+    }
+
     // MARK: edge
 
     @Test func `E-GOLD-7 alpha 255 gives the pixel and alpha 0 the background`() {
@@ -194,6 +235,11 @@ import Testing
         }
         #expect(changedWhenOpaque.isEmpty && notTheBackground.isEmpty)
         #expect(RGBA8.clear.composited(over: Self.dark) == Self.dark && RGBA8.clear.composited(over: Self.light) == Self.light)
+        // One level short of opaque, a bright pixel rounds to one colour over both backgrounds: the two composites
+        // of an image may be the same bytes, which is why `stage` holds their files apart and not their hashes.
+        let nearlyOpaque = RGBA8(250, 250, 250, 254)
+        #expect(nearlyOpaque.composited(over: Self.dark) == RGBA8(250, 250, 250))
+        #expect(nearlyOpaque.composited(over: Self.light) == RGBA8(250, 250, 250))
 
         // Coverage: opaque over an opaque background at every alpha, the pixel's own over a clear one.
         var notOpaque = [UInt8]()
@@ -269,10 +315,6 @@ import Testing
         let second = try ReferenceView.write(image, storedAs: stored, name: "", to: directory)
         #expect(second == first)
         #expect(try ([second.view] + second.composites).map { try Data(contentsOf: $0) } == before)
-        // Other stored bytes, the same pictures: only the view changes.
-        let other = try ReferenceView.write(image, storedAs: stored + [0], name: "", to: directory)
-        let after = try ([other.view] + other.composites).map { try Data(contentsOf: $0) }
-        #expect(after[0] != before[0] && after[1] == before[1] && after[2] == before[2])
     }
 
     // MARK: properties
@@ -355,13 +397,12 @@ import Testing
     static let views = ".build/reference-views"
 
     /// A candidate in `checkout`: the stored file, its view as the harness writes it, and its manifest entry.
-    static func candidate(
-        _ variant: String, _ image: PixelImage, in checkout: ScratchCheckout, viewOf other: PixelImage? = nil
-    ) throws -> [String: String] {
+    static func candidate(_ variant: String, _ image: PixelImage, in checkout: ScratchCheckout) throws -> [String: String] {
         let name = "E-ALPHA-1-\(variant)"
-        try checkout.write("\(references)/\(name).png", Data(PNGEncoder.encode(image)))
+        let stored = try checkout.write("\(references)/\(name).png", Data(PNGEncoder.encode(image)))
+        // The view is made from the file as it lies in the checkout, the way a reference's writer makes it.
         let files = try ReferenceView.write(
-            image, storedAs: PNGEncoder.encode(other ?? image), name: name, to: checkout.root.appendingPathComponent(views))
+            image, storedAs: try Data(contentsOf: stored), name: name, to: checkout.root.appendingPathComponent(views))
         return [
             "path": "\(references)/\(name).png", "catalogue_id": "E-ALPHA-1", "variant": variant, "gpu_family": "apple-m",
             "intent": "A soft edge without a halo.", "view": "\(views)/\(files.view.lastPathComponent)",
@@ -445,9 +486,11 @@ import Testing
             return try checkout.references(["stage", "--ticket", "7", "--base", "main", "--manifest", manifest.path, "--out", staged.path])
         }
 
-        // The view of another image, for a second entry: the first is good and is not copied either.
+        // The stored file replaced after its view was written (the harness writes no view for other bytes), for a
+        // second entry: the first is good and is not copied either.
         let good = try Self.candidate("solid", try PixelImage(width: 1, height: 1, filledWith: .white), in: checkout)
-        let mismatched = try Self.candidate("edge", edge, in: checkout, viewOf: other)
+        let mismatched = try Self.candidate("edge", edge, in: checkout)
+        try checkout.write("\(Self.references)/E-ALPHA-1-edge.png", Data(PNGEncoder.encode(other)))
         let refused = try stage([good, mismatched])
         #expect(refused.code == 2)
         #expect(refused.output == "references: manifest entry 1: view: made for another image (reference_sha256)\n")
@@ -519,6 +562,13 @@ struct ScratchCheckout {
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         process.arguments = command
         process.currentDirectoryURL = root
+        // No user or system git configuration: a child started beside 500 tests reads nothing it can wait on
+        // (a credential helper, an fsmonitor, an include on another volume).
+        var environment = ProcessInfo.processInfo.environment
+        environment["GIT_CONFIG_GLOBAL"] = "/dev/null"
+        environment["GIT_CONFIG_NOSYSTEM"] = "1"
+        environment["GIT_OPTIONAL_LOCKS"] = "0"
+        process.environment = environment
         let pipe = Pipe()
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = pipe

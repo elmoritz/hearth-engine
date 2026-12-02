@@ -74,16 +74,25 @@ public struct ReferenceViewFiles: Sendable, Equatable {
 /// An opaque reference is shown as stored. A partly transparent one is shown as two opaque composites, over
 /// `ReviewBackground.dark` and `.light`: what the engine draws, whatever the viewer does with alpha. The view
 /// file binds them to the stored file by its hash, and that hash stays the only one a gallery row and an
-/// approval record carry. A composite is a picture for a person and never a reference.
+/// approval record carry. The stored file is the premultiplied readback, encoded; `write` makes a view for no
+/// other bytes. A composite is a picture for a person and never a reference.
 public enum ReferenceView {
     public static let schema = "hearth.reference-view/1"
 
     /// Writes the view of the reference stored as `reference` (the file's bytes), whose pixels as the engine
     /// composites them (the premultiplied readback) are `image`: `<stem>.view.json` and, unless the image is
     /// opaque, one `<stem>.over-RRGGBB.png` per declared background. `directory` lies outside `Tests/`.
+    ///
+    /// A stored reference is `PNGEncoder.encode(image)`, byte for byte (HE-66, Owner decision). For any other
+    /// `reference` (a stale file beside a fresh render, the straight-alpha view, a composite) this throws
+    /// `referenceMismatch` and writes nothing: a view shows the image whose hash it names, or does not exist.
     public static func write(
         _ image: PixelImage, storedAs reference: some DataProtocol, name: String, to directory: URL
     ) throws(GoldenError) -> ReferenceViewFiles {
+        let encoded = PNGEncoder.encode(image)
+        guard reference.elementsEqual(encoded) else {
+            throw .referenceMismatch(stored: sha256(reference), encoded: sha256(encoded))
+        }
         let stem = GoldenCheck.fileStem(name)
         let backgrounds = image.isOpaque ? [] : ReviewBackground.declared
         let composites = backgrounds.map { background in

@@ -140,18 +140,24 @@ after the run.
 **What the owner is shown** (E-GOLD-7; decided on HE-66, 2026-12-02). An opaque reference is uploaded as stored,
 byte for byte. A partly transparent one is uploaded as two opaque pictures: the image composited as the engine
 draws it over `#1E232B` and over `#F3F2EE`, each labelled with its background. The stored file is the premultiplied
-readback (HE-60), and any viewer that still has an alpha to blend gets the edges wrong: a browser blends encoded
+readback (HE-60; HE-66 *Owner decision*: that file is what is compared, hashed and approved, and the straight-alpha
+PNG and the composites are views for people, derived from it), and any viewer that still has an alpha to blend
+gets the edges wrong: a browser blends encoded
 values and shows half-white over black as 128 where the engine draws 188. The pixels are the harness's:
-whatever writes a stored reference calls `ReferenceView.write` with the image it encoded, which leaves a view file
+whatever writes a stored reference calls `ReferenceView.write` with the image it encoded and the stored file's
+bytes, which leaves a view file
 (`<stem>.view.json`, `hearth.reference-view/1`) and the composites in a directory outside `Tests/`, by convention
-`.build/reference-views/`. The view names the hash of the stored file it was made from. The implementer lists it
+`.build/reference-views/`. `write` throws `GoldenError.referenceMismatch` and writes nothing when those bytes are
+not `PNGEncoder.encode` of that image (a stale file beside a fresh render), so a view shows the image whose hash
+it names. The view names the hash of the stored file it was made from. The implementer lists it
 with the candidate in Evidence *References*, and the manifest entry names it as `view` (and, when the reference
 changed, the view of the image at the base as `old_view`). `stage` decodes and converts nothing: it refuses, and
 copies nothing, when a candidate has no view, the view was made for other bytes, or a composite is missing or not
 the file the view was written with. A view is a build product: when it is gone, the test that wrote it writes it
 again. The row and the approval record carry the stored file's hash; a composite is a picture for a person and is
-never stored as a reference. The render and the diff are uploaded as they are, so a render with transparency is
-written through `composited(over:)` first.
+never stored as a reference. The render and the diff are uploaded as they are and carry no view: nothing checks
+them, so a render with transparency reaches the owner with the viewer's blend unless whoever wrote it put it
+through `composited(over:)` first. Whether a render carries a view too is an open follow-up.
 
 A ticket whose submission did not go out (a refusal, or a failed upload) waits in review without a row and is
 listed in the run's report under *Needs a human*.

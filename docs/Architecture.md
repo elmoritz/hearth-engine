@@ -188,7 +188,9 @@ Inside `HearthHarness`:
   stored reference (HE-66, E-GOLD-7): an opaque image as stored, a partly transparent one as two opaque composites
   over `ReviewBackground.dark` and `.light`, made by `composited(over:)` (premultiplied-over in linear light, the
   engine's blend and encode on the CPU, held to the engine's own render by a GPU test). `write` leaves the
-  composites and a view file (`hearth.reference-view/1`) that names the stored file's hash; `scripts/references.py`
+  composites and a view file (`hearth.reference-view/1`) that names the stored file's hash, and throws
+  `referenceMismatch`, writing nothing, for stored bytes that are not `PNGEncoder.encode` of the image: the stored
+  reference is the premultiplied readback, and a view exists only for the image it shows. `scripts/references.py`
   stages from that file and decodes nothing. Whatever writes a stored reference calls it, into a directory outside
   `Tests/`. A composite is a picture for a person: it is never compared, hashed into a row or stored as a
   reference.
@@ -252,7 +254,7 @@ Inside `HearthHarness`:
 
 - `HarnessGPU` and its `Availability` (`current` is this process's probe); `Receipt`.
 - Golden comparison: `GoldenCheck` with `GoldenTier`, `GoldenOutcome` and `GoldenError` (`sizeMismatch`,
-  `artifactWriteFailed`, `invalidPixelsPerDegree`); `NearExact` with `NearExactTolerance` and `NearExactResult`;
+  `artifactWriteFailed`, `invalidPixelsPerDegree`, `referenceMismatch`); `NearExact` with `NearExactTolerance` and `NearExactResult`;
   `FLIP` with `FLIPThreshold` and `FLIPResult`, for viewing conditions of 1 to 1024 pixels per degree;
   `DeltaE2000` with its `Lab` and `Result`; `PNGEncoder`; `RGBA8.unpremultiplied()` and
   `PixelImage.unpremultiplied()`, the straight-alpha view of a readback; `ReferenceView` (`write`, `schema`) with

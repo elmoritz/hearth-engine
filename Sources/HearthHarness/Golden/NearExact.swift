@@ -6,6 +6,9 @@ public enum GoldenError: Error, Sendable, Equatable {
     case artifactWriteFailed(String)
     /// A viewing condition outside `FLIP.supportedPixelsPerDegree`, or not a number. The text is the value.
     case invalidPixelsPerDegree(String)
+    /// Bytes handed to `ReferenceView.write` as the stored reference that are not `PNGEncoder.encode` of the
+    /// image handed with them. Both are SHA-256 hashes, lowercase hex: of those bytes, and of the encoding.
+    case referenceMismatch(stored: String, encoded: String)
 }
 
 /// The near-exact tier of the golden-image method: analytic and same-configuration tests.
