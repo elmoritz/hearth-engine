@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Run-log lines and background pids without shell redirection (unattended loops run in dontAsk, which refuses > and >>).
+#
+#   scripts/loop-log <who> <event> [detail...]              append "<ISO UTC time> <who> <event> <detail>" to .build/auto-loop/run.log, print it
+#   scripts/loop-log --file <path> <who> <event> [detail...]  same, into another log
+#   scripts/loop-log --pid <pidfile> -- <command...>        start the command in the background with nohup, write its pid to <pidfile>, print it
+#   scripts/loop-log --self-test                            run every case in a temporary directory; exit 0 only if all pass
+#
+# <who> is `loop` or `HE-N`. Directories are created as needed.
+# Exit codes: 0 done, 2 usage error, 1 self-test failure.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+DEFAULT_LOG="$ROOT/.build/auto-loop/run.log"
+
+usage() { sed -n 2,10p "${BASH_SOURCE[0]}" >&2; exit 2; }
+
+append() { # <logfile> <who> <event> [detail...]
+  local log="$1" who="$2" event="$3"; shift 3
+  case "$who" in loop | HE-[0-9]*) ;; *) echo "loop-log: <who> must be loop or HE-N, got '$who'" >&2; exit 2 ;; esac
+  local line
+  line="$(date -u +%FT%TZ) $who $event${*:+ $*}"
+  mkdir -p "$(dirname "$log")"
+  printf '%s\n' "$line" >>"$log"
+  printf '%s\n' "$line"
+}
+
+start() { # <pidfile> <command...>
+  local pidfile="$1"; shift
+  [ $# -gt 0 ] || usage
+  mkdir -p "$(dirname "$pidfile")"
+  nohup "$@" >/dev/null 2>&1 </dev/null &
+  local pid=$!
+  printf '%s\n' "$pid" >"$pidfile"
+  printf '%s\n' "$pid"
+}
+
+self_test() {
+  local tmp fails=0 out
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' RETURN
+  check() { # <case> <command...>
+    local name="$1"; shift
+    if ( "$@" ) >/dev/null 2>&1; then echo "self-test ok $name"; else echo "self-test FAIL $name"; fails=$((fails + 1)); fi
+  }
+  local me="${BASH_SOURCE[0]}"
+  t_append() {
+    out="$("$me" --file "$tmp/a/b/run.log" HE-7 started two words)"
+    [ "$(cat "$tmp/a/b/run.log")" = "$out" ] && [[ "$out" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z\ HE-7\ started\ two\ words$ ]]
+  }
+  t_append_twice() { "$me" --file "$tmp/t.log" loop a x; "$me" --file "$tmp/t.log" loop b; [ "$(wc -l <"$tmp/t.log" | tr -d ' ')" = 2 ]; }
+  t_nodetail() { out="$("$me" --file "$tmp/n.log" loop idle)"; [[ "$out" =~ \ loop\ idle$ ]]; }
+  t_badwho() { ! "$me" --file "$tmp/w.log" bob x; }
+  t_missing_args() { ! "$me" --file "$tmp/m.log" loop; }
+  t_pid() {
+    out="$("$me" --pid "$tmp/p/x.pid" -- sleep 30)"
+    [ "$(cat "$tmp/p/x.pid")" = "$out" ] && kill -0 "$out" && kill "$out"
+  }
+  t_pid_nocmd() { ! "$me" --pid "$tmp/q.pid" --; }
+  check append-creates-dirs-and-prints t_append
+  check append-twice t_append_twice
+  check no-detail t_nodetail
+  check rejects-bad-who t_badwho
+  check rejects-missing-event t_missing_args
+  check pid-starts-and-records t_pid
+  check pid-requires-command t_pid_nocmd
+  [ "$fails" -eq 0 ]
+}
+
+case "${1:-}" in
+  --self-test) self_test ;;
+  --file) [ $# -ge 4 ] || usage; f="$2"; shift 2; append "$f" "$@" ;;
+  --pid) [ $# -ge 4 ] && [ "$3" = "--" ] || usage; p="$2"; shift 3; start "$p" "$@" ;;
+  "" | -h | --help) usage ;;
+  *) [ $# -ge 2 ] || usage; append "$DEFAULT_LOG" "$@" ;;
+esac

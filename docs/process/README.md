@@ -133,5 +133,5 @@ naming, a cheaper way to write the same thing, a one-off oddity and "might matte
 ## Run state
 
 `.build/auto-loop/run.log` is the loop's memory: one line per event, `<ISO time> <HE-N|loop> <event> <detail>`.
-A session that lost its context re-reads it. `.build/gate/` holds every gate run, `.build/tickets/` the briefs and
+A session that lost its context re-reads it. Lines are appended with `bash scripts/loop-log <who> <event> [detail]` (and background pids written with `bash scripts/loop-log --pid <file> -- <command>`); loops call it with the `bash` prefix because the allow rule `Bash(bash:*)` covers it in `dontAsk` mode, and `dontAsk` refuses `>>` redirection. `.build/gate/` holds every gate run, `.build/tickets/` the briefs and
 section drafts, `.build/retro/` what the retrospective needs after transcripts expire. All of it is gitignored.
