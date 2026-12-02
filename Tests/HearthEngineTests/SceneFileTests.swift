@@ -580,6 +580,220 @@ import Testing
         #expect(EngineError.unsupportedSceneVersion(7).description == "unsupported scene file version 7")
     }
 
+    // MARK: E-SER-4, what an earlier version's colours render as (D18 amendment)
+
+    /// Where a composite is computed: the engine's one space today, or the encoded bytes it blended before HE-3.
+    enum Compositing {
+        case linearLight
+        case encodedBytes
+    }
+
+    static let halfRed = RGBA8(128, 0, 0, 128)
+    static let thinGreen = RGBA8(0, 64, 0, 128)
+
+    /// The single pass and the two-pass fallback.
+    static let passLayouts: [GPURestrictions] = [.none, .floor]
+
+    /// E-SER-4's pass column: within 1/255 on every channel of every pixel.
+    static let blendTolerance = NearExactTolerance(typicalDelta: 1, typicalPerMille: 1000, maximumDelta: 1)
+
+    /// The scene `scene-v1-blend.json` holds: the colour bytes exactly as the file spells them.
+    static let blendFixtureScene = SceneFile(views: [
+        SceneView(
+            name: "over-opaque", target: RenderTarget(width: 4, height: 4),
+            frame: FrameDescription(clearColor: .black, quads: [
+                Quad(x: 0, y: 0, width: 4, height: 4, color: .blue),
+                Quad(x: 1, y: 1, width: 2, height: 2, color: halfRed, blend: .premultipliedOver),
+            ])),
+        SceneView(
+            name: "over-clear", target: RenderTarget(width: 2, height: 1, format: .bgra8Unorm),
+            frame: FrameDescription(clearColor: thinGreen, quads: [
+                Quad(x: 0, y: 0, width: 1, height: 1, color: halfRed, blend: .premultipliedOver)
+            ])),
+    ])
+
+    static func blendFixture() throws -> [UInt8] {
+        let url = try #require(Bundle.module.url(forResource: "scene-v1-blend", withExtension: "json", subdirectory: "Fixtures"))
+        return [UInt8](try Data(contentsOf: url))
+    }
+
+    /// Premultiplied over, written out here and not taken from the engine's `ColorPipeline`.
+    static func over(_ source: RGBA8, _ destination: RGBA8, in space: Compositing) -> RGBA8 {
+        let keep = 1 - Float(source.a) / 255
+        func channel(_ s: UInt8, _ d: UInt8) -> UInt8 {
+            switch space {
+            case .linearLight: SRGB.byte(fromLinear: SRGB.linear(fromByte: s) + SRGB.linear(fromByte: d) * keep)
+            case .encodedBytes: UInt8(min(255, (Float(s) + Float(d) * keep).rounded()))
+            }
+        }
+        let alpha = UInt8(min(255, (Float(source.a) + Float(destination.a) * keep).rounded()))
+        return RGBA8(channel(source.r, destination.r), channel(source.g, destination.g), channel(source.b, destination.b), alpha)
+    }
+
+    /// What a view of solid colours on whole pixels renders, computed quad by quad.
+    static func expected(_ view: SceneView, in space: Compositing) throws -> PixelImage {
+        var image = try PixelImage(width: view.target.width, height: view.target.height, filledWith: view.frame.clearColor)
+        for quad in view.frame.quads {
+            guard case .color(let color) = quad.fill else {
+                Issue.record("the expectation covers colour fills only")
+                continue
+            }
+            let rect = quad.rect
+            #expect(rect.x == rect.x.rounded() && rect.y == rect.y.rounded() && rect.width == rect.width.rounded() && rect.height == rect.height.rounded())
+            for y in Int(rect.y)..<Int(rect.y + rect.height) {
+                for x in Int(rect.x)..<Int(rect.x + rect.width) {
+                    let below = try #require(image[x, y])
+                    image.set(x: x, y: y, to: quad.blend == .opaque ? color : over(color, below, in: space))
+                }
+            }
+        }
+        return image
+    }
+
+    static func options(encode: Bool) -> RenderOptions {
+        var options = RenderOptions()
+        options.controls.outputEncode = encode
+        return options
+    }
+
+    @Test func `E-SER-4 the version 1 blend fixture decodes its colour bytes as written`() throws {
+        let bytes = try Self.blendFixture()
+        let text = String(decoding: bytes, as: UTF8.self)
+        #expect(text.contains("\"version\": 1,"))
+        let scene = try Self.decode(bytes)
+        #expect(scene == Self.blendFixtureScene)
+        var colors = [RGBA8]()
+        for view in scene.views {
+            colors.append(view.frame.clearColor)
+            for quad in view.frame.quads {
+                guard case .color(let color) = quad.fill else { continue }
+                colors.append(color)
+            }
+        }
+        // No conversion on read: the bytes of the file, in the file's order.
+        #expect(colors == [.black, .blue, RGBA8(128, 0, 0, 128), RGBA8(0, 64, 0, 128), RGBA8(128, 0, 0, 128)])
+        // Written back it is the current version with every colour spelled as it was.
+        #expect(String(decoding: try Self.encode(scene), as: UTF8.self) == text.replacingOccurrences(of: "\"version\": 1,", with: "\"version\": 2,"))
+    }
+
+    @Test func `E-SER-4 the expected composite is computed in linear light`() throws {
+        // The ticket's case: blue under half red keeps encode(1 - 128/255) = 187 today, and kept 127 before HE-3.
+        #expect(Self.over(Self.halfRed, .blue, in: .linearLight) == RGBA8(128, 0, 187, 255))
+        #expect(Self.over(Self.halfRed, .blue, in: .encodedBytes) == RGBA8(128, 0, 127, 255))
+        #expect(Self.over(Self.halfRed, Self.thinGreen, in: .linearLight) == RGBA8(128, 44, 0, 192))
+        #expect(Self.over(Self.halfRed, Self.thinGreen, in: .encodedBytes) == RGBA8(128, 32, 0, 192))
+        for space in [Compositing.linearLight, .encodedBytes] {
+            for destination in [RGBA8.clear, .blue, .white, Self.thinGreen, RGBA8(1, 2, 3, 4)] {
+                // Source alpha 0 leaves the destination, 255 replaces it.
+                #expect(Self.over(.clear, destination, in: space) == destination)
+                #expect(Self.over(RGBA8(10, 20, 30), destination, in: space) == RGBA8(10, 20, 30))
+            }
+            #expect(Self.over(Self.halfRed, .clear, in: space) == Self.halfRed)
+            // Sums past 1 clamp.
+            #expect(Self.over(RGBA8(255, 255, 255, 1), .white, in: space) == .white)
+        }
+
+        let opaque = try #require(Self.blendFixtureScene.view(named: "over-opaque"))
+        let clear = try #require(Self.blendFixtureScene.view(named: "over-clear"))
+        for (space, mixed) in [(Compositing.linearLight, RGBA8(128, 0, 187, 255)), (.encodedBytes, RGBA8(128, 0, 127, 255))] {
+            let image = try Self.expected(opaque, in: space)
+            // The blended quad covers pixels 1 and 2 of each axis, and no other.
+            for y in 0..<4 {
+                for x in 0..<4 {
+                    let inside = (1...2).contains(x) && (1...2).contains(y)
+                    #expect(image[x, y] == (inside ? mixed : .blue), "\(x) \(y)")
+                }
+            }
+        }
+        let linear = try Self.expected(clear, in: .linearLight)
+        #expect(linear[0, 0] == RGBA8(128, 44, 0, 192) && linear[1, 0] == Self.thinGreen)
+        #expect(try Self.expected(clear, in: .encodedBytes)[0, 0] == RGBA8(128, 32, 0, 192))
+    }
+
+    @Test(.requiresGPU) func `E-SER-4 the version 1 blend fixture renders its linear-light composite`() async throws {
+        let scene = try Self.decode(try Self.blendFixture())
+        #expect(scene.views.count == 2)
+        for restrictions in Self.passLayouts {
+            let renderer = try await HarnessGPU.makeRenderer(restrictions: restrictions)
+            for view in scene.views {
+                let image = try renderer.render(view.frame, target: view.target)
+                let result = try NearExact.compare(image, try Self.expected(view, in: .linearLight), tolerance: Self.blendTolerance)
+                #expect(result.passed, "\(view.name) \(restrictions): \(result)")
+            }
+            let opaque = try #require(scene.view(named: "over-opaque"))
+            let image = try renderer.render(opaque.frame, target: opaque.target)
+            // An opaque colour reads back the bytes of the file.
+            #expect(image[0, 0] == .blue && image[3, 3] == .blue && image[3, 1] == .blue && image[1, 3] == .blue)
+            let mixed = try #require(image[1, 2])
+            #expect(abs(Int(mixed.r) - 128) <= 1 && mixed.g == 0 && abs(Int(mixed.b) - 187) <= 1 && mixed.a == 255)
+            let clear = try #require(scene.view(named: "over-clear"))
+            #expect(try renderer.render(clear.frame, target: clear.target)[1, 0] == Self.thinGreen)
+        }
+    }
+
+    @Test(.requiresGPU) func `E-SER-4 the same file as version 2 renders the same pixels`() async throws {
+        let text = String(decoding: try Self.blendFixture(), as: UTF8.self)
+        let first = try Self.decode(text)
+        let second = try Self.decode(text.replacingOccurrences(of: "\"version\": 1,", with: "\"version\": 2,"))
+        #expect(second == first && second == Self.blendFixtureScene)
+        for restrictions in Self.passLayouts {
+            let renderer = try await HarnessGPU.makeRenderer(restrictions: restrictions)
+            for (one, two) in zip(first.views, second.views) {
+                let image = try renderer.render(two.frame, target: two.target)
+                #expect(try matchesExactly(image, try renderer.render(one.frame, target: one.target)))
+                #expect(try NearExact.compare(image, try Self.expected(two, in: .linearLight), tolerance: Self.blendTolerance).passed)
+            }
+        }
+    }
+
+    @Test(.requiresGPU) func `E-SER-4 negative control the pre-HE-3 composite on encoded bytes fails the comparison`() async throws {
+        let scene = try Self.decode(try Self.blendFixture())
+        for restrictions in Self.passLayouts {
+            let renderer = try await HarnessGPU.makeRenderer(restrictions: restrictions)
+            for view in scene.views {
+                let before = try Self.expected(view, in: .encodedBytes)
+                let today = try Self.expected(view, in: .linearLight)
+                #expect(try !NearExact.compare(before, today, tolerance: Self.blendTolerance).passed)
+                let image = try renderer.render(view.frame, target: view.target)
+                // The pixels of before HE-3 are not what the file renders (D18 amendment); the same render is the happy case.
+                #expect(try !NearExact.compare(image, before, tolerance: Self.blendTolerance).passed, "\(view.name) \(restrictions)")
+                #expect(try NearExact.compare(image, today, tolerance: Self.blendTolerance).passed, "\(view.name) \(restrictions)")
+            }
+        }
+    }
+
+    @Test(.requiresGPU) func `E-SER-4 negative control without the output encode the fixture fails the comparison`() async throws {
+        let scene = try Self.decode(try Self.blendFixture())
+        for restrictions in Self.passLayouts {
+            let renderer = try await HarnessGPU.makeRenderer(restrictions: restrictions)
+            for view in scene.views {
+                let today = try Self.expected(view, in: .linearLight)
+                let broken = try renderer.render(view.frame, target: view.target, options: Self.options(encode: false))
+                #expect(try !NearExact.compare(broken, today, tolerance: Self.blendTolerance).passed, "\(view.name) \(restrictions)")
+                // The control differs from the happy case in the encode alone.
+                let whole = try renderer.render(view.frame, target: view.target, options: Self.options(encode: true))
+                #expect(try NearExact.compare(whole, today, tolerance: Self.blendTolerance).passed, "\(view.name) \(restrictions)")
+            }
+        }
+    }
+
+    @Test func `E-SER-4 the blend fixture is refused under an unknown version or with a colour byte out of range`() throws {
+        let text = String(decoding: try Self.blendFixture(), as: UTF8.self)
+        #expect(Self.failure(text) == nil)
+        for version in [0, 3] {
+            #expect(Self.failure(text.replacingOccurrences(of: "\"version\": 1,", with: "\"version\": \(version),")) == .unsupportedSceneVersion(version))
+        }
+        // No clamp and no wrap on read, in either version this build reads.
+        for version in SceneFile.supportedVersions {
+            let versioned = text.replacingOccurrences(of: "\"version\": 1,", with: "\"version\": \(version),")
+            #expect(Self.failure(versioned) == nil)
+            #expect(Self.failure(versioned.replacingOccurrences(of: "[128, 0, 0, 128]", with: "[128, 0, 0, 256]"))
+                == .invalidSceneFile(path: "views[0].frame.quads[1].fill.color[3]", reason: "256 is outside 0...255"))
+            #expect(Self.failure(versioned.replacingOccurrences(of: "[0, 64, 0, 128]", with: "[-1, 64, 0, 128]"))
+                == .invalidSceneFile(path: "views[1].frame.clearColor[0]", reason: "-1 is outside 0...255"))
+        }
+    }
+
     // MARK: E-SER-3, determinism
 
     @Test func `E-SER-3 two encodes of one scene are byte-identical`() throws {

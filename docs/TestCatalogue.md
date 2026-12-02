@@ -113,6 +113,7 @@ The comparison itself is code, so it has tests: a comparison that cannot fail pr
 | E-SER-1 | A frame description round-trips through the scene-file format | P+G | Encode, decode, encode is byte-identical; the decoded description renders the same pixels as the original |
 | E-SER-2 | The format is versioned | P | A fixture of each earlier version decodes; an unknown version throws its typed error |
 | E-SER-3 | Encoding is deterministic | P | Sorted keys and fixed number formatting: two encodes of one description are byte-identical |
+| E-SER-4 | A file of an earlier version renders by today's colour rules (D18 amendment) | P+G | `Fixtures/scene-v1-blend.json` decodes to the colour bytes it holds, as version 1 and respelled as version 2; each of its views renders the premultiplied-over composite in linear light computed in the test, within 1/255 on every channel of every pixel, on both pass layouts. Controls: the same composite on encoded bytes (the pre-HE-3 result) and the render without the output encode fail that comparison |
 
 ### E-TEX: textures and loading
 

@@ -1,0 +1,46 @@
+{
+  "format": "hearth-scene",
+  "layers": [],
+  "version": 1,
+  "views": [
+    {
+      "frame": {
+        "clearColor": [0, 0, 0, 255],
+        "quads": [
+          {
+            "blend": "opaque",
+            "fill": {
+              "color": [0, 0, 255, 255]
+            },
+            "rect": {"height": 4, "width": 4, "x": 0, "y": 0}
+          },
+          {
+            "blend": "premultipliedOver",
+            "fill": {
+              "color": [128, 0, 0, 128]
+            },
+            "rect": {"height": 2, "width": 2, "x": 1, "y": 1}
+          }
+        ]
+      },
+      "name": "over-opaque",
+      "target": {"format": "rgba8Unorm", "height": 4, "width": 4}
+    },
+    {
+      "frame": {
+        "clearColor": [0, 64, 0, 128],
+        "quads": [
+          {
+            "blend": "premultipliedOver",
+            "fill": {
+              "color": [128, 0, 0, 128]
+            },
+            "rect": {"height": 1, "width": 1, "x": 0, "y": 0}
+          }
+        ]
+      },
+      "name": "over-clear",
+      "target": {"format": "bgra8Unorm", "height": 1, "width": 2}
+    }
+  ]
+}
