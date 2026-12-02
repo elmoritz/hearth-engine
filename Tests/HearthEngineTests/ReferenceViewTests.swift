@@ -528,9 +528,19 @@ struct ScratchCheckout {
             .appendingPathComponent("hearth-checkout-\(name)-\(ProcessInfo.processInfo.processIdentifier)")
         try? FileManager.default.removeItem(at: root)
         try write("scripts/references.py", try Data(contentsOf: Repo.root.appendingPathComponent("scripts/references.py")))
+        try git([["init", "-q", "-b", "main"]])
+        try commit("base")
+    }
+
+    /// Commits everything in the checkout on `main`: what `--base main` then compares against.
+    func commit(_ message: String) throws {
+        try git([["add", "-A"], ["commit", "-q", "-m", message]])
+    }
+
+    private func git(_ commands: [[String]]) throws {
         // Nothing of this machine's git setup takes part.
         let git = ["git", "-C", root.path, "-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"]
-        for arguments in [["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "-m", "base"]] {
+        for arguments in commands {
             let result = try run(git + arguments)
             guard result.code == 0 else { throw Failed(description: "git \(arguments.joined(separator: " ")): \(result.output)") }
         }

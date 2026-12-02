@@ -9,6 +9,14 @@ public enum GoldenError: Error, Sendable, Equatable {
     /// Bytes handed to `ReferenceView.write` as the stored reference that are not `PNGEncoder.encode` of the
     /// image handed with them. Both are SHA-256 hashes, lowercase hex: of those bytes, and of the encoding.
     case referenceMismatch(stored: String, encoded: String)
+    /// A name handed to `ReferenceStore` that ends like a file a comparison or a view leaves (`.actual`,
+    /// `.expected`, `.over-RRGGBB`): those are pictures for a person, never a reference. The text is the file stem.
+    case evidenceName(String)
+    /// A stored reference that could not be read from disk. The text is the path and the system's reason.
+    case referenceReadFailed(String)
+    /// A file handed to `ReferenceStore` as a stored reference that is not what `PNGEncoder` writes: its file
+    /// name, and why the reader refused it.
+    case unreadableReference(String, PNGFault)
 }
 
 /// The near-exact tier of the golden-image method: analytic and same-configuration tests.
