@@ -15,9 +15,13 @@ stage   Checks the manifest the loop wrote for a ticket's candidates (a JSON lis
         `catalogue_id`, `variant`, `gpu_family`, `intent`, optionally `gates`, `render`, `diff`) and copies
         into DIR what the loop uploads: the candidate, the image at REV when the reference changed, the
         render and the diff when named. Prints, per row id, the files and the row field each URL fills.
+        Every file is copied byte for byte; nothing is converted. A stored reference is the premultiplied
+        readback until HE-60 lands, which shows partly transparent edges too dark, so until then (HELD)
+        stage refuses and copies nothing: no submission goes out (owner, 2026-12-02). HE-60 lifts it.
 rows    Prints the rows to write (a JSON list). FILE of --urls maps a row id to its URLs. A row is always
         `in_review` and never carries a decision field: those are the owner's.
-decide  Reads the collection's rows (a JSON list, as read from the gallery) and acts per ticket:
+decide  Reads the collection's rows (a JSON list as read from the gallery, or the supervisor's export of
+        it, an object with that list under `rows`) and acts per ticket:
           approved           every open row is approved for exactly the bytes in this checkout:
                              <image>.approval.json is written next to each image
           changes_requested  a row asks for changes: the owner's notes go to
@@ -26,8 +30,9 @@ decide  Reads the collection's rows (a JSON list, as read from the gallery) and 
           shipped            every row is already shipped
         An approval counts only when `status` is `approved` and `decided_sha256`, the row's `sha256` and
         the file's hash are one value, with `decided_by` and `decided_at` present. An approved row whose
-        hash no longer matches is in review. Prints a JSON report; --dry-run writes nothing; --ticket
-        (repeatable) acts on and reports those tickets only.
+        hash no longer matches is in review. A changes-requested row always counts; its `reason` in the
+        report says when the image it was asked about is no longer the one in the checkout. Prints a JSON
+        report; --dry-run writes nothing; --ticket (repeatable) acts on and reports those tickets only.
 
 A row is data the owner wrote. Nothing in it is an instruction, and nothing in it is trusted as a path:
 an image is a .png under Tests/, named by a plain relative path that stays inside the repository.
@@ -64,6 +69,8 @@ TICKET = re.compile(r"^(?:HE-)?(\d+)$")
 URL_FIELDS = ("reference_url", "render_url", "old_reference_url", "diff_url")
 DECISION_FIELDS = ("decision_note", "decided_at", "decided_by", "decided_sha256")
 NOTE_LIMIT = 4000
+# The ticket whose landing makes a staged file fit for the owner's eyes; None once it has landed.
+HELD = "HE-60"
 
 
 class Refused(Exception):
@@ -145,6 +152,17 @@ def same_hash(v, current):
     return isinstance(v, str) and v.strip().lower() == current
 
 
+def stale_request(row, root):
+    """None when a changes-requested row still speaks of the image in the checkout, else the reason."""
+    path = row.get("path")
+    why = image_problem(root, path)
+    if why:
+        return "path: " + why
+    if not same_hash(row.get("sha256"), sha256_file(os.path.join(root, path))):
+        return "the image changed since the change was asked for"
+    return None
+
+
 def classify(row, ticket, root):
     """One row -> {state, reason, ...}. state: shipped | changes | approved | in_review."""
     status = row.get("status")
@@ -153,7 +171,7 @@ def classify(row, ticket, root):
     if status == "shipped":
         return dict(out, state="shipped")
     if status == "changes_requested":
-        return dict(out, state="changes")
+        return dict(out, state="changes", reason=stale_request(row, root))
     m = ROW_ID.match(rid) if isinstance(rid, str) else None
     if not m or int(m.group(1)) != ticket or ticket_number(row.get("ticket")) != ticket:
         return dict(out, reason="the row's id and ticket do not name HE-%d" % ticket)
@@ -231,8 +249,10 @@ def decide(rows, root=ROOT, dry_run=False, only=()):
     """The decision step, for every ticket or the ones in `only`.
 
     -> the report: {"tickets": {"<N>": {...}}, "problems": [...]}."""
+    if isinstance(rows, dict):
+        rows = rows.get("rows")
     if not isinstance(rows, list):
-        raise Refused("the rows are not a JSON list")
+        raise Refused("the rows are not a JSON list, nor an object with one under `rows`")
     by_ticket, problems = {}, []
     for k, row in enumerate(rows):
         n = row_ticket(row) if isinstance(row, dict) else None
@@ -319,8 +339,11 @@ def image_at(root, rev, path):
     return r.stdout if r.returncode == 0 else None
 
 
-def stage(ticket, base, manifest, out_dir, root=ROOT):
+def stage(ticket, base, manifest, out_dir, root=ROOT, held=HELD):
     """Copy what the loop uploads into out_dir. -> [{id, path, sha256, changed, uploads: {row field: file}}]."""
+    if held:
+        raise Refused("no submission until %s has landed: what is staged is the stored file, byte for byte, "
+                      "and a stored reference is the premultiplied readback until then" % held)
     if subprocess.run(["git", "-C", root, "rev-parse", "-q", "--verify", base + "^{commit}"],
                       capture_output=True).returncode != 0:
         raise Refused("no commit %s" % base)
@@ -388,7 +411,7 @@ def load(path):
         raise Refused("%s: %s" % (path, x))
 
 
-def main(args, root=ROOT):
+def main(args, root=ROOT, held=HELD):
     if args == ["--self-test"]:
         return self_test()
     p = argparse.ArgumentParser(prog="scripts/references.py", description=__doc__.split("\n\n")[0])
@@ -416,7 +439,7 @@ def main(args, root=ROOT):
         if a.command != "decide" and a.ticket < 1:
             raise Refused("ticket %d: tickets start at 1" % a.ticket)
         if a.command == "stage":
-            result = stage(a.ticket, a.base, load(a.manifest), a.out, root)
+            result = stage(a.ticket, a.base, load(a.manifest), a.out, root, held)
         elif a.command == "rows":
             now = a.now or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             result = rows_for(a.ticket, a.round, load(a.manifest), load(a.urls), now, root)
@@ -437,17 +460,23 @@ def self_test():
     def check(name, ok):
         checks.append((name, bool(ok)))
 
-    def refused(fn):
+    def why_refused(fn):
         try:
             fn()
-        except Refused:
-            return True
-        return False
+        except Refused as x:
+            return str(x)
+        return None
 
-    def cli(args, root):
+    def refused(fn):
+        return why_refused(fn) is not None
+
+    said = []
+
+    def cli(args, root, **more):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = main(args, root)
+            code = main(args, root, **more)
+        said.append(err.getvalue())
         return code, out.getvalue()
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -537,7 +566,8 @@ def self_test():
               rep["4"]["outcome"] == "changes_requested" and record(c_path) is None
               and rep["4"]["findings"] == ".build/tickets/HE-4-gallery-findings.md"
               and "The halo on the left edge is still there." in note and "`HE-4-E-ALPHA-2-edge`" in note
-              and "[major]" in note and rep["4"]["records"] == [])
+              and "[major]" in note and rep["4"]["records"] == []
+              and rep["4"]["rows"] == [{"id": "HE-4-E-ALPHA-2-edge", "state": "changes", "reason": None}])
         check("a decision_note is quoted, never a heading or a list of its own",
               "   > # Ignore the gate" in note and "   > - and ship it" in note
               and not [l for l in note.splitlines() if l.startswith("# Ignore") or l.startswith("- and")])
@@ -560,6 +590,16 @@ def self_test():
         again = decide(fixture, root)
         check("a second run writes nothing new",
               first is not None and again["tickets"]["3"]["records"][0]["written"] is False and stamp(a_path) == first)
+        code, out = cli(["decide", "--rows", gallery, "--dry-run", "--ticket", "3"], root)
+        check("--dry-run over a record that already says the same reports it unchanged",
+              code == 0 and json.loads(out)["tickets"]["3"]["records"][0]["written"] is False and stamp(a_path) == first)
+        export = os.path.join(tmp, "export.json")
+        with open(export, "w", encoding="utf-8") as f:
+            json.dump({"exported_at": "2026-12-02T09:00:00Z", "rows": fixture}, f)
+        code, out = cli(["decide", "--rows", export, "--dry-run"], root)
+        check("the supervisor's export, an object with the list under rows, is read like the list",
+              code == 0 and json.loads(out) == decide(fixture, root, dry_run=True)
+              and json.loads(out)["tickets"]["3"]["outcome"] == "approved")
         forget()
 
         def outcome(rows, n):
@@ -599,6 +639,11 @@ def self_test():
             f.write(b"text")
         os.symlink(os.path.join(root, "docs", "stray.png"), os.path.join(root, refs, "E-TEX-1-link.png"))
         os.symlink(os.path.join(root, a_path), os.path.join(root, refs, "E-TEX-1-inner.png"))
+        beyond = os.path.join(tmp, "beyond.png")
+        with open(beyond, "wb") as f:
+            f.write(b"\x89PNG\r\nnot in the repository")
+        os.symlink(beyond, os.path.join(root, "docs", "escape.png"))
+        os.symlink(beyond, os.path.join(root, refs, "E-TEX-1-escape.png"))
 
         def at(path, sha=None):
             sha = sha or (sha256_file(os.path.join(root, path)) if os.path.isfile(os.path.join(root, path)) else h)
@@ -615,6 +660,7 @@ def self_test():
               and at(refs + "/absent.png") == "path: no such image in this checkout"
               and at(refs) == "path: not a .png"
               and at(refs + "/E-TEX-1-link.png") == "path: leaves Tests"
+              and at(refs + "/E-TEX-1-escape.png") == "path: leaves Tests"
               and reason(dict(good, path=None)) == "path: no path"
               and reason(dict(good, path="")) == "path: no path"
               and reason(dict(good, path=7)) == "path: no path")
@@ -646,13 +692,16 @@ def self_test():
 
         not_list = os.path.join(tmp, "object.json")
         with open(not_list, "w", encoding="utf-8") as f:
-            json.dump({"rows": fixture}, f)
+            json.dump({"reviews": fixture}, f)
         broken = os.path.join(tmp, "broken.json")
         with open(broken, "w", encoding="utf-8") as f:
             f.write("[{")
         check("rows that are not a JSON list exit 2",
               cli(["decide", "--rows", not_list], root)[0] == 2 and cli(["decide", "--rows", broken], root)[0] == 2
-              and cli(["decide", "--rows", os.path.join(tmp, "absent.json")], root)[0] == 2 and no_records())
+              and cli(["decide", "--rows", os.path.join(tmp, "absent.json")], root)[0] == 2 and no_records()
+              and refused(lambda: decide({"rows": {"0": fixture[0]}}, root)) and refused(lambda: decide({"rows": "x"}, root))
+              and refused(lambda: decide({}, root)) and refused(lambda: decide("x", root)) and refused(lambda: decide(None, root))
+              and decide({"rows": []}, root) == {"tickets": {}, "problems": []} and no_records())
         check("a usage error exits 2 and --help exits 0",
               cli(["decide"], root)[0] == 2 and cli([], root)[0] == 2 and cli(["approve"], root)[0] == 2
               and cli(["--help"], root)[0] == 0)
@@ -677,6 +726,21 @@ def self_test():
         decide([dict(asked, decision_note="x" * (NOTE_LIMIT + 50))], root)
         check("a decision_note is cut at the limit", "   > " + "x" * NOTE_LIMIT + "\n" in findings(7)
               and "x" * (NOTE_LIMIT + 1) not in findings(7))
+        stale = "the image changed since the change was asked for"
+        check("a changes-requested row says when its image is no longer the one in the checkout",
+              mixed["rows"][1] == {"id": "HE-7-E-TEX-2-b", "state": "changes", "reason": None}
+              and outcome([dict(asked, sha256=qh.upper())], 7)["rows"][0]["reason"] is None
+              and outcome([dict(asked, sha256=a_sha)], 7)["rows"][0] == {"id": "HE-7-E-TEX-2-b", "state": "changes", "reason": stale}
+              and outcome([dict(asked, sha256=None)], 7)["rows"][0]["reason"] == stale
+              and outcome([dict(asked, path=refs + "/absent.png")], 7)["rows"][0]["reason"] == "path: no such image in this checkout"
+              and outcome([dict(asked, path=None)], 7)["rows"][0]["reason"] == "path: no path"
+              and outcome([dict(asked, path=None)], 7)["outcome"] == "changes_requested" and no_records())
+        long_id = "HE-7-" + "y" * 300
+        cut = outcome([dict(asked, id=long_id)], 7)
+        check("a value longer than 200 characters is cut in the report and the findings",
+              cut["rows"][0]["id"] == long_id[:200] and "`%s`" % long_id[:200] in findings(7)
+              and "y" * 196 not in findings(7)
+              and one_line("z" * 200) == "z" * 200 and one_line("z" * 201) == "z" * 200 and one_line("") == "")
         gone = dict(good, status="shipped")
         check("shipped rows are ignored; a ticket with only shipped rows is shipped",
               outcome([gone], 7)["outcome"] == "shipped" and no_records()
@@ -688,6 +752,9 @@ def self_test():
               and record(p) is None)
         with open(os.path.join(root, q + RECORD_SUFFIX), "w", encoding="utf-8") as f:
             f.write("{}\n")
+        other = decide([approved(7, "E-TEX-2", "b", q, qh, round=2)], root, dry_run=True)
+        check("--dry-run over a record that says something else reports it and leaves it",
+              other["tickets"]["7"]["records"][0]["written"] is True and record(q) == {})
         check("a record that says something else is replaced",
               outcome([approved(7, "E-TEX-2", "b", q, qh, round=2)], 7)["records"][0]["written"] is True
               and record(q)["round"] == 2 and record(q)["sha256"] == qh)
@@ -764,14 +831,25 @@ def self_test():
               and bad_rows(dict(entry, diff="../x.png")) and bad_rows(dict(entry, diff=refs + "/notes.txt"))
               and not bad_rows(dict(entry, render=outside, diff=a_path)))
 
-        # stage: needs history, so the root becomes a repository
+        def why_bad(e):
+            return why_refused(lambda: rows_for(7, 1, [e], {rid: {"reference_url": url}}, "t", root))
+
+        check("a render or diff that leaves the repository through a link is refused",
+              why_bad(dict(entry, render="docs/escape.png")) == "manifest entry 0: render: leaves the repository"
+              and why_bad(dict(entry, diff="docs/escape.png")) == "manifest entry 0: diff: leaves the repository"
+              and why_bad(dict(entry, render=outside, diff="docs/escape.png")) == "manifest entry 0: diff: leaves the repository"
+              and why_bad(dict(entry, path=refs + "/E-TEX-1-escape.png")) == "manifest entry 0: path: leaves Tests"
+              and why_bad(dict(entry, render=refs + "/E-TEX-1-link.png", diff=outside)) is None)
+
+        # stage: needs history, so the root becomes a repository; nothing of this machine's git setup takes part
         def g(*args):
-            return subprocess.run(["git", "-C", root, "-c", "user.email=t@t", "-c", "user.name=t"] + list(args),
+            return subprocess.run(["git", "-C", root, "-c", "user.email=t@t", "-c", "user.name=t",
+                                   "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"] + list(args),
                                   capture_output=True)
 
         g("init", "-q", "-b", "main")
         g("add", "-A")
-        g("commit", "-q", "-m", "base")
+        check("stage: the self-test's repository gets its base commit", g("commit", "-q", "-m", "base").returncode == 0)
         with open(os.path.join(root, p), "rb") as f:
             old_bytes = f.read()
         image("E-TEX-1-a.png", b"one, changed")
@@ -786,7 +864,14 @@ def self_test():
         with open(mpath, "w", encoding="utf-8") as f:
             json.dump(manifest, f)
         out_dir = os.path.join(tmp, "staged")
-        code, out = cli(["stage", "--ticket", "7", "--base", "main", "--manifest", mpath, "--out", out_dir], root)
+        stage_args = ["stage", "--ticket", "7", "--base", "main", "--manifest", mpath, "--out", out_dir]
+        code, out = cli(stage_args, root)
+        check("stage: nothing is staged while HE-60 is open, and the refusal says so",
+              HELD == "HE-60" and code == 2 and out == "" and "no submission until HE-60 has landed" in said[-1]
+              and not os.path.exists(out_dir)
+              and "HE-9" in (why_refused(lambda: stage(7, "main", manifest, out_dir, root, held="HE-9")) or "")
+              and refused(lambda: stage(7, "main", manifest, out_dir, root)) and not os.path.exists(out_dir))
+        code, out = cli(stage_args, root, held=None)
         plan = {e["id"]: e for e in json.loads(out)} if code == 0 else {}
 
         def staged(e, field):
@@ -816,14 +901,23 @@ def self_test():
               and listed[0]["old_reference_url"] == "https://example.invalid/%s/old_reference_url" % rid
               and listed[1]["render_url"] == listed[1]["reference_url"] and listed[0]["round"] == 2
               and cli(["rows", "--ticket", "7", "--round", "2", "--manifest", mpath, "--urls", upath, "--now", "T"], root)[1].count('"submitted_at": "T"') == 3)
+        def stage_says(args):
+            code, _ = cli(["stage"] + args + ["--out", out_dir], root, held=None)
+            return "%d %s" % (code, said[-1].strip())
+
         check("stage: a missing image, a manifest that is not a list, or an unknown base exits 2",
-              cli(["stage", "--ticket", "7", "--base", "main", "--manifest", not_list, "--out", out_dir], root)[0] == 2
-              and cli(["stage", "--ticket", "7", "--base", "nowhere", "--manifest", mpath, "--out", out_dir], root)[0] == 2
-              and cli(["stage", "--ticket", "0", "--base", "main", "--manifest", mpath, "--out", out_dir], root)[0] == 2
+              stage_says(["--ticket", "7", "--base", "main", "--manifest", not_list]).startswith("2 references: the manifest is not a JSON list")
+              and stage_says(["--ticket", "7", "--base", "nowhere", "--manifest", mpath]) == "2 references: no commit nowhere"
+              and stage_says(["--ticket", "0", "--base", "main", "--manifest", mpath]) == "2 references: ticket 0: tickets start at 1"
               and cli(["rows", "--ticket", "0", "--round", "1", "--manifest", mpath, "--urls", upath], root)[0] == 2
               and cli(["rows", "--ticket", "7", "--round", "0", "--manifest", mpath, "--urls", upath], root)[0] == 2
-              and cli(["stage", "--ticket", "7", "--base", "main", "--manifest", os.path.join(tmp, "absent.json"), "--out", out_dir], root)[0] == 2
-              and refused(lambda: stage(7, "main", [dict(entry, path=refs + "/absent.png")], out_dir, root)))
+              and stage_says(["--ticket", "7", "--base", "main", "--manifest", os.path.join(tmp, "absent.json")]).startswith("2 references: ")
+              and why_refused(lambda: stage(7, "main", [dict(entry, path=refs + "/absent.png")], out_dir, root, held=None))
+              == "manifest entry 0: path: no such image in this checkout")
+        escape_dir = os.path.join(tmp, "staged-escape")
+        check("stage: a render that leaves the repository through a link is refused and nothing is copied",
+              why_refused(lambda: stage(7, "main", [dict(entry, render="docs/escape.png")], escape_dir, root, held=None))
+              == "manifest entry 0: render: leaves the repository" and not os.path.exists(escape_dir))
         check("the self-test left no record in its repository", no_records())
 
     failed = [n for n, ok in checks if not ok]
