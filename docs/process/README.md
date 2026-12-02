@@ -81,10 +81,15 @@ The catalogue says what must be true. These rules say what a test has to look li
 
 `scripts/gate` prints one line per step and the failing lines. Read that; open `.build/gate/<run>/<step>.log` only
 for a step that failed. Exit `0` green, `1` the code's fault, `2` another gate is running here, `3` infrastructure.
-The steps and their switches are in the script's header. Two points matter everywhere:
+The steps and their switches are in the script's header. Three points matter everywhere:
 
 - Nothing else builds or tests. No `swift build`, `swift test` or `xcodebuild` by hand: the lock, the logs, the
   receipts and the retrospective's numbers all hang on the gate.
+- A run outlives the call that started it (E-GATE-1). `scripts/gate full ...` in the foreground is the form that
+  works: the run is nobody's child, so a call that is cut off or stopped at a tool limit takes only itself down,
+  and `scripts/gate --wait <run_dir>` returns the run's result, as often as it takes. (Until HE-54 a stop killed
+  the run with its caller: a stop terminates every process descending from the call, whatever its session or
+  group. Starting through `bash scripts/loop-log --pid` still works and is no longer needed for that.)
 - A full run covers a later head only when nothing a test can read changed since: `docs/` (except the catalogue
   and `docs/perf/`), `.claude/` and root Markdown. `scripts/gate --covers RUN_DIR [REV]` answers it.
 
