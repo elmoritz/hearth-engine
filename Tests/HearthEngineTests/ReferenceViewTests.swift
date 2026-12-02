@@ -106,7 +106,7 @@ import Testing
             "E-ALPHA-1-edge-apple-m.over-1E232B.png", "E-ALPHA-1-edge-apple-m.over-F3F2EE.png", "E-ALPHA-1-edge-apple-m.view.json",
         ])
         let written = try files.composites.map { [UInt8](try Data(contentsOf: $0)) }
-        let pictures = try written.map { try PNGReader.decode($0) }
+        let pictures = try written.map { try PNGDecoder.decode($0) }
         #expect(pictures[0] == image.composited(over: Self.dark) && pictures[1] == image.composited(over: Self.light))
         #expect(pictures[0].isOpaque && pictures[1].isOpaque && pictures[0] != pictures[1])
         #expect(pictures[0][1, 0] == RGBA8(189, 189, 190) && pictures[1][1, 0] == RGBA8(249, 249, 247))
@@ -394,18 +394,16 @@ import Testing
 /// repository from its own path, so a copy of it in a throwaway repository acts on that one and on nothing else.
 @Suite struct ReferenceStagingTests {
     static let references = "Tests/HearthEngineTests/References/apple-m"
-    static let views = ".build/reference-views"
+    static let views = ReferenceStore.viewFolder
 
-    /// A candidate in `checkout`: the stored file, its view as the harness writes it, and its manifest entry.
+    /// A candidate in `checkout`: the stored file and its view as the harness records them (`ReferenceStore.record`,
+    /// E-GOLD-8), and its manifest entry.
     static func candidate(_ variant: String, _ image: PixelImage, in checkout: ScratchCheckout) throws -> [String: String] {
         let name = "E-ALPHA-1-\(variant)"
-        let stored = try checkout.write("\(references)/\(name).png", Data(PNGEncoder.encode(image)))
-        // The view is made from the file as it lies in the checkout, the way a reference's writer makes it.
-        let files = try ReferenceView.write(
-            image, storedAs: try Data(contentsOf: stored), name: name, to: checkout.root.appendingPathComponent(views))
+        let stored = try ReferenceStore(repository: checkout.root, folder: references).record(image, name: name)
         return [
-            "path": "\(references)/\(name).png", "catalogue_id": "E-ALPHA-1", "variant": variant, "gpu_family": "apple-m",
-            "intent": "A soft edge without a halo.", "view": "\(views)/\(files.view.lastPathComponent)",
+            "path": "\(references)/\(stored.file.lastPathComponent)", "catalogue_id": "E-ALPHA-1", "variant": variant,
+            "gpu_family": "apple-m", "intent": "A soft edge without a halo.", "view": "\(views)/\(stored.view.view.lastPathComponent)",
         ]
     }
 
@@ -438,9 +436,9 @@ import Testing
         #expect(uploads.keys.sorted() == ["reference_light_url", "reference_url"])
         let overDark = [UInt8](try Data(contentsOf: URL(fileURLWithPath: try #require(uploads["reference_url"]))))
         let overLight = [UInt8](try Data(contentsOf: URL(fileURLWithPath: try #require(uploads["reference_light_url"]))))
-        #expect(try PNGReader.decode(overDark) == edge.composited(over: ReviewBackground.dark.color))
-        #expect(try PNGReader.decode(overLight) == edge.composited(over: ReviewBackground.light.color))
-        #expect(try PNGReader.decode(overDark)[0, 0] == RGBA8(189, 189, 190))
+        #expect(try PNGDecoder.decode(overDark) == edge.composited(over: ReviewBackground.dark.color))
+        #expect(try PNGDecoder.decode(overLight) == edge.composited(over: ReviewBackground.light.color))
+        #expect(try PNGDecoder.decode(overDark)[0, 0] == RGBA8(189, 189, 190))
         #expect(plan[0]["labels"] as? [String: String] == [
             "reference_label": ReviewBackground.dark.label, "reference_light_label": ReviewBackground.light.label,
         ])
@@ -501,7 +499,7 @@ import Testing
         bare["view"] = nil
         let unnamed = try stage([bare])
         #expect(unnamed.code == 2)
-        #expect(unnamed.output == "references: manifest entry 0: view: no view file named (ReferenceView.write in the harness writes one)\n")
+        #expect(unnamed.output == "references: manifest entry 0: view: no view file named (ReferenceStore in the harness writes one)\n")
         #expect(!FileManager.default.fileExists(atPath: staged.path))
 
         // A composite changed after the view was written.

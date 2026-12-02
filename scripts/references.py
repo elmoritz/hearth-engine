@@ -18,7 +18,8 @@ stage   Checks the manifest the loop wrote for a ticket's candidates (a JSON lis
         What the owner is shown is the image as the engine draws it (E-GOLD-7, the Decision on HE-66): a
         stored reference is the premultiplied readback, and a viewer that blends its alpha shows every
         partly transparent edge too dark. So every candidate names a `view`, the file the harness's
-        `ReferenceView.write` left for it: an opaque image is staged as stored, byte for byte; a partly
+        `ReferenceStore.record` left for it (and as `old_view` the one `writeBaseView` left for the image
+        at REV, E-GOLD-8): an opaque image is staged as stored, byte for byte; a partly
         transparent one as its two opaque composites, over BACKGROUNDS. The view names the hash of the
         stored file it was made from; stage refuses, and copies nothing, when a view is missing, names
         other bytes, or a composite is missing or not the file the view was written with. This script
@@ -303,13 +304,13 @@ def decide(rows, root=ROOT, dry_run=False, only=()):
 
 
 def load_view(root, path, sha):
-    """The view file the harness wrote (ReferenceView.write), checked.
+    """The view file the harness wrote (ReferenceStore.record or writeBaseView, through ReferenceView.write), checked.
 
     `sha` is the hash of the stored image the view must have been made from; None leaves that unchecked.
     -> {"opaque": bool, "composites": [path, ...]}: no composites when opaque, else one file per BACKGROUNDS.
     Refused, with the reason, for anything else."""
     if path is None:
-        raise Refused("no view file named (ReferenceView.write in the harness writes one)")
+        raise Refused("no view file named (ReferenceStore in the harness writes one)")
     why = plain_relative(path, ".json") or inside(root, path, "", "file")
     if why:
         raise Refused(why)
@@ -1009,7 +1010,7 @@ def self_test():
         def without(e, field):
             return {k: v for k, v in e.items() if k != field}
 
-        no_view = "no view file named (ReferenceView.write in the harness writes one)"
+        no_view = "no view file named (ReferenceStore in the harness writes one)"
         bare = os.path.join(tmp, "bare.json")
         with open(bare, "w", encoding="utf-8") as f:
             json.dump([new_entry, without(changed_entry, "view")], f)

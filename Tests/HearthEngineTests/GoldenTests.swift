@@ -343,7 +343,7 @@ import Testing
         #expect(exact.artifacts.map(\.lastPathComponent) == [
             "E-HAR-1-red-quad-1x1.actual.png", "E-HAR-1-red-quad-1x1.expected.png", "E-HAR-1-red-quad-1x1.diff.png",
         ])
-        let written = try exact.artifacts.map { try PNGReader.decode([UInt8](Data(contentsOf: $0))) }
+        let written = try exact.artifacts.map { try PNGDecoder.decode([UInt8](Data(contentsOf: $0))) }
         #expect(written[0] == actual && written[1] == expected)
         #expect(written[2] == (try NearExact.differenceMap(actual, expected)))
         #expect(written[2][2, 1] == RGBA8(255, 255, 255) && written[2][0, 0] == RGBA8(0, 0, 0))
@@ -352,7 +352,7 @@ import Testing
         let flip = try GoldenCheck.check(actual, against: expected, tier: .flip(threshold, pixelsPerDegree: 30), name: "art", artifactDirectory: directory)
         #expect(!flip.passed && flip.summary.hasPrefix("FLIP: mean 0.") && flip.summary.hasSuffix("(limit 0.01)"))
         #expect(flip.artifacts.map(\.lastPathComponent) == ["art.actual.png", "art.expected.png", "art.flip.png"])
-        let map = try PNGReader.decode([UInt8](Data(contentsOf: flip.artifacts[2])))
+        let map = try PNGDecoder.decode([UInt8](Data(contentsOf: flip.artifacts[2])))
         #expect(map == (try FLIP.compare(actual, expected, pixelsPerDegree: 30)).mapImage)
         #expect((map[2, 1]?.r ?? 0) > 100)
 
@@ -506,7 +506,7 @@ import Testing
         for (index, tier) in tiers.enumerated() {
             let outcome = try GoldenCheck.check(actual, against: expected, tier: tier, name: "straight-\(index)", artifactDirectory: directory)
             #expect(!outcome.passed && outcome.artifacts.count == 3)
-            let written = try outcome.artifacts.map { try PNGReader.decode([UInt8](Data(contentsOf: $0))) }
+            let written = try outcome.artifacts.map { try PNGDecoder.decode([UInt8](Data(contentsOf: $0))) }
             // What a person opens: the colour, not the colour times its alpha.
             #expect(written[0] == actual.unpremultiplied() && written[1] == expected.unpremultiplied())
             #expect(written[0][2, 1] == RGBA8(255, 255, 255, 128) && written[0][4, 3] == grey)
@@ -530,12 +530,12 @@ import Testing
 
         // The control: the readback's own bytes in a PNG. A viewer multiplies by alpha a second time.
         let image = try PixelImage(width: 1, height: 1, filledWith: readback)
-        let raw = try #require(try PNGReader.decode(PNGEncoder.encode(image))[0, 0])
+        let raw = try #require(try PNGDecoder.decode(PNGEncoder.encode(image))[0, 0])
         #expect(raw == readback && raw != RGBA8(255, 255, 255, 128))
         #expect(Int(engine) - Int(Self.viewed(raw, over: 0)) > 2)
 
         // The form GoldenCheck writes shows what the engine composites, over black and over mid-grey.
-        let view = try #require(try PNGReader.decode(PNGEncoder.encode(image.unpremultiplied()))[0, 0])
+        let view = try #require(try PNGDecoder.decode(PNGEncoder.encode(image.unpremultiplied()))[0, 0])
         #expect(abs(Int(engine) - Int(Self.viewed(view, over: 0))) <= 1)
         let overGrey = Self.encodedByte(Self.decoded(readback.r) + Self.decoded(128) * (1 - 128.0 / 255))
         #expect(abs(Int(overGrey) - Int(Self.viewed(view, over: 128))) <= 1)
@@ -574,7 +574,10 @@ import Testing
     }
 }
 
-/// A reader for exactly what `PNGEncoder` writes, strict about every checksum: the test's independent check.
+/// A reader for exactly what `PNGEncoder` writes, strict about every checksum: the independent check of
+/// `E-GOLD-3 the PNG encoder is exact and deterministic`, and of nothing else. It shares no code with the encoder
+/// (its own CRC table, its own walk over the blocks), which the harness's `PNGDecoder` does: every other test
+/// reads a file through that one (E-GOLD-8).
 enum PNGReader {
     struct Malformed: Error, CustomStringConvertible {
         let description: String
