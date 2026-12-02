@@ -143,15 +143,22 @@ draws it over `#1E232B` and over `#F3F2EE`, each labelled with its background. T
 readback (HE-60; HE-66 *Owner decision*: that file is what is compared, hashed and approved, and the straight-alpha
 PNG and the composites are views for people, derived from it), and any viewer that still has an alpha to blend
 gets the edges wrong: a browser blends encoded
-values and shows half-white over black as 128 where the engine draws 188. The pixels are the harness's:
-whatever writes a stored reference calls `ReferenceView.write` with the image it encoded and the stored file's
-bytes, which leaves a view file
-(`<stem>.view.json`, `hearth.reference-view/1`) and the composites in a directory outside `Tests/`, by convention
-`.build/reference-views/`. `write` throws `GoldenError.referenceMismatch` and writes nothing when those bytes are
+values and shows half-white over black as 128 where the engine draws 188. The pixels are the harness's, and a stored reference has one writer and one reader (E-GOLD-8, HE-75):
+`ReferenceStore(repository:folder:)`. `record(image, name:)` writes `PNGEncoder.encode(image)` as `<stem>.png`
+into the reference folder under `Tests/` and, through `ReferenceView.write`, a view file
+(`<stem>.view.json`, `hearth.reference-view/1`) and the composites into `.build/reference-views/`
+(`ReferenceStore.viewFolder`), and returns the file, its SHA-256 and the view: the three things Evidence
+*References* lists. `read(name:)` gives the image back. Nothing else writes a PNG into `Tests/`, and a file a
+failed comparison left is never copied there: `<stem>.actual.png` and `<stem>.expected.png` are straight alpha
+and do not read back as the image, and the store refuses their names and a composite's. `ReferenceView.write`
+throws `GoldenError.referenceMismatch` and writes nothing when the bytes are
 not `PNGEncoder.encode` of that image (a stale file beside a fresh render), so a view shows the image whose hash
 it names. The view names the hash of the stored file it was made from. The implementer lists it
-with the candidate in Evidence *References*, and the manifest entry names it as `view` (and, when the reference
-changed, the view of the image at the base as `old_view`). `stage` decodes and converts nothing: it refuses, and
+with the candidate in Evidence *References*, and the manifest entry names it as `view`. When the reference
+changed, the manifest also names the view of the image at the base as `old_view`:
+`writeBaseView(of:name:)` writes it (`<stem>.at-base.view.json`) from the old file's bytes (`git show
+<base>:<path>`), read through the harness's `PNGDecoder`, which reads what `PNGEncoder` wrote and refuses every
+other PNG with a typed error. `stage` decodes and converts nothing: it refuses, and
 copies nothing, when a candidate has no view, the view was made for other bytes, or a composite is missing or not
 the file the view was written with. A view is a build product: when it is gone, the test that wrote it writes it
 again. The row and the approval record carry the stored file's hash; a composite is a picture for a person and is

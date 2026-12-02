@@ -191,9 +191,18 @@ Inside `HearthHarness`:
   composites and a view file (`hearth.reference-view/1`) that names the stored file's hash, and throws
   `referenceMismatch`, writing nothing, for stored bytes that are not `PNGEncoder.encode` of the image: the stored
   reference is the premultiplied readback, and a view exists only for the image it shows. `scripts/references.py`
-  stages from that file and decodes nothing. Whatever writes a stored reference calls it, into a directory outside
-  `Tests/`. A composite is a picture for a person: it is never compared, hashed into a row or stored as a
-  reference.
+  stages from that file and decodes nothing. A composite is a picture for a person: it is never compared, hashed
+  into a row or stored as a reference. `ReferenceStore` (HE-75, E-GOLD-8) is the one way a stored reference is
+  written and read: a value of two folders, the references under `Tests/` and the views (`viewFolder`,
+  `.build/reference-views`). `record` writes `PNGEncoder.encode(image)` as `<stem>.png` and its view through
+  `ReferenceView.write` (the view first, so a failure leaves no reference without one) and returns the file, its
+  SHA-256 and the view; `read` gives the image back; `writeBaseView` writes, from the bytes a changed reference had
+  at the base, the view a manifest names as `old_view` (`<stem>.at-base.view.json`). All three refuse a name that
+  ends like evidence (`.actual`, `.expected`, `.over-RRGGBB`, with or without `.png`, in any case): the files a
+  comparison leaves are straight alpha and not the image. Recording approves nothing (D22 rule 1). `PNGDecoder` is
+  the reader of what `PNGEncoder` writes and of nothing else: it inflates nothing, every refusal is a `PNGFault`,
+  and it returns an image exactly when the bytes are that image's encoding, so whatever it reads
+  `ReferenceView.write` accepts.
 - **`Corpus/SyntheticCorpus`**: the synthetic tier of D21, generated with integer arithmetic; no binary asset. It
   also holds the swatch chart (`swatches`, `swatchChart`), outside `generate()`.
 - **`Corpus/ContainerWriter`** (`KTX2File`, `ASTCBlock`, `MipChain`) and **`Corpus/TextureFixtures`**: synthetic
@@ -254,9 +263,12 @@ Inside `HearthHarness`:
 
 - `HarnessGPU` and its `Availability` (`current` is this process's probe); `Receipt`.
 - Golden comparison: `GoldenCheck` with `GoldenTier`, `GoldenOutcome` and `GoldenError` (`sizeMismatch`,
-  `artifactWriteFailed`, `invalidPixelsPerDegree`, `referenceMismatch`); `NearExact` with `NearExactTolerance` and `NearExactResult`;
+  `artifactWriteFailed`, `invalidPixelsPerDegree`, `referenceMismatch`, `evidenceName`, `referenceReadFailed`,
+  `unreadableReference`); `NearExact` with `NearExactTolerance` and `NearExactResult`;
   `FLIP` with `FLIPThreshold` and `FLIPResult`, for viewing conditions of 1 to 1024 pixels per degree;
-  `DeltaE2000` with its `Lab` and `Result`; `PNGEncoder`; `RGBA8.unpremultiplied()` and
+  `DeltaE2000` with its `Lab` and `Result`; `PNGEncoder`, `PNGDecoder` (`decode`) with `PNGFault`; `ReferenceStore`
+  (`record`, `read`, `writeBaseView`, `viewFolder`) with `StoredReference`, the entry point for a stored reference;
+  `RGBA8.unpremultiplied()` and
   `PixelImage.unpremultiplied()`, the straight-alpha view of a readback; `ReferenceView` (`write`, `schema`) with
   `ReferenceViewFiles` and `ReviewBackground`, `RGBA8.composited(over:)`, `PixelImage.composited(over:)` and
   `PixelImage.isOpaque`, the view of a stored reference for its review.

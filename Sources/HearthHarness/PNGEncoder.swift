@@ -1,11 +1,20 @@
 import HearthEngine
 
-/// A PNG writer for evidence a human looks at: 8-bit RGBA, stored (uncompressed) deflate blocks.
+/// The harness's PNG writer: 8-bit RGBA, stored (uncompressed) deflate blocks. `PNGDecoder` reads what it writes.
 ///
-/// Deterministic by construction and free of any image framework, so artifacts are byte-stable across OS versions.
+/// Deterministic by construction and free of any image framework, so files are byte-stable across OS versions.
 ///
-/// The pixels are written exactly as given. PNG is straight alpha: a readback, which is premultiplied, goes
-/// through `PixelImage.unpremultiplied()` first when the file is for a person.
+/// The pixels are written exactly as given, and the caller decides what they are. It has two uses:
+///
+/// - **A stored reference** (`ReferenceStore.record`, the only writer of one): the readback as it is, premultiplied.
+///   That file is what is compared, hashed and approved (HE-66), and it is never un-premultiplied: straight alpha
+///   cannot hold a colour under alpha 0 or light beyond its alpha, so the image would not read back.
+/// - **Evidence a person opens** (`GoldenCheck`'s `<stem>.actual.png` and `<stem>.expected.png`): PNG is straight
+///   alpha, so a readback goes through `PixelImage.unpremultiplied()` first. A composite
+///   (`<stem>.over-RRGGBB.png`) and a difference map are opaque and written as they are.
+///
+/// The two kinds are the same format and nothing in a file tells them apart; the name does, and `ReferenceStore`
+/// refuses the evidence names.
 public enum PNGEncoder {
     static let signature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
     /// The largest payload of one stored deflate block.
