@@ -28,8 +28,16 @@ full (once per review round, started by the loop) adds:
 
 Before Package.swift exists only lint and selftest run and the rest report `skip`.
 
-The run itself is a process of its own: if the call that started it is cut off (a ten-minute tool
-limit), the run carries on and `--wait RUN_DIR` picks it up; never start a second one for the same head.
+The run itself is a process of its own, and nobody's child (E-GATE-1): `scripts/gate full ...` in the
+foreground is the form that works. If the call that started it is cut off or stopped (a ten-minute tool
+limit; a stop terminates every process descending from the call), the run carries on and
+`scripts/gate --wait RUN_DIR` picks it up, as often as needed: stopping a waiter stops only the waiter.
+RUN_DIR is in the run's first line, and is the newest directory under .build/gate. Never start a second
+run for the same head; a second one exits 2, and so does a `--wait` on it. To end a run, kill the
+process group of the pid in RUN_DIR/pid.txt.
+
+For the gate's own tests only: GATE_HOME moves .build/gate (runs and lock) elsewhere, and under it the tier
+`idle` is a run with no steps that ends when RUN_DIR/release exists. An idle run proves nothing (--covers).
 
 Every run writes .build/gate/<stamp>/: meta.txt (head, tree, tier, base, ticket, gpu), one log per
 step, out.txt (what was printed), summary.json, exit.txt. The output is one line per step, the failing lines, and a last line
@@ -42,6 +50,7 @@ import glob
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -444,6 +453,29 @@ def lock(run_dir):
     return path
 
 
+def detach(cmd, run_dir):
+    """Start the run so that stopping the caller cannot reach it (E-GATE-1).
+
+    A stopped tool call terminates every process that descends from it, found by parent pid: SIGTERM, then
+    SIGKILL. A session or a process group of its own does not take a process out of that tree (measured for
+    HE-54; `nohup` only helps when its wrapper exits at once). So a child that exits at once starts the run:
+    the run's parent is launchd, it leads its own session and group, ignores SIGHUP, reads /dev/null and writes
+    out.txt. pid.txt is in place when this returns, or the run could not be started."""
+    middle = os.fork()
+    if middle == 0:
+        try:
+            signal.signal(signal.SIGHUP, signal.SIG_IGN)
+            with open(os.path.join(run_dir, "out.txt"), "w") as out:
+                p = subprocess.Popen(cmd, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                                     start_new_session=True)
+            with open(os.path.join(run_dir, "pid.tmp"), "w") as f:
+                f.write("%d\n" % p.pid)
+            os.replace(os.path.join(run_dir, "pid.tmp"), os.path.join(run_dir, "pid.txt"))
+        finally:
+            os._exit(0)
+    os.waitpid(middle, 0)
+
+
 def launch(tier, ticket, base):
     """Start the run as a process of its own and follow it; the run outlives this call."""
     run_dir = os.path.join(GATE, time.strftime("%Y%m%d-%H%M%S"))
@@ -452,11 +484,8 @@ def launch(tier, ticket, base):
     os.makedirs(run_dir)
     cmd = [sys.executable, "-I", os.path.abspath(__file__), tier, "--child", run_dir]
     cmd += (["--ticket", ticket] if ticket else []) + (["--base", base] if base else [])
-    with open(os.path.join(run_dir, "out.txt"), "w") as out:
-        p = subprocess.Popen(cmd, cwd=ROOT, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
-    with open(os.path.join(run_dir, "pid.txt"), "w") as f:
-        f.write("%d\n" % p.pid)
-    return follow(run_dir, p)
+    detach(cmd, run_dir)
+    return follow(run_dir)
 
 
 def alive(pid):
@@ -467,10 +496,12 @@ def alive(pid):
         return False
 
 
-def follow(run_dir, proc=None):
+def follow(run_dir):
+    """Print what the run prints until it ends; its result is exit.txt. The run is nobody's child, so the call
+    that started it and a later --wait watch it the same way."""
     out_path, exit_path = os.path.join(run_dir, "out.txt"), os.path.join(run_dir, "exit.txt")
     try:
-        pid = proc.pid if proc else int(open(os.path.join(run_dir, "pid.txt")).read().strip())
+        pid = int(open(os.path.join(run_dir, "pid.txt")).read().strip())
     except (OSError, ValueError):
         print("gate: exit 3 no run at %s" % run_dir)
         return 3
@@ -490,17 +521,15 @@ def follow(run_dir, proc=None):
 
     while True:
         done = os.path.isfile(exit_path)
-        gone = (proc.poll() is not None) if proc else not alive(pid)
+        gone = not alive(pid)
         drain()
         if done or gone:
             break
-        time.sleep(1)
+        time.sleep(0.25)
     time.sleep(0.2)
     drain()
     if os.path.isfile(exit_path):
         return int(open(exit_path).read().strip() or 3)
-    if proc and proc.returncode == 2:
-        return 2
     print("gate: exit 3 the run at %s ended without a result" % os.path.relpath(run_dir, ROOT))
     return 3
 
