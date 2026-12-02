@@ -126,6 +126,44 @@ import Testing
         #expect(GateRun(directory: directory, pid: 0).exitText == nil)
     }
 
+    @Test func `E-GATE-1 a starter whose child cannot start the run exits 3 and says why`() throws {
+        let home = try GateHome("startless")
+        defer { home.remove() }
+        // Five descriptors: the starter's pipe fits beside the standard streams, the child's /dev/null does not.
+        let starter = try GateProbe.spawn(["idle"], home: home.url, ownGroup: true, descriptors: 5)
+        let rest = starter.finish()
+        let output = starter.firstLine + rest.output
+
+        #expect(rest.code == 3)
+        #expect(output.hasPrefix("gate: exit 3 the run at "))
+        #expect(output.contains("could not be started: OSError: [Errno 24]"))
+        #expect(!output.contains("fork failed"))
+        #expect(!output.contains("Traceback"))
+        let directory = try #require(try home.runDirectories().first)
+        #expect(GateRun(directory: directory, pid: 0).exitText == nil)
+        #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent("pid.txt").path))
+    }
+
+    @Test func `E-GATE-1 a run that cannot write its result has printed its last line and wait answers 3`() throws {
+        let home = try GateHome("unwritable")
+        defer { home.remove() }
+        let starter = try home.start()
+        let run = try home.run(of: starter)
+        // A directory where exit.txt belongs: the result cannot be written, so what is there was done before it.
+        let blocked = run.directory.appendingPathComponent("exit.txt")
+        try FileManager.default.createDirectory(at: blocked, withIntermediateDirectories: false)
+
+        try run.release()
+        let rest = starter.finish()
+        let waited = try run.wait()
+
+        #expect(rest.code == 3)
+        #expect(waited.code == 3)
+        #expect(waited.output.contains("\ngate: exit 0 tier=idle "))
+        #expect(waited.lastLine.contains("ended without a result"))
+        #expect(run.exitText == nil)
+    }
+
     @Test func `E-GATE-1 fast and full are refused under a test home`() throws {
         let home = try GateHome("realtier")
         defer { home.remove() }
@@ -318,16 +356,22 @@ enum GateProbe {
         try spawn(["idle"], home: home, environment: environment, ownGroup: true)
     }
 
-    /// `forkless` starts the gate under a process limit of one, so its own fork fails (EAGAIN).
+    /// `forkless` starts the gate under a process limit of one, so its own fork fails (EAGAIN). `descriptors`
+    /// starts it with only its standard streams open and that limit on open files (EMFILE beyond it).
     static func spawn(
-        _ arguments: [String], home: URL?, environment: [String: String] = [:], ownGroup: Bool, forkless: Bool = false
+        _ arguments: [String], home: URL?, environment: [String: String] = [:], ownGroup: Bool, forkless: Bool = false,
+        descriptors: Int? = nil
     ) throws -> Spawned {
         let gate = Repo.root.appendingPathComponent("scripts/gate").path
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         // The process leads a group and then becomes the gate itself, so its pid is also its group.
         let limit = "import resource as r; r.setrlimit(r.RLIMIT_NPROC, (1, r.getrlimit(r.RLIMIT_NPROC)[1])); "
-        let lead = (forkless ? limit : "")
+        let files = descriptors.map {
+            "import os, resource as r; os.closerange(3, 256); "
+                + "r.setrlimit(r.RLIMIT_NOFILE, (\($0), r.getrlimit(r.RLIMIT_NOFILE)[1])); "
+        }
+        let lead = (forkless ? limit : "") + (files ?? "")
             + "import os, sys; os.setpgid(0, 0); os.execv(sys.executable, [sys.executable, '-I'] + sys.argv[1:])"
         process.arguments = ["python3", "-I"] + (ownGroup ? ["-c", lead] : []) + [gate] + arguments
         process.currentDirectoryURL = Repo.root
