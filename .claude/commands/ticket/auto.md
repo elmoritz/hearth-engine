@@ -109,7 +109,11 @@ Everything lives in `.build/auto-loop/` (gitignored):
 
 ## Gate runs
 
-Every build and test goes through `scripts/gate`. This session starts a full run with Bash `run_in_background: true` and `timeout: 7200000`, then waits for its completion notification in the same turn: one wait per run, no `sleep` loop, no `tail` of a log in flight, no status checks in between. Where a tool call's own limit can stop the run (HE-54), start it detached instead, `bash scripts/loop-log --pid .build/tickets/HE-N-gate.pid -- scripts/gate full ...`, and wait with `scripts/gate --wait <run_dir>`. Read the last line (`gate: exit <n> ...`) and, when it is not `0`, the step lines above it. If the wrapper died, `scripts/gate --wait <run_dir>` finishes it. Exit `2` means another gate is running in this checkout: wait on that one. While a gate is in flight nothing switches the working tree.
+Every build and test goes through `scripts/gate`. A full run takes longer than one tool call may (10 minutes), and a headless session ends when its turn ends: a background task's completion notification never arrives in it. So this session starts every full run detached and waits for it in the same turn, one command per call:
+
+1. Start: `bash scripts/loop-log --pid .build/auto-loop/gate.pid -- scripts/gate full [--ticket N --base <sha>]`.
+2. Its run directory is the newest under `.build/gate/`: `ls -t .build/gate | head -1`.
+3. Wait, foreground, `timeout: 600000`, as many times as needed: `scripts/gate --wait .build/gate/<that directory> 2>&1 | tail -20`. Cut off before its `gate: exit` line: wait again. Never end the turn between waits, and never start another gate meanwhile. Read the last line (`gate: exit <n> ...`) and, when it is not `0`, the step lines above it. If the wrapper died, `scripts/gate --wait <run_dir>` finishes it. Exit `2` means another gate is running in this checkout: wait on that one. While a gate is in flight nothing switches the working tree.
 
 ## Step 2: wrap up
 
