@@ -117,25 +117,44 @@ The loop never waits for it and no agent ever writes a decision into it.
 **A row.** `id` (`HE-<N>-<catalogue id>-<variant>`), `ticket`, `catalogue_id`, `variant`, `gpu_family`, `round`,
 `status` (`in_review`, `changes_requested`, `approved`, `shipped`), `path` (the image in the repository), `sha256`,
 `intent` (what the image must show, one sentence), `gates` (one or two lines of numbers), `reference_url`,
-`render_url`, for a changed reference `old_reference_url` and `diff_url`, and `submitted_at`. A decision is the
-page's to write: `status`, `decision_note`, `decided_at`, `decided_by` and `decided_sha256`, the hash the owner saw.
+`render_url`, for a changed reference `old_reference_url` and `diff_url`, and `submitted_at`. A partly transparent
+image has two pictures, so its row also carries `reference_light_url`, and `reference_label` and
+`reference_light_label` ("over #1E232B", "over #F3F2EE"); a changed reference that was partly transparent likewise
+`old_reference_light_url` and the two `old_reference_*_label` fields. `sha256` is always the hash of the stored
+file at `path`, never of a picture of it. A decision is the
+page's to write: `status`, `decision_note`, `decided_at`, `decided_by` and `decided_sha256`, the hash the owner saw
+(the row's `sha256`).
 That is what the decision step requires of the page, not something checked against the published artifact: a page
-that writes no `decided_sha256` leaves every approval waiting. The supervisor, who published it, confirms the five
-fields before the first submission.
+that writes no `decided_sha256` leaves every approval waiting, and a page that does not show `reference_light_url`
+beside `reference_url`, each under its label, shows the owner half of a partly transparent reference. The
+supervisor, who published it, confirms the five fields and the two pictures before the first submission.
 
 **Submit**, when a ticket lands with candidates. The loop writes a manifest of them from the implementer's Evidence,
-`scripts/references.py stage` lays out what to upload (the candidate, the render it came from, and for a changed
-reference the old image and the diff), the loop uploads those to the gallery's asset store and writes the rows that
+`scripts/references.py stage` lays out what to upload (the candidate as the owner is to see it, the render it came
+from, and for a changed reference the old image and the diff), the loop uploads those to the gallery's asset store and writes the rows that
 `scripts/references.py rows` prints: always `in_review`, never a decision field. The ticket waits in review and the
 loop goes on. A new round replaces the row, with `round` one higher. A headless run has no gallery tools: it leaves
 the staged files and a note in `.build/auto-loop/gallery-outbox/`, and the supervisor uploads and writes the rows
 after the run.
 
-What is uploaded is the stored file, byte for byte; `stage` converts nothing. A stored reference is the
-premultiplied readback until HE-60 lands, and a premultiplied PNG shows partly transparent edges too dark. So no
-submission goes out before HE-60 has landed (owner, 2026-12-02): `stage` refuses until then, and HE-60 lifts that
-when it settles which file the owner is shown. A ticket whose submission did not go out (this, or a failed upload)
-waits in review without a row and is listed in the run's report under *Needs a human*.
+**What the owner is shown** (E-GOLD-7; decided on HE-66, 2026-12-02). An opaque reference is uploaded as stored,
+byte for byte. A partly transparent one is uploaded as two opaque pictures: the image composited as the engine
+draws it over `#1E232B` and over `#F3F2EE`, each labelled with its background. The stored file is the premultiplied
+readback (HE-60), and any viewer that still has an alpha to blend gets the edges wrong: a browser blends encoded
+values and shows half-white over black as 128 where the engine draws 188. The pixels are the harness's:
+whatever writes a stored reference calls `ReferenceView.write` with the image it encoded, which leaves a view file
+(`<stem>.view.json`, `hearth.reference-view/1`) and the composites in a directory outside `Tests/`, by convention
+`.build/reference-views/`. The view names the hash of the stored file it was made from. The implementer lists it
+with the candidate in Evidence *References*, and the manifest entry names it as `view` (and, when the reference
+changed, the view of the image at the base as `old_view`). `stage` decodes and converts nothing: it refuses, and
+copies nothing, when a candidate has no view, the view was made for other bytes, or a composite is missing or not
+the file the view was written with. A view is a build product: when it is gone, the test that wrote it writes it
+again. The row and the approval record carry the stored file's hash; a composite is a picture for a person and is
+never stored as a reference. The render and the diff are uploaded as they are, so a render with transparency is
+written through `composited(over:)` first.
+
+A ticket whose submission did not go out (a refusal, or a failed upload) waits in review without a row and is
+listed in the run's report under *Needs a human*.
 
 **Act on decisions**, at the start of every run. The loop reads the collection into a file and
 `scripts/references.py decide` judges it, per ticket:

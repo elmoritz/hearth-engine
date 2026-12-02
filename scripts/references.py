@@ -12,14 +12,21 @@ image. Only the owner decides there. This script never talks to it: /ticket:auto
 rules live here, with a self-test, and nothing in them needs a network.
 
 stage   Checks the manifest the loop wrote for a ticket's candidates (a JSON list; per image `path`,
-        `catalogue_id`, `variant`, `gpu_family`, `intent`, optionally `gates`, `render`, `diff`) and copies
-        into DIR what the loop uploads: the candidate, the image at REV when the reference changed, the
-        render and the diff when named. Prints, per row id, the files and the row field each URL fills.
-        Every file is copied byte for byte; nothing is converted. A stored reference is the premultiplied
-        readback until HE-60 lands, which shows partly transparent edges too dark, so until then (HELD)
-        stage refuses and copies nothing: no submission goes out (owner, 2026-12-02). HE-60 lifts it.
+        `catalogue_id`, `variant`, `gpu_family`, `intent`, `view`, optionally `gates`, `render`, `diff`,
+        and `old_view` when the reference changed since REV) and copies into DIR what the loop uploads.
+        Prints, per row id, the files, the row field each URL fills and the label of each composite.
+        What the owner is shown is the image as the engine draws it (E-GOLD-7, the Decision on HE-66): a
+        stored reference is the premultiplied readback, and a viewer that blends its alpha shows every
+        partly transparent edge too dark. So every candidate names a `view`, the file the harness's
+        `ReferenceView.write` left for it: an opaque image is staged as stored, byte for byte; a partly
+        transparent one as its two opaque composites, over BACKGROUNDS. The view names the hash of the
+        stored file it was made from; stage refuses, and copies nothing, when a view is missing, names
+        other bytes, or a composite is missing or not the file the view was written with. This script
+        decodes no image and converts nothing: the pixels are the harness's. Render and diff are copied
+        as they are.
 rows    Prints the rows to write (a JSON list). FILE of --urls maps a row id to its URLs. A row is always
-        `in_review` and never carries a decision field: those are the owner's.
+        `in_review` and never carries a decision field: those are the owner's. Its `sha256` is the stored
+        file's hash, never a composite's; a composite URL comes with a `*_label` ("over #1E232B").
 decide  Reads the collection's rows (a JSON list as read from the gallery, or the supervisor's export of
         it, an object with that list under `rows`) and acts per ticket:
           approved           every open row is approved for exactly the bytes in this checkout:
@@ -66,11 +73,16 @@ CATALOGUE_ID = r"[A-Z]-[A-Z0-9]+-\d+"
 VARIANT = r"[a-z0-9][a-z0-9._-]*"
 ROW_ID = re.compile(r"^HE-(\d+)-(%s)-(%s)$" % (CATALOGUE_ID, VARIANT))
 TICKET = re.compile(r"^(?:HE-)?(\d+)$")
-URL_FIELDS = ("reference_url", "render_url", "old_reference_url", "diff_url")
+VIEW_SCHEMA = "hearth.reference-view/1"
+# The Decision on HE-66: a partly transparent reference is shown composited over these two, dark then light.
+# The harness draws them (ReviewBackground.declared); a view that holds others is refused here.
+BACKGROUNDS = ("#1E232B", "#F3F2EE")
+# The row fields a view fills, in the order of BACKGROUNDS. An opaque view fills the first alone.
+VIEW_FIELDS = ("reference_url", "reference_light_url")
+OLD_VIEW_FIELDS = ("old_reference_url", "old_reference_light_url")
+URL_FIELDS = VIEW_FIELDS + ("render_url",) + OLD_VIEW_FIELDS + ("diff_url",)
 DECISION_FIELDS = ("decision_note", "decided_at", "decided_by", "decided_sha256")
 NOTE_LIMIT = 4000
-# The ticket whose landing makes a staged file fit for the owner's eyes; None once it has landed.
-HELD = "HE-60"
 
 
 class Refused(Exception):
@@ -109,11 +121,11 @@ def plain_relative(path, suffix=".png"):
     return None
 
 
-def inside(root, path, top):
+def inside(root, path, top, what="image"):
     """None when the file `path` exists below root/top once links are resolved, else the reason."""
     full = os.path.join(root, path)
     if not os.path.isfile(full):
-        return "no such image in this checkout"
+        return "no such %s in this checkout" % what
     home = os.path.realpath(os.path.join(root, top)) + os.sep
     if not os.path.realpath(full).startswith(home):
         return "leaves %s" % (top or "the repository")
@@ -289,8 +301,53 @@ def decide(rows, root=ROOT, dry_run=False, only=()):
     return report
 
 
+def load_view(root, path, sha):
+    """The view file the harness wrote (ReferenceView.write), checked.
+
+    `sha` is the hash of the stored image the view must have been made from; None leaves that unchecked.
+    -> {"opaque": bool, "composites": [path, ...]}: no composites when opaque, else one file per BACKGROUNDS.
+    Refused, with the reason, for anything else."""
+    if path is None:
+        raise Refused("no view file named (ReferenceView.write in the harness writes one)")
+    why = plain_relative(path, ".json") or inside(root, path, "", "file")
+    if why:
+        raise Refused(why)
+    try:
+        with open(os.path.join(root, path), encoding="utf-8") as f:
+            v = json.load(f)
+    except (OSError, ValueError):
+        raise Refused("not JSON")
+    if not isinstance(v, dict) or v.get("schema") != VIEW_SCHEMA:
+        raise Refused("not a %s file" % VIEW_SCHEMA)
+    if sha is not None and not same_hash(v.get("reference_sha256"), sha):
+        raise Refused("made for another image (reference_sha256)")
+    opaque, listed = v.get("opaque"), v.get("composites")
+    if not isinstance(opaque, bool) or not isinstance(listed, list):
+        raise Refused("opaque is not true or false, or composites is not a list")
+    if opaque:
+        if listed:
+            raise Refused("says opaque and lists composites")
+        return {"opaque": True, "composites": []}
+    if [c.get("background") if isinstance(c, dict) else None for c in listed] != list(BACKGROUNDS):
+        raise Refused("its composites are not over %s and %s, in that order" % BACKGROUNDS)
+    files = []
+    for c in listed:
+        name = c.get("file")
+        rel = "/".join(p for p in (os.path.dirname(path), name) if p) if isinstance(name, str) else None
+        why = plain_relative(rel) or inside(root, rel, "", "file")
+        if why:
+            raise Refused("composite %s: %s" % (one_line(name), why))
+        if not same_hash(c.get("sha256"), sha256_file(os.path.join(root, rel))):
+            raise Refused("composite %s: not the file the view was written with (sha256)" % one_line(name))
+        files.append(os.path.join(root, rel))
+    return {"opaque": False, "composites": files}
+
+
 def manifest_entries(manifest, ticket, root):
-    """The loop's manifest, checked. -> [{id, path, sha256, catalogue_id, variant, gpu_family, intent, ...}]."""
+    """The loop's manifest, checked. -> [{id, path, sha256, catalogue_id, variant, gpu_family, intent, view, ...}].
+
+    `view` is the candidate's view, loaded and bound to the image's hash. `old_view`, when named, is loaded
+    unbound (`old_view_path` keeps its path): only stage knows the bytes at the base it must match."""
     if not isinstance(manifest, list) or not manifest:
         raise Refused("the manifest is not a JSON list with at least one image")
     out, seen = [], set()
@@ -329,6 +386,16 @@ def manifest_entries(manifest, ticket, root):
                 if why:
                     no("%s: %s" % (field, why))
                 entry[field] = p
+        try:
+            entry["view"] = load_view(root, e.get("view"), entry["sha256"])
+        except Refused as x:
+            no("view: %s" % x)
+        if e.get("old_view") is not None:
+            try:
+                entry["old_view"] = load_view(root, e["old_view"], None)
+            except Refused as x:
+                no("old_view: %s" % x)
+            entry["old_view_path"] = e["old_view"]
         out.append(entry)
     return out
 
@@ -339,38 +406,78 @@ def image_at(root, rev, path):
     return r.stdout if r.returncode == 0 else None
 
 
-def stage(ticket, base, manifest, out_dir, root=ROOT, held=HELD):
-    """Copy what the loop uploads into out_dir. -> [{id, path, sha256, changed, uploads: {row field: file}}]."""
-    if held:
-        raise Refused("no submission until %s has landed: what is staged is the stored file, byte for byte, "
-                      "and a stored reference is the premultiplied readback until then" % held)
+def label_field(url_field):
+    """The row field that says which background the image at `url_field` sits on."""
+    return url_field[:-len("url")] + "label"
+
+
+def stage(ticket, base, manifest, out_dir, root=ROOT):
+    """Copy what the loop uploads into out_dir.
+
+    -> [{id, path, sha256, changed, uploads: {row field: file}, labels: {label field: text}}]. `sha256` is the
+    stored image's. Everything is checked before the first file is written: a refusal copies nothing."""
     if subprocess.run(["git", "-C", root, "rev-parse", "-q", "--verify", base + "^{commit}"],
                       capture_output=True).returncode != 0:
         raise Refused("no commit %s" % base)
-    entries = manifest_entries(manifest, ticket, root)
-    os.makedirs(out_dir, exist_ok=True)
-    plan = []
-    for e in entries:
-        def put(role, source=None, data=None):
-            name = "%s.%s.png" % (e["id"], role)
-            target = os.path.join(out_dir, name)
-            if data is None:
-                shutil.copyfile(source, target)
-            else:
-                with open(target, "wb") as f:
-                    f.write(data)
-            return target
-        uploads = {"reference_url": put("reference", os.path.join(root, e["path"]))}
+    plan, copies = [], []
+    for k, e in enumerate(manifest_entries(manifest, ticket, root)):
+        uploads, labels = {}, {}
+
+        def put(field, role, source=None, data=None):
+            uploads[field] = os.path.join(out_dir, "%s.%s.png" % (e["id"], role))
+            copies.append((uploads[field], source, data))
+
+        def put_view(view, fields, roles, source=None, data=None):
+            """An opaque image as it is stored; any other as its composites, each with its label."""
+            if view["opaque"]:
+                put(fields[0], roles[0], source, data)
+                return
+            for field, role, composite, background in zip(fields, roles, view["composites"], BACKGROUNDS):
+                put(field, role, composite)
+                labels[label_field(field)] = "over " + background
+
+        put_view(e["view"], VIEW_FIELDS, ("reference", "reference-light"), source=os.path.join(root, e["path"]))
         old = image_at(root, base, e["path"])
         changed = old is not None and hashlib.sha256(old).hexdigest() != e["sha256"]
         if changed:
-            uploads["old_reference_url"] = put("old", data=old)
+            try:
+                old_view = load_view(root, e.get("old_view_path"), hashlib.sha256(old).hexdigest())
+            except Refused as x:
+                raise Refused("manifest entry %d: old_view: %s" % (k, x))
+            put_view(old_view, OLD_VIEW_FIELDS, ("old", "old-light"), data=old)
         if "render" in e:
-            uploads["render_url"] = put("render", os.path.join(root, e["render"]))
+            put("render_url", "render", os.path.join(root, e["render"]))
         if "diff" in e:
-            uploads["diff_url"] = put("diff", os.path.join(root, e["diff"]))
-        plan.append({"id": e["id"], "path": e["path"], "sha256": e["sha256"], "changed": changed, "uploads": uploads})
+            put("diff_url", "diff", os.path.join(root, e["diff"]))
+        plan.append({"id": e["id"], "path": e["path"], "sha256": e["sha256"], "changed": changed,
+                     "uploads": uploads, "labels": labels})
+    os.makedirs(out_dir, exist_ok=True)
+    for target, source, data in copies:
+        if data is None:
+            shutil.copyfile(source, target)
+        else:
+            with open(target, "wb") as f:
+                f.write(data)
     return plan
+
+
+def label_row(row, view, fields):
+    """Hold a row's URLs to the view they show, and label its composites. `view` is None when none was named."""
+    first, light = fields
+    if first not in row:
+        if light in row:
+            raise Refused("%s: %s without %s" % (row["id"], light, first))
+        return
+    if view is None:
+        raise Refused("%s: %s without an old_view in the manifest" % (row["id"], first))
+    if view["opaque"]:
+        if light in row:
+            raise Refused("%s: %s for an opaque image" % (row["id"], light))
+        return
+    if light not in row:
+        raise Refused("%s: no %s, and the image is shown as two composites" % (row["id"], light))
+    for field, background in zip(fields, BACKGROUNDS):
+        row[label_field(field)] = "over " + background
 
 
 def rows_for(ticket, rnd, manifest, urls, now, root=ROOT):
@@ -398,6 +505,8 @@ def rows_for(ticket, rnd, manifest, urls, now, root=ROOT):
             row[field] = u
         if "reference_url" not in row:
             raise Refused("%s: no reference_url" % e["id"])
+        label_row(row, e["view"], VIEW_FIELDS)
+        label_row(row, e.get("old_view"), OLD_VIEW_FIELDS)
         row.setdefault("render_url", row["reference_url"])
         rows.append(row)
     return rows
@@ -411,7 +520,7 @@ def load(path):
         raise Refused("%s: %s" % (path, x))
 
 
-def main(args, root=ROOT, held=HELD):
+def main(args, root=ROOT):
     if args == ["--self-test"]:
         return self_test()
     p = argparse.ArgumentParser(prog="scripts/references.py", description=__doc__.split("\n\n")[0])
@@ -439,7 +548,7 @@ def main(args, root=ROOT, held=HELD):
         if a.command != "decide" and a.ticket < 1:
             raise Refused("ticket %d: tickets start at 1" % a.ticket)
         if a.command == "stage":
-            result = stage(a.ticket, a.base, load(a.manifest), a.out, root, held)
+            result = stage(a.ticket, a.base, load(a.manifest), a.out, root)
         elif a.command == "rows":
             now = a.now or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             result = rows_for(a.ticket, a.round, load(a.manifest), load(a.urls), now, root)
@@ -490,6 +599,27 @@ def self_test():
             with open(os.path.join(root, rel), "wb") as f:
                 f.write(b"\x89PNG\r\n" + data)
             return rel, sha256_file(os.path.join(root, rel))
+
+        views = ".build/reference-views"
+
+        def raw_view(name, body):
+            rel = "%s/%s.view.json" % (views, name)
+            os.makedirs(os.path.join(root, views), exist_ok=True)
+            with open(os.path.join(root, rel), "w", encoding="utf-8") as f:
+                f.write(body)
+            return rel
+
+        def view(of, name, over=None, sha=None, **more):
+            """A view file as the harness writes it, for the image at `of` (or for bytes that hash to `sha`):
+            opaque without `over`, else one composite of those bytes per background. `more` replaces fields."""
+            listed = []
+            for background, data in zip(BACKGROUNDS, over or ()):
+                rel, digest = image("%s.over-%s.png" % (name, background[1:]), data, where=views)
+                listed.append({"background": background, "file": os.path.basename(rel), "sha256": digest})
+            body = {"schema": VIEW_SCHEMA, "reference_sha256": sha or sha256_file(os.path.join(root, of)),
+                    "opaque": over is None, "composites": listed}
+            body.update(more)
+            return raw_view(name, json.dumps(body))
 
         def row(n, cid, variant, path, sha, status="in_review", **more):
             r = {"id": "HE-%d-%s-%s" % (n, cid, variant), "ticket": "HE-%d" % n, "catalogue_id": cid,
@@ -778,7 +908,7 @@ def self_test():
 
         # rows
         entry = {"path": p, "catalogue_id": "E-TEX-1", "variant": "a", "gpu_family": "apple-m",
-                 "intent": "A white quad on black, no halo."}
+                 "intent": "A white quad on black, no halo.", "view": view(p, "E-TEX-1-a")}
         rid = "HE-7-E-TEX-1-a"
         url = "https://example.invalid/asset/1.png"
         made = rows_for(7, 1, [entry], {rid: {"reference_url": url}}, "2026-12-02T09:00:00Z", root)
@@ -788,7 +918,7 @@ def self_test():
                         "intent": "A white quad on black, no halo.", "submitted_at": "2026-12-02T09:00:00Z",
                         "reference_url": url, "render_url": url}])
         full = rows_for(7, 3, [dict(entry, gates="FLIP mean 0.01\nmax 3/255", status="approved", decided_by="agent",
-                                    decided_sha256=h, decision_note="fine")],
+                                    decided_sha256=h, decision_note="fine", old_view=view(p, "E-TEX-1-a.before"))],
                         {rid: {"reference_url": url, "render_url": url + "?r", "old_reference_url": url + "?o",
                                "diff_url": url + "?d", "status": "approved", "decided_by": "agent"}},
                         "t", root)[0]
@@ -852,44 +982,204 @@ def self_test():
         check("stage: the self-test's repository gets its base commit", g("commit", "-q", "-m", "base").returncode == 0)
         with open(os.path.join(root, p), "rb") as f:
             old_bytes = f.read()
-        image("E-TEX-1-a.png", b"one, changed")
+        _, p_sha = image("E-TEX-1-a.png", b"one, changed")
         n_path, n_sha = image("E-TEX-3-new.png", b"new")
         os.makedirs(os.path.join(root, ".build"), exist_ok=True)
         render, _ = image("render.png", b"render", where=".build/gate/run")
         diff, _ = image("diff.png", b"diff", where=".build/gate/run")
-        manifest = [dict(entry, render=render, diff=diff),
-                    dict(entry, path=n_path, catalogue_id="E-TEX-3", variant="new"),
-                    dict(entry, path=q, catalogue_id="E-TEX-2", variant="b")]
+        # E-TEX-1-a changed since the base and is partly transparent now: the harness left two composites of it.
+        # At the base it was opaque. E-TEX-3-new is new and opaque, E-TEX-2-b unchanged and opaque.
+        png = b"\x89PNG\r\n"
+        changed_entry = dict(entry, render=render, diff=diff, view=view(p, "E-TEX-1-a", (b"over dark", b"over light")),
+                             old_view=view(None, "E-TEX-1-a.old", sha=h))
+        new_entry = dict(entry, path=n_path, catalogue_id="E-TEX-3", variant="new", view=view(n_path, "E-TEX-3-new"))
+        manifest = [changed_entry, new_entry,
+                    dict(entry, path=q, catalogue_id="E-TEX-2", variant="b", view=view(q, "E-TEX-2-b"))]
         mpath = os.path.join(tmp, "manifest.json")
         with open(mpath, "w", encoding="utf-8") as f:
             json.dump(manifest, f)
         out_dir = os.path.join(tmp, "staged")
         stage_args = ["stage", "--ticket", "7", "--base", "main", "--manifest", mpath, "--out", out_dir]
+
+        def without(e, field):
+            return {k: v for k, v in e.items() if k != field}
+
+        no_view = "no view file named (ReferenceView.write in the harness writes one)"
+        bare = os.path.join(tmp, "bare.json")
+        with open(bare, "w", encoding="utf-8") as f:
+            json.dump([new_entry, without(changed_entry, "view")], f)
+        code, out = cli(["stage", "--ticket", "7", "--base", "main", "--manifest", bare, "--out", out_dir], root)
+        # The negative control: the stored file of a partly transparent reference never goes out on its own.
+        check("E-GOLD-7 stage: a manifest that names no view is refused and nothing is copied",
+              code == 2 and out == "" and said[-1].strip() == "references: manifest entry 1: view: " + no_view
+              and not os.path.exists(out_dir))
         code, out = cli(stage_args, root)
-        check("stage: nothing is staged while HE-60 is open, and the refusal says so",
-              HELD == "HE-60" and code == 2 and out == "" and "no submission until HE-60 has landed" in said[-1]
-              and not os.path.exists(out_dir)
-              and "HE-9" in (why_refused(lambda: stage(7, "main", manifest, out_dir, root, held="HE-9")) or "")
-              and refused(lambda: stage(7, "main", manifest, out_dir, root)) and not os.path.exists(out_dir))
-        code, out = cli(stage_args, root, held=None)
         plan = {e["id"]: e for e in json.loads(out)} if code == 0 else {}
 
         def staged(e, field):
             with open(e["uploads"][field], "rb") as f:
                 return f.read()
 
+        def digest(data):
+            return hashlib.sha256(data).hexdigest()
+
         changed, new, same = plan.get(rid, {}), plan.get("HE-7-E-TEX-3-new", {}), plan.get("HE-7-E-TEX-2-b", {})
-        check("stage: a new reference is copied under its row id",
-              code == 0 and new["changed"] is False and list(new["uploads"]) == ["reference_url"]
+        check("E-GOLD-7 stage: a partly transparent reference is staged as its two composites, each labelled",
+              code == 0 and staged(changed, "reference_url") == png + b"over dark"
+              and staged(changed, "reference_light_url") == png + b"over light"
+              and changed["uploads"]["reference_url"] == os.path.join(out_dir, rid + ".reference.png")
+              and changed["uploads"]["reference_light_url"] == os.path.join(out_dir, rid + ".reference-light.png")
+              and changed["labels"] == {"reference_label": "over #1E232B", "reference_light_label": "over #F3F2EE"}
+              and png + b"one, changed" not in [staged(changed, k) for k in changed["uploads"]])
+        check("E-GOLD-7 stage: the hash in the plan is the stored reference's, not a composite's",
+              changed["sha256"] == p_sha == sha256_file(os.path.join(root, p)) and changed["path"] == p
+              and p_sha not in (digest(staged(changed, "reference_url")), digest(staged(changed, "reference_light_url"))))
+        check("E-GOLD-7 stage: an opaque reference is staged byte for byte under its row id, without a label",
+              new["changed"] is False and list(new["uploads"]) == ["reference_url"] and new["labels"] == {}
               and new["uploads"]["reference_url"] == os.path.join(out_dir, "HE-7-E-TEX-3-new.reference.png")
-              and hashlib.sha256(staged(new, "reference_url")).hexdigest() == n_sha == new["sha256"] and new["path"] == n_path)
-        check("stage: a changed reference also yields the old image from the base",
+              and digest(staged(new, "reference_url")) == n_sha == new["sha256"] and new["path"] == n_path)
+        check("E-GOLD-7 stage: a changed reference stages the old image through its old view",
               changed.get("changed") is True and staged(changed, "old_reference_url") == old_bytes
-              and staged(changed, "reference_url") == b"\x89PNG\r\none, changed")
+              and changed["uploads"]["old_reference_url"] == os.path.join(out_dir, rid + ".old.png")
+              and "old_reference_light_url" not in changed["uploads"])
         check("stage: an unchanged image yields no old image; render and diff are copied when named",
               same.get("changed") is False and list(same["uploads"]) == ["reference_url"]
-              and staged(changed, "render_url") == b"\x89PNG\r\nrender" and staged(changed, "diff_url") == b"\x89PNG\r\ndiff"
-              and sorted(changed["uploads"]) == ["diff_url", "old_reference_url", "reference_url", "render_url"])
+              and staged(changed, "render_url") == png + b"render" and staged(changed, "diff_url") == png + b"diff"
+              and sorted(changed["uploads"]) == ["diff_url", "old_reference_url", "reference_light_url", "reference_url", "render_url"])
+        both_dir = os.path.join(tmp, "staged-both")
+        old_composites = view(None, "E-TEX-1-a.old-edges", (b"old over dark", b"old over light"), sha=h)
+        both = stage(7, "main", [dict(changed_entry, old_view=old_composites)], both_dir, root)[0]
+        check("E-GOLD-7 stage: an old image that was partly transparent is staged as its two composites too",
+              staged(both, "old_reference_url") == png + b"old over dark"
+              and staged(both, "old_reference_light_url") == png + b"old over light"
+              and both["uploads"]["old_reference_light_url"] == os.path.join(both_dir, rid + ".old-light.png")
+              and both["labels"] == {"reference_label": "over #1E232B", "reference_light_label": "over #F3F2EE",
+                                     "old_reference_label": "over #1E232B", "old_reference_light_label": "over #F3F2EE"}
+              and old_bytes not in [staged(both, k) for k in both["uploads"]])
+
+        def stage_why(*entries):
+            """Why stage refuses these entries, having written nothing; STAGED or COPIED when it did otherwise."""
+            target = os.path.join(tmp, "staged-refused")
+            why = why_refused(lambda: stage(7, "main", list(entries), target, root))
+            if os.path.exists(target):
+                shutil.rmtree(target)
+                return "STAGED" if why is None else "COPIED"
+            return why
+
+        def bad_view(name="bad", over=None, of=None, **more):
+            return stage_why(dict(new_entry, view=view(of or n_path, name, over, **more)))
+
+        pre = "manifest entry 0: view: "
+        other = pre + "made for another image (reference_sha256)"
+        shape = pre + "opaque is not true or false, or composites is not a list"
+        check("E-GOLD-7 stage: a view made for other bytes is refused, and says which",
+              bad_view(of=p) == other and bad_view(reference_sha256=None) == other
+              and bad_view(reference_sha256=n_sha[:-1]) == other and bad_view(reference_sha256=n_sha.upper()) == "STAGED")
+        check("E-GOLD-7 stage: a view of another schema, or one that is malformed, is refused, and says which",
+              bad_view(schema="hearth.reference-view/2") == pre + "not a hearth.reference-view/1 file"
+              and bad_view(schema=None) == pre + "not a hearth.reference-view/1 file"
+              and stage_why(dict(new_entry, view=raw_view("list", "[]"))) == pre + "not a hearth.reference-view/1 file"
+              and stage_why(dict(new_entry, view=raw_view("broken", "{"))) == pre + "not JSON"
+              and bad_view(opaque="yes") == shape and bad_view(opaque=None) == shape and bad_view(opaque=1) == shape
+              and bad_view(composites={}) == shape and bad_view(composites=None) == shape
+              and bad_view(composites=[{}]) == pre + "says opaque and lists composites")
+        check("E-GOLD-7 stage: a view that is absent, not a .json or not a plain path in the repository is refused",
+              stage_why(dict(new_entry, view=views + "/absent.view.json")) == pre + "no such file in this checkout"
+              and stage_why(dict(new_entry, view=n_path)) == pre + "not a .json"
+              and stage_why(dict(new_entry, view="/etc/hosts.json")) == pre + "not a relative path"
+              and stage_why(dict(new_entry, view=views + "/../reference-views/E-TEX-3-new.view.json")) == pre + "not a plain relative path"
+              and stage_why(dict(new_entry, view=7)) == pre + "no path"
+              and stage_why(dict(new_entry, view=None)) == pre + no_view)
+
+        composite = dict(new_entry, view=view(n_path, "edges", (b"dark", b"light")))
+        light_file = os.path.join(root, views, "edges.over-F3F2EE.png")
+        whole = stage_why(composite)
+        os.remove(light_file)
+        missing = stage_why(composite)
+        image("edges.over-F3F2EE.png", b"light, altered", where=views)
+        altered = stage_why(composite)
+        dark_sha = sha256_file(os.path.join(root, views, "edges.over-1E232B.png"))
+
+        def listed(*pairs):
+            return [{"background": b, "file": f, "sha256": dark_sha} for b, f in pairs]
+
+        def bad_composites(composites, name="edges-bad"):
+            return bad_view(name, opaque=False, composites=composites)
+
+        dark_file = "edges.over-1E232B.png"
+        check("E-GOLD-7 stage: a composite that is missing or altered is refused, and says which",
+              whole == "STAGED"
+              and missing == pre + "composite edges.over-F3F2EE.png: no such file in this checkout"
+              and altered == pre + "composite edges.over-F3F2EE.png: not the file the view was written with (sha256)"
+              and bad_composites(listed(("#1E232B", dark_file), ("#F3F2EE", dark_file))) == "STAGED"
+              and bad_composites(listed(("#1E232B", dark_file), ("#F3F2EE", None))) == pre + "composite None: no path"
+              and bad_composites(listed(("#1E232B", dark_file), ("#F3F2EE", "../x.png")))
+              == pre + "composite ../x.png: not a plain relative path"
+              and bad_composites(listed(("#1E232B", "edges.view.json"), ("#F3F2EE", dark_file)))
+              == pre + "composite edges.view.json: not a .png"
+              and bad_composites([dict(listed(("#1E232B", dark_file))[0], sha256=None), listed(("#F3F2EE", dark_file))[0]])
+              == pre + "composite edges.over-1E232B.png: not the file the view was written with (sha256)")
+        wrong = pre + "its composites are not over #1E232B and #F3F2EE, in that order"
+        check("E-GOLD-7 stage: backgrounds other than the two declared, in another order, one or three of them are refused",
+              bad_composites(listed(("#F3F2EE", dark_file), ("#1E232B", dark_file))) == wrong
+              and bad_composites(listed(("#1E232B", dark_file))) == wrong
+              and bad_composites(listed(("#1E232B", dark_file), ("#F3F2EE", dark_file), ("#000000", dark_file))) == wrong
+              and bad_composites(listed(("#1E232B", dark_file), ("#000000", dark_file))) == wrong
+              and bad_composites(listed(("#1e232b", dark_file), ("#F3F2EE", dark_file))) == wrong
+              and bad_composites(["#1E232B", "#F3F2EE"]) == wrong
+              and bad_composites([]) == wrong)
+        os.symlink(beyond, os.path.join(root, views, "escape.view.json"))
+        os.symlink(beyond, os.path.join(root, views, "escape.over-F3F2EE.png"))
+        check("E-GOLD-7 stage: a view or a composite that leaves the repository through a link is refused",
+              stage_why(dict(new_entry, view=views + "/escape.view.json")) == pre + "leaves the repository"
+              and bad_composites([listed(("#1E232B", dark_file))[0],
+                                  {"background": "#F3F2EE", "file": "escape.over-F3F2EE.png", "sha256": sha256_file(beyond)}])
+              == pre + "composite escape.over-F3F2EE.png: leaves the repository")
+        old_pre = "manifest entry 0: old_view: "
+        check("E-GOLD-7 stage: a changed reference without an old view, or with one for other bytes, is refused",
+              stage_why(without(changed_entry, "old_view")) == old_pre + no_view
+              and stage_why(dict(changed_entry, old_view=view(None, "old-other", sha=a_sha)))
+              == old_pre + "made for another image (reference_sha256)"
+              and stage_why(dict(changed_entry, old_view=changed_entry["view"]))
+              == old_pre + "made for another image (reference_sha256)"
+              and stage_why(dict(changed_entry, old_view=views + "/absent.view.json")) == old_pre + "no such file in this checkout"
+              and stage_why(dict(changed_entry, old_view=raw_view("old-broken", "{"))) == old_pre + "not JSON"
+              and stage_why(dict(new_entry, old_view=changed_entry["view"])) == "STAGED")
+        check("E-GOLD-7 stage: a refusal on the last entry copies nothing of the first",
+              stage_why(new_entry, without(changed_entry, "old_view")) == "manifest entry 1: old_view: " + no_view
+              and stage_why(new_entry, dict(changed_entry, variant="b", view=views + "/absent.view.json"))
+              == "manifest entry 1: view: no such file in this checkout")
+
+        link = "https://example.invalid/x.png"
+
+        def rows_why(e, **urls):
+            return why_refused(lambda: rows_for(7, 1, [e], {rid: dict(urls, reference_url=link)}, "t", root))
+
+        opaque_now = dict(changed_entry, view=view(p, "E-TEX-1-a.opaque"))
+        labelled = rows_for(7, 1, [dict(changed_entry, old_view=old_composites)],
+                            {rid: {"reference_url": link, "reference_light_url": link + "?l", "old_reference_url": link + "?o",
+                                   "old_reference_light_url": link + "?ol"}}, "t", root)[0]
+        check("E-GOLD-7 rows: composite URLs carry their labels and the row the stored reference's hash",
+              labelled["reference_label"] == "over #1E232B" and labelled["reference_light_label"] == "over #F3F2EE"
+              and labelled["old_reference_label"] == "over #1E232B" and labelled["old_reference_light_label"] == "over #F3F2EE"
+              and labelled["reference_light_url"] == link + "?l" and labelled["old_reference_light_url"] == link + "?ol"
+              and labelled["sha256"] == p_sha and labelled["path"] == p and labelled["render_url"] == link
+              and not [k for k in made[0] if k.endswith("_label")]
+              and rows_why(changed_entry, reference_light_url=link, old_reference_url=link) is None)
+        check("E-GOLD-7 rows: a composite view without its light URL, or a light URL for an opaque image, is refused",
+              rows_why(changed_entry) == rid + ": no reference_light_url, and the image is shown as two composites"
+              and rows_why(opaque_now, reference_light_url=link) == rid + ": reference_light_url for an opaque image"
+              and rows_why(opaque_now) is None
+              and rows_why(changed_entry, reference_light_url=link, old_reference_url=link, old_reference_light_url=link)
+              == rid + ": old_reference_light_url for an opaque image"
+              and rows_why(dict(changed_entry, old_view=old_composites), reference_light_url=link, old_reference_url=link)
+              == rid + ": no old_reference_light_url, and the image is shown as two composites"
+              and rows_why(changed_entry, reference_light_url=link, old_reference_light_url=link)
+              == rid + ": old_reference_light_url without old_reference_url"
+              and rows_why(without(changed_entry, "old_view"), reference_light_url=link, old_reference_url=link)
+              == rid + ": old_reference_url without an old_view in the manifest"
+              and rows_why(changed_entry, reference_light_url="http://example.invalid/x.png")
+              == rid + ": reference_light_url is not an https URL")
         upath = os.path.join(tmp, "urls.json")
         with open(upath, "w", encoding="utf-8") as f:
             json.dump({i: {k: "https://example.invalid/%s/%s" % (i, k) for k in e["uploads"]} for i, e in plan.items()}, f)
@@ -902,7 +1192,7 @@ def self_test():
               and listed[1]["render_url"] == listed[1]["reference_url"] and listed[0]["round"] == 2
               and cli(["rows", "--ticket", "7", "--round", "2", "--manifest", mpath, "--urls", upath, "--now", "T"], root)[1].count('"submitted_at": "T"') == 3)
         def stage_says(args):
-            code, _ = cli(["stage"] + args + ["--out", out_dir], root, held=None)
+            code, _ = cli(["stage"] + args + ["--out", out_dir], root)
             return "%d %s" % (code, said[-1].strip())
 
         check("stage: a missing image, a manifest that is not a list, or an unknown base exits 2",
@@ -912,12 +1202,9 @@ def self_test():
               and cli(["rows", "--ticket", "0", "--round", "1", "--manifest", mpath, "--urls", upath], root)[0] == 2
               and cli(["rows", "--ticket", "7", "--round", "0", "--manifest", mpath, "--urls", upath], root)[0] == 2
               and stage_says(["--ticket", "7", "--base", "main", "--manifest", os.path.join(tmp, "absent.json")]).startswith("2 references: ")
-              and why_refused(lambda: stage(7, "main", [dict(entry, path=refs + "/absent.png")], out_dir, root, held=None))
-              == "manifest entry 0: path: no such image in this checkout")
-        escape_dir = os.path.join(tmp, "staged-escape")
+              and stage_why(dict(entry, path=refs + "/absent.png")) == "manifest entry 0: path: no such image in this checkout")
         check("stage: a render that leaves the repository through a link is refused and nothing is copied",
-              why_refused(lambda: stage(7, "main", [dict(entry, render="docs/escape.png")], escape_dir, root, held=None))
-              == "manifest entry 0: render: leaves the repository" and not os.path.exists(escape_dir))
+              stage_why(dict(entry, render="docs/escape.png")) == "manifest entry 0: render: leaves the repository")
         check("the self-test left no record in its repository", no_records())
 
     failed = [n for n, ok in checks if not ok]
