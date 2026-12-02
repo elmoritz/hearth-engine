@@ -184,7 +184,14 @@ Inside `HearthHarness`:
   inverse of the engine's `premultiplied()`, divided in linear light: the form of an image a person opens, since PNG
   is straight alpha and a readback is not (HE-60). `GoldenCheck` writes its actual and expected files through it;
   comparisons, hashes and whatever is stored for a machine keep the premultiplied image. Alpha 0 becomes clear and
-  light beyond its alpha clamps: straight alpha holds neither.
+  light beyond its alpha clamps: straight alpha holds neither. `ReferenceView` is what the owner is shown of a
+  stored reference (HE-66, E-GOLD-7): an opaque image as stored, a partly transparent one as two opaque composites
+  over `ReviewBackground.dark` and `.light`, made by `composited(over:)` (premultiplied-over in linear light, the
+  engine's blend and encode on the CPU, held to the engine's own render by a GPU test). `write` leaves the
+  composites and a view file (`hearth.reference-view/1`) that names the stored file's hash; `scripts/references.py`
+  stages from that file and decodes nothing. Whatever writes a stored reference calls it, into a directory outside
+  `Tests/`. A composite is a picture for a person: it is never compared, hashed into a row or stored as a
+  reference.
 - **`Corpus/SyntheticCorpus`**: the synthetic tier of D21, generated with integer arithmetic; no binary asset. It
   also holds the swatch chart (`swatches`, `swatchChart`), outside `generate()`.
 - **`Corpus/ContainerWriter`** (`KTX2File`, `ASTCBlock`, `MipChain`) and **`Corpus/TextureFixtures`**: synthetic
@@ -248,7 +255,9 @@ Inside `HearthHarness`:
   `artifactWriteFailed`, `invalidPixelsPerDegree`); `NearExact` with `NearExactTolerance` and `NearExactResult`;
   `FLIP` with `FLIPThreshold` and `FLIPResult`, for viewing conditions of 1 to 1024 pixels per degree;
   `DeltaE2000` with its `Lab` and `Result`; `PNGEncoder`; `RGBA8.unpremultiplied()` and
-  `PixelImage.unpremultiplied()`, the straight-alpha view of a readback.
+  `PixelImage.unpremultiplied()`, the straight-alpha view of a readback; `ReferenceView` (`write`, `schema`) with
+  `ReferenceViewFiles` and `ReviewBackground`, `RGBA8.composited(over:)`, `PixelImage.composited(over:)` and
+  `PixelImage.isOpaque`, the view of a stored reference for its review.
 - `SyntheticCorpus`, `CorpusProjection`, `CorpusEntry`, `HarnessScene`, `SplitMix64`, `PixelImage.sha256`.
 - `KTX2File`, `ASTCBlock`, `MipChain`, `TextureFixtures`, `Footprint`.
 
