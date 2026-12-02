@@ -50,6 +50,8 @@ public struct SceneFile: Sendable, Hashable {
     /// as HE-21 wrote it.
     public static let version = 2
     /// The versions this build reads (E-SER-2). Each has a fixture in the tests that must keep decoding.
+    /// Colour bytes are read as written in every version and mean what an `RGBA8` means today: a file written
+    /// before HE-3 is not converted on read (Decisions D18 amendment, E-SER-4).
     public static let supportedVersions: ClosedRange<Int> = 1...version
 
     public var layers: [SceneTileLayer]

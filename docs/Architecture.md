@@ -47,7 +47,7 @@ One package (`Package.swift`: Swift 6 language mode and warnings as errors on ev
 |---|---|---|---|
 | `HearthEngine` | `Sources/HearthEngine` | The engine: values, errors, the frame plan, the GPU boundary, shaders, the frame loop | Metal, QuartzCore, Foundation, os |
 | `HearthHarness` | `Sources/HearthHarness` | What tests, and later the viewer, the benchmark app and the D22 harness tool, are built on: device probe, receipts, golden comparison, synthetic corpus, scene catalogue | `HearthEngine`, Metal, Foundation, CryptoKit |
-| `HearthEngineTests` | `Tests/HearthEngineTests` | The E and B suites that run on the Mac; `Fixtures/` holds a scene file of every version the engine reads (E-SER-2) | both |
+| `HearthEngineTests` | `Tests/HearthEngineTests` | The E and B suites that run on the Mac; `Fixtures/` holds a scene file of every version the engine reads (E-SER-2) and the version-1 file whose rendering is pinned (E-SER-4) | both |
 
 The engine imports nothing of the harness. Inside `HearthEngine`:
 
@@ -73,7 +73,9 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   writes it) a named region of one (`region`: `texture`, `name`, `sampling`); version 1 reads as HE-21 wrote it.
   Names compare as `String`s (canonical equivalence) while the bytes follow
   the scalars, so `==` scenes may encode differently; one value always encodes the same. `RenderOptions` are not
-  in the file: they are the replaying caller's choice.
+  in the file: they are the replaying caller's choice. Colour bytes are read as written in every version and mean
+  what an `RGBA8` means today (invariant 10): a file written before HE-3 is not converted and does not reproduce
+  its pre-HE-3 pixels (D18 amendment; `Fixtures/scene-v1-blend.json` pins the rendering, E-SER-4).
 - **`FramePlan`** (internal): a frame validated against a target and one pinned `TextureTable`, turned into
   vertices and draws, opaque draws first. Pure; every refusal (target size, format, a quad that is not finite, a
   missing texture or region, an opaque quad after a blended one) is decided here, before a Metal call exists. Each
