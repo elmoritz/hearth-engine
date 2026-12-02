@@ -192,6 +192,10 @@ import Testing
         let swatches = SyntheticCorpus.swatches
         #expect(swatches.count == 272 && swatches.allSatisfy { $0.a == 255 })
         #expect(swatches[0] == RGBA8(115, 82, 68) && swatches[23] == RGBA8(52, 52, 52))
+        // The 24 chart patches are data: a sum and a position-weighted sum pin every byte of them.
+        let patches = swatches.prefix(24).flatMap { [Int($0.r), Int($0.g), Int($0.b)] }
+        #expect(patches.reduce(0, +) == 9101)
+        #expect(patches.enumerated().reduce(0) { $0 + ($1.offset + 1) * $1.element } == 335_122)
         #expect(swatches[24] == .black && swatches[25] == RGBA8(0, 0, 51) && swatches[30] == RGBA8(0, 51, 0))
         #expect(swatches[60] == RGBA8(51, 0, 0) && swatches[239] == .white)
         #expect(swatches[240...248].map(\.r) == [0, 1, 2, 3, 4, 5, 6, 7, 8])
