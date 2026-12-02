@@ -204,7 +204,7 @@ import Testing
         }
         let renderer = try await OffscreenRenderer(device: device)
         let scenes = try HarnessScene.catalogue()
-        #expect(scenes.map(\.name) == ["postcard", "bars"])
+        #expect(scenes.map(\.name) == ["postcard", "bars", "overlay"])
         for scene in scenes {
             // Without its textures, on the fallback path; then with them, on the textured path.
             let frame = scene.frame(EngineTime(seconds: 1.5))

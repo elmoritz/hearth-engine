@@ -33,7 +33,33 @@ public struct HarnessScene: Sendable {
 
     /// Every scene, registered once.
     public static func catalogue() throws(EngineError) -> [HarnessScene] {
-        [try postcard(), bars]
+        [try postcard(), bars, try overlay()]
+    }
+
+    /// What is blended: the swatch chart as the ground truth of colour, then an alpha ramp, a soft-edged sprite
+    /// at half a pixel and magnified, a half-transparent bar that moves with time and a light (alpha 0, added),
+    /// all over mid-grey. The postcard stays opaque, so a test can still add an opaque quad to it.
+    public static func overlay() throws(EngineError) -> HarnessScene {
+        let ramp = try TextureFixtures.premultiplied(try SyntheticCorpus.alphaRamp(width: 256, height: 8))
+        let sprite = try TextureFixtures.premultiplied(try TextureFixtures.square(size: 16, margin: 3, color: .red))
+        let textures = [
+            CorpusEntry(name: "overlay/chart", image: try SyntheticCorpus.swatchChart()),
+            CorpusEntry(name: "overlay/ramp", image: ramp),
+            CorpusEntry(name: "overlay/sprite", image: sprite),
+        ]
+        return HarnessScene(name: "overlay", target: RenderTarget(width: 256, height: 96), textures: textures) { time in
+            let slide = Float(time.phase(period: 4) * 256)
+            return FrameDescription(clearColor: RGBA8(128, 128, 128), quads: [
+                Quad(x: 0, y: 0, width: 64, height: 68, texture: "overlay/chart"),
+                Quad(x: 0, y: 76, width: 256, height: 8, texture: "overlay/ramp", blend: .premultipliedOver),
+                Quad(x: 80.5, y: 8.5, width: 27.2, height: 27.2, texture: "overlay/sprite", blend: .premultipliedOver),
+                Quad(x: 120, y: 8, width: 16, height: 16, texture: "overlay/sprite", blend: .premultipliedOver),
+                Quad(
+                    x: slide - 8, y: 40, width: 16, height: 48, color: RGBA8(255, 255, 255, 128).premultiplied(),
+                    blend: .premultipliedOver),
+                Quad(x: 160, y: 8, width: 32, height: 32, color: RGBA8(96, 80, 0, 0), blend: .premultipliedOver),
+            ])
+        }
     }
 
     /// The smoke-test scene: every part of the synthetic corpus plus three quads driven by time. It grows with

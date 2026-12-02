@@ -124,8 +124,11 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   `DisplayLinkDriver`, `DrawableLayer`, `FrameSubmitter` (which also carries the `TextureLibrary` its frames pin,
   handed to the host as `FrameLoop.textures`) and the host's `FrameSource`. `DisplayLink.swift` holds
   the `CAMetalDisplayLink` driver and the iOS `CADisplayLink` one (D9): the one file the clock lint exempts, though
-  it reads no clock. `MetalLayerSurface` configures the host's layer once (`framebufferOnly`, three drawables,
-  `.topLeft` gravity so a pending resize never scales old pixels). `SystemConditions` watches Low Power Mode and
+  it reads no clock. `MetalLayerSurface` configures the host's layer once, from
+  `LayerConfiguration.engine`: `bgra8Unorm` (not `_srgb`: the final stage encodes), colour space sRGB set
+  explicitly, extended range off (D11), `framebufferOnly`, three drawables, `.topLeft` gravity so a pending resize
+  never scales old pixels. `LayerConfiguration(snapshotOf:)` reads a layer back; E-COL-3 holds it to a literal. The
+  engine does not watch for a host changing the layer afterwards. `SystemConditions` watches Low Power Mode and
   thermal state. `MemoryWarnings` is the memory-warning adapter: a dispatch memory-pressure source on the main queue,
   one mechanism on iOS and macOS (UIKit's warning comes from the same events; the engine imports no UIKit);
   critical pressure purges `.all`, a warning `.unused`, a return to normal nothing. The loop purges in any lifecycle
@@ -173,15 +176,20 @@ Inside `HearthHarness`:
   the paper: mean and 99th percentile; it equals NVlabs' `flip-evaluator` 1.7 on four corpus pairs at 67, 67.2 and
   95 pixels per degree, numbers from `scripts/flip-reference.py`, which runs the reference by hand outside the
   package and never in the gate, E-GOLD-6), `GoldenCheck` (one comparison; a failure writes actual, expected and the
-  difference map as PNG, a pass writes nothing). `PNGEncoder` writes stored-deflate PNG with no image framework.
-- **`Corpus/SyntheticCorpus`**: the synthetic tier of D21, generated with integer arithmetic; no binary asset.
+  difference map as PNG, a pass writes nothing), `DeltaE2000` (CIEDE2000 on sRGB bytes, checked against the
+  formula's published pairs; the measure of E-COL-2). `PNGEncoder` writes stored-deflate PNG with no image framework.
+- **`Corpus/SyntheticCorpus`**: the synthetic tier of D21, generated with integer arithmetic; no binary asset. It
+  also holds the swatch chart (`swatches`, `swatchChart`), outside `generate()`.
 - **`Corpus/ContainerWriter`** (`KTX2File`, `ASTCBlock`, `MipChain`) and **`Corpus/TextureFixtures`**: synthetic
   containers for the texture tests: every field of a file settable so one fault can be written, ASTC void-extent
   blocks, box and wide-filter mips, the neighbour atlas and the trimmed sheet. Pages are sRGB unless asked and
-  `MipChain` averages colour in linear light for them (bytes for a linear page).
+  `MipChain` averages colour in linear light for them (bytes for a linear page). The alpha fixtures (`square`,
+  `building`, `premultiplied`, `alphaPage`) start from straight texels; `alphaPage`'s defaults are the page as it
+  ships and each argument breaks one thing for a negative control.
 - **`Footprint`**: the process's `phys_footprint`.
 - **`HarnessScene`**: a named scene, its textures and its frame as a function of `EngineTime`. `catalogue()` is the
-  scene catalogue of D19; `postcard` is its smoke-test scene.
+  scene catalogue of D19; `postcard` is its smoke-test scene and stays opaque; `overlay` holds what is blended
+  (alpha ramp, soft sprite, a moving half-transparent bar, a light) over the swatch chart.
 - **`SplitMix64`**: the seeded generator of every property test. **`PixelImage.sha256`**: size and pixels.
 
 ## Public surface
@@ -232,7 +240,7 @@ Inside `HearthHarness`:
 - Golden comparison: `GoldenCheck` with `GoldenTier`, `GoldenOutcome` and `GoldenError` (`sizeMismatch`,
   `artifactWriteFailed`, `invalidPixelsPerDegree`); `NearExact` with `NearExactTolerance` and `NearExactResult`;
   `FLIP` with `FLIPThreshold` and `FLIPResult`, for viewing conditions of 1 to 1024 pixels per degree;
-  `PNGEncoder`.
+  `DeltaE2000` with its `Lab` and `Result`; `PNGEncoder`.
 - `SyntheticCorpus`, `CorpusProjection`, `CorpusEntry`, `HarnessScene`, `SplitMix64`, `PixelImage.sha256`.
 - `KTX2File`, `ASTCBlock`, `MipChain`, `TextureFixtures`, `Footprint`.
 
@@ -252,7 +260,12 @@ Inside `HearthHarness`:
   through `HarnessScene.frame`. `render` takes no time while the engine has no animated value of its own. Tweens
   and particles (#10) reset cosmetic state on `FrameClock.discontinuity`.
 - **Frame-rate policy**: `FramePolicy.rate(for:)` is the whole table; a new input is a `FrameConditions` field.
-- **Scenes**: a new subsystem adds a `HarnessScene` to `catalogue()` and its parts to `postcard`.
+- **Scenes**: a new subsystem adds a `HarnessScene` to `catalogue()` and its parts to `postcard`, or to `overlay`
+  when they are blended (blended quads come last, and tests add opaque quads to the postcard).
+- **The final stage**: grade and dither (#11) are fields of `FinalStage` and lines of `final_color`, set from the
+  frame plan; both pass layouts get them at once.
+- **The compositing space**: `ColorPipeline` and `TexturePolicy.sampling`. D1-B is reproducible today for a
+  measurement with linear-flagged pages and `RenderOptions.Controls.outputEncode` off (#49).
 - **Serialisation**: a field of `FrameDescription` or `Quad` is a field of the scene file. Adding one, or the tile
   layers' content, is a new version: `SceneFile.version` and `supportedVersions` grow, `SceneFileCodec` decodes each
   supported version, and a `Fixtures/scene-v<N>.json` is added and never edited, so every earlier file keeps

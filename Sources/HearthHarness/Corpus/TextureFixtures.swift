@@ -113,6 +113,65 @@ public enum TextureFixtures {
         return RGBA8(channel(x * 9 + index * 31), channel(y * 7 + 40), channel((x + y) * 5 + index * 11), UInt8(alpha))
     }
 
+    // MARK: Alpha fixtures (E-ALPHA-1..3)
+
+    /// A straight-alpha square sprite: `color` at full coverage inside a transparent margin, whose texels carry
+    /// `transparent`'s colour at alpha 0 (what an exporter leaves there decides whether straight filtering shows).
+    /// The default margin is odd, so the edges fall inside the texels of every mip and each level has partly
+    /// covered texels.
+    public static func square(
+        size: Int = 64, margin: Int = 17, color: RGBA8, transparent: RGBA8 = .clear
+    ) throws(EngineError) -> PixelImage {
+        try image(width: size, height: size) { x, y in
+            let inside = x >= margin && x < size - margin && y >= margin && y < size - margin
+            return inside ? RGBA8(color.r, color.g, color.b, 255) : RGBA8(transparent.r, transparent.g, transparent.b, 0)
+        }
+    }
+
+    /// Whether texel (`x`, `y`) of a 128x128 page lies inside the building silhouette: a body under a pitched
+    /// roof, at least 16 texels from every page edge. The roof starts on an odd row and widens by a texel a side
+    /// per row, so every mip has texels it covers by a quarter and by three quarters.
+    public static func buildingCovers(x: Int, y: Int) -> Bool {
+        if y >= 56 && y < 112 {
+            return x >= 40 && x < 88
+        }
+        if y >= 25 && y < 56 {
+            return abs(2 * x + 1 - 128) <= 2 * (y - 24)
+        }
+        return false
+    }
+
+    /// The building as a straight-alpha 128x128 image.
+    public static func building(color: RGBA8, transparent: RGBA8 = .clear) throws(EngineError) -> PixelImage {
+        try image(width: 128, height: 128) { x, y in
+            buildingCovers(x: x, y: y)
+                ? RGBA8(color.r, color.g, color.b, 255) : RGBA8(transparent.r, transparent.g, transparent.b, 0)
+        }
+    }
+
+    /// `image` read as straight alpha, each texel premultiplied in linear light (`RGBA8.premultiplied()`).
+    public static func premultiplied(_ straight: PixelImage) throws(EngineError) -> PixelImage {
+        try image(width: straight.width, height: straight.height) { x, y in
+            (straight[x, y] ?? .clear).premultiplied()
+        }
+    }
+
+    /// An sRGB page from straight-alpha texels, with one region, `all`, over the whole page.
+    ///
+    /// The defaults are the page as it ships: premultiplied before the mips are built, mips averaged in linear
+    /// light, flagged premultiplied. Each argument breaks one of those for a negative control: `premultiply`
+    /// off leaves the texels (and so the mips) straight, `mips: .linear` averages the encoded bytes, and `flag`
+    /// says whatever the caller wants the engine to believe.
+    public static func alphaPage(
+        _ straight: PixelImage, levels: Int, flag: TextureAlpha = .premultiplied, premultiply: Bool = true,
+        mips: TextureColorSpace = .sRGB
+    ) throws(EngineError) -> Data {
+        let base = premultiply ? try premultiplied(straight) : straight
+        let chain = try MipChain.build(base, levels: levels, colorSpace: mips)
+        let all = TextureRegion(name: "all", x: 0, y: 0, width: straight.width, height: straight.height)
+        return KTX2File(colorSpace: .sRGB, alpha: flag, levels: chain, regions: [all]).encode()
+    }
+
     /// An image filled pixel by pixel.
     public static func image(width: Int, height: Int, _ pixel: (Int, Int) -> RGBA8) throws(EngineError) -> PixelImage {
         var bytes = [UInt8]()
