@@ -149,7 +149,7 @@ The comparison itself is code, so it has tests: a comparison that cannot fail pr
 | E-COL-3 | Layer configuration is explicit and frozen | S | Snapshot of `pixelFormat`, `colorspace`, EDR flag, `framebufferOnly`, `maximumDrawableCount`; any change fails |
 | E-COL-4 | No EDR, no implicit wide colour in v1 (D11) | S | EDR off; output tagged sRGB |
 | E-COL-5 | **Blender oracle:** the engine matches Blender's own composite | G | Oracle scenes (two buildings, three tiles, one glow) at device pixel size: FLIP mean ≤ 0.02, p99 ≤ 0.15 (proposed). Settles D1 |
-| E-COL-6 | Gamut sanity on a P3 device | G | sRGB red reads as sRGB red in P3 (about 0.9175, 0.2003, 0.1386), not P3 red |
+| E-COL-6 | Gamut sanity: output is tagged sRGB, so the system converts it for a wide-gamut display | G | sRGB red, drawn as a colour and as a texel into a target of the drawable's format, reads (255, 0, 0). In the colour space the engine tags the layer with (`LayerConfiguration.engine`, sRGB) the system's conversion to Display P3 gives (0.9175, 0.2003, 0.1386) ±0.001, and the analytic sRGB-to-P3 matrix agrees. Controls: the same pixel tagged Display P3 reads P3 red (1, 0, 0); a configuration without a colour space leaves the layer untagged. This proves the tag and the conversion, not what a panel shows: nothing in the gate reads glass |
 
 ### E-BLEND: layers and blending
 
