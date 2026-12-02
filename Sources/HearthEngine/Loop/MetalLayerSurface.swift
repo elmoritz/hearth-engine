@@ -1,12 +1,9 @@
 import Metal
 import QuartzCore
 
-/// The host's `CAMetalLayer`, configured once for the engine (E-PASS-1, E-LIFE-4).
+/// The host's `CAMetalLayer`, configured once for the engine (E-PASS-1, E-LIFE-4, E-COL-3).
 @MainActor
 final class MetalLayerSurface: DrawableLayer {
-    /// The drawable format: 8-bit BGRA until the colour pipeline picks the drawable of D1.
-    static let pixelFormat = MTLPixelFormat.bgra8Unorm
-
     let layer: CAMetalLayer
 
     init(layer: CAMetalLayer, device: MTLDevice) {
@@ -14,15 +11,12 @@ final class MetalLayerSurface: DrawableLayer {
         MetalLayerSurface.configure(layer, device: device)
     }
 
-    /// The layer settings the engine relies on: the drawable is only rendered to (`framebufferOnly`), three drawables
-    /// at most, and old contents are never scaled while a resize is pending (`.topLeft` gravity, pitfall 2.18).
+    /// The device, and the settings of `LayerConfiguration.engine`: the drawable is only rendered to
+    /// (`framebufferOnly`), three drawables at most, old contents never scaled while a resize is pending, tagged
+    /// sRGB, no extended range. Whatever the host had set is overwritten.
     static func configure(_ layer: CAMetalLayer, device: MTLDevice) {
         layer.device = device
-        layer.pixelFormat = pixelFormat
-        layer.framebufferOnly = true
-        layer.maximumDrawableCount = 3
-        layer.contentsGravity = .topLeft
-        layer.presentsWithTransaction = false
+        LayerConfiguration.engine.apply(to: layer)
     }
 
     var drawableSize: CGSize {

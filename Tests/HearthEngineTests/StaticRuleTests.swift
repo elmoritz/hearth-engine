@@ -180,6 +180,40 @@ import Testing
         #expect(markers == ["Sources/HearthEngine/GPU/MetalHandle.swift"])
     }
 
+    // MARK: E-COL-4, the static half
+
+    @Test func `E-COL-4 the wide-colour lint flags EDR and extended-range API`() throws {
+        let hits = try Repo.lint(fixture: "wide-colour", [
+            "Sources/Engine/A.swift": [
+                "layer.wantsExtendedDynamicRange" + "Content = true",
+                "layer.colorspace = CGColorSpace(name: CGColorSpace.extended" + "SRGB)",
+                "layer.colorspace = CGColorSpace(name: CGColorSpace.extended" + "LinearSRGB)",
+                "layer.colorspace = CGColorSpace(name: CGColorSpace.display" + "P3)",
+                "layer.pixelFormat = .bgr10" + "_xr",
+                "layer.pixelFormat = .bgra10" + "_xr_srgb",
+                "layer.edrMetadata = CAEDR" + "Metadata.hlg",
+                "let pq = CGColorSpace.itur_2100" + "_PQ",
+            ],
+            "Sources/Engine/S.metal": ["// nothing to flag", "float3 c = extended" + "Linear(color);"],
+        ])
+        #expect(hits == (1...8).map { "Sources/Engine/A.swift:\($0): [wide-colour]" } + ["Sources/Engine/S.metal:2: [wide-colour]"])
+    }
+
+    @Test func `E-COL-4 the wide-colour lint passes the engine's own configuration and the tree is clean`() throws {
+        let hits = try Repo.lint(fixture: "wide-colour-edge", [
+            "Sources/Engine/A.swift": [
+                "layer.wantsExtendedDynamicRangeContent = false",
+                "layer.wantsExtendedDynamicRangeContent = wantsExtendedDynamicRange",
+                "layer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)",
+                "layer.pixelFormat = .bgra8Unorm",
+                "// display" + "P3 and bgr10" + "_xr wait for a later version",
+            ],
+            "Tests/EngineTests/T.swift": ["let p3 = CGColorSpace(name: CGColorSpace.display" + "P3)"],
+        ])
+        #expect(hits == [])
+        #expect(try Repo.lintTree().filter { $0.contains("[wide-colour]") } == [])
+    }
+
     // MARK: B-TOOL-1
 
     @Test func `B-TOOL-1 the check passes where the Metal Toolchain is installed`() throws {

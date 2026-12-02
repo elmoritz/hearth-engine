@@ -8,8 +8,8 @@ import QuartzCore
 /// `textures` when its plan is built and holds it until its command buffer completes (E-TEX-10).
 @MainActor
 final class MetalFrameSubmitter: FrameSubmitter {
-    /// The drawable's format (`MetalLayerSurface.pixelFormat`), the only target format the loop warms.
-    static let drawableFormat = PixelFormat.bgra8Unorm
+    /// The drawable's format (`LayerConfiguration.engine`), the only target format the loop warms.
+    static let drawableFormat = LayerConfiguration.drawableFormat
 
     let backend: MetalBackend
     let options: RenderOptions
