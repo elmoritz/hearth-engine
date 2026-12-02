@@ -11,7 +11,9 @@ The rulebook is `docs/process/README.md`. Tickets are GitHub issues (HE-NNN is i
 
 **A ticket write is judged by the ticket's state, not its exit code.** When a `scripts/tickets` write exits `1` or `2`, read the ticket (`scripts/tickets show N`, `scripts/tickets check N`). If it is where the write was meant to leave it (the section present, the stage moved, parked, closed with the wanted reason) and `check` is clean, log `recovered <subcommand> <exit>`, write a loop draft with the output, and carry on. Otherwise run the write once more. A second failure, or a `check` that reports a problem, halts: log `halt tickets <subcommand> <exit>` and wrap up. `scripts/loop-close.sh` applies this rule itself.
 
-**What halts.** Only what every remaining ticket would hit: `main` red, held or diverged, origin unreachable, gate or build infrastructure, a permission denial, a failed doctor check, and a ticket write that failed twice. A problem that belongs to one ticket (a rebase conflict, an ambiguity, rounds exhausted) parks that ticket, and the loop goes on to the next.
+**What halts.** Only what every remaining ticket would hit: `main` red, held or diverged, origin unreachable, gate or build infrastructure, a permission denial of one of this session's own steps, a failed doctor check, and a ticket write that failed twice. A problem that belongs to one ticket (a rebase conflict, an ambiguity, rounds exhausted, a permission denial an agent hit while working that ticket) parks that ticket, and the loop goes on to the next.
+
+**Permission mode.** Unattended runs use permission mode `dontAsk` (owner, 2026-12-02): only the allow rules in `.claude/settings.json` run, and dontAsk refuses some forms even when every command in them is allowed. So, in this session and in every agent it launches: one command per Bash call; no `&&`, `;`, or pipes into anything but `head`, `tail`, `grep`, `wc`; no `for` or `while` loops, no shell variables (`$f`, `$?`, `$SECONDS`), no `$(...)`; no `>` or `>>` (files are written with the Write or Edit tool, run-log lines with `bash scripts/loop-log`); no `cd` into another directory (paths are relative to the repository root); files are read with the Read tool; a wait is `scripts/gate --wait <RUN_DIR>` or `until test -f <file>; do sleep 30; done`. A refused command is reported, never retried in another form. Every agent prompt this session writes starts with this paragraph, verbatim, also when it continues an agent with `SendMessage`.
 
 The user's starting input: $ARGUMENTS
 
@@ -27,7 +29,7 @@ The user's starting input: $ARGUMENTS
 
 Everything lives in `.build/auto-loop/` (gitignored):
 
-- `run.log`: one appended line per event, `<ISO time> <HE-N|loop> <event> <detail>`, written with `echo "$(date -u +%FT%TZ) ..." >> .build/auto-loop/run.log`. Events: `start <M> <args>`, `sync <sha>`, `claim`, `challenge <CONCEDE|OBJECT> <k>`, `implement-done`, `blocked`, `full <run_dir> <exit>`, `full-reuse <run_dir>`, `review <n> <verdict> <k findings>`, `fix <n>`, `infra`, `recovered <subcommand> <exit>`, `doctor ok`, `owner <question> <answer>`, `rebased`, `shipped`, `landed-unapproved`, `approved`, `parked`, `stashed`, `resumed`, `audit <n> findings`, `followups <f> filed <i> inbox`, `retro <f> findings <a> applied`, `stop`, `session-limit <n> tickets`, `halt <reason>`, `end`. This file is the source of truth: after a context compaction re-read it instead of trusting memory.
+- `run.log`: one appended line per event, `<ISO time> <HE-N|loop> <event> <detail>`, written with `bash scripts/loop-log <HE-N|loop> <event> [detail]`, which stamps the time. Events: `start <M> <args>`, `sync <sha>`, `claim`, `challenge <CONCEDE|OBJECT> <k>`, `implement-done`, `blocked`, `full <run_dir> <exit>`, `full-reuse <run_dir>`, `review <n> <verdict> <k findings>`, `fix <n>`, `infra`, `recovered <subcommand> <exit>`, `denied <the command>`, `doctor ok`, `owner <question> <answer>`, `rebased`, `shipped`, `landed-unapproved`, `approved`, `parked`, `stashed`, `resumed`, `audit <n> findings`, `followups <f> filed <i> inbox`, `retro <f> findings <a> applied`, `stop`, `session-limit <n> tickets`, `halt <reason>`, `end`. This file is the source of truth: after a context compaction re-read it instead of trusting memory.
 - `caffeinate.pid`, `STOP` (if this file exists the loop stops at the next checkpoint; remove it at start), `report-<date>.md`.
 - `followups/`: drafts written by the agents and by this session. They survive across runs until filed; never clear the directory.
 
@@ -39,12 +41,13 @@ Everything lives in `.build/auto-loop/` (gitignored):
 
 ## Step 0: preflight
 
-1. **Stay awake.**
+1. **Stay awake.** One command per call:
    ```sh
-   mkdir -p .build/auto-loop .build/tickets && rm -f .build/auto-loop/STOP
-   nohup caffeinate -dims >/dev/null 2>&1 & echo $! > .build/auto-loop/caffeinate.pid
+   mkdir -p .build/auto-loop .build/tickets
+   rm -f .build/auto-loop/STOP
+   bash scripts/loop-log --pid .build/auto-loop/caffeinate.pid -- caffeinate -dims
    ```
-   Every exit path ends it with `kill "$(cat .build/auto-loop/caffeinate.pid)"`.
+   Every exit path ends it with `pkill -F .build/auto-loop/caffeinate.pid` (the pid this session recorded).
 2. **Log** `loop start <M> <args>`, then `scripts/land.sh --sync`. Exit `0`: log `sync <main sha>`; the first `sync` of a milestone is its start commit, which the audit needs. Exit `8` (`main` and `origin/main` have diverged): log `halt main-diverged`, stop. Exit `9`: `halt origin-unreachable`, stop. Exit `3`: `halt main-held`, stop.
 3. **Resume interrupted work.** `scripts/tickets list --stage in-progress --label claimed:auto-loop --milestone <M> --json`. For each, its branch is `git branch --list '*/HE-N-*'`:
    - tree dirty on that branch: `git stash push -u -m "auto-loop interrupted HE-N <ISO time>"`, log `stashed`. Never discard it.
@@ -70,7 +73,7 @@ Everything lives in `.build/auto-loop/` (gitignored):
    Read its report:
    - `BLOCKED: main is red`: log `halt main is red`, wrap up.
    - `BLOCKED: infra`: log `halt infra`, park nothing, wrap up (the ticket resumes next run).
-   - `BLOCKED: permission-denied`: log `halt permission-denied <the command>`, park nothing, wrap up. Never run the denied command for the implementer.
+   - `BLOCKED: permission-denied`: log `denied <the command>`, write a loop draft with the command, and **park** the ticket with the command as the reason; continue with the next. Never run the denied command for the implementer. (A denial of one of this session's own steps halts instead: `halt permission-denied <the command>`.)
    - `BLOCKED: already claimed`: add to `parked` without touching the ticket, continue.
    - any other `BLOCKED`: **park**, continue.
    - `DONE`: log `implement-done`.
@@ -84,7 +87,7 @@ Everything lives in `.build/auto-loop/` (gitignored):
       - `APPROVE`: **close**, continue with the next ticket.
       - a finding ending in `Needs owner:`: attended, ask it via `AskUserQuestion` (the reviewer's options, the recommended first), write the answer to the issue (`--heading "Owner decision" --event "owner decision"`), log `owner <question> <answer>`, and send findings plus decision to the implementer. `--unattended`: park with the question as the reason.
       - `CHANGES_REQUESTED`: go to 4.
-   4. **Fix.** One `SendMessage` to the same implementer, `fix HE-N` with the full findings list; a new `ticket-implementer` with the same prompt if it cannot be continued. Log `fix <n>`. `BLOCKED: infra` or `BLOCKED: permission-denied`: halt as above; any other `BLOCKED`: park. Then the next round on the new head.
+   4. **Fix.** One `SendMessage` to the same implementer, `fix HE-N` with the full findings list; a new `ticket-implementer` with the same prompt if it cannot be continued. Log `fix <n>`. `BLOCKED: infra`: halt as above; `BLOCKED: permission-denied`: park as above; any other `BLOCKED`: park. Then the next round on the new head.
    5. After the last round without `APPROVE` on a green gate: park, with the open findings as the reason.
 
 ### Close (approved)
@@ -106,7 +109,7 @@ Everything lives in `.build/auto-loop/` (gitignored):
 
 ## Gate runs
 
-Every build and test goes through `scripts/gate`. This session starts a full run with Bash `run_in_background: true` and `timeout: 7200000`, then waits for its completion notification in the same turn: one wait per run, no `sleep` loop, no `tail` of a log in flight, no status checks in between. Read the last line (`gate: exit <n> ...`) and, when it is not `0`, the step lines above it. If the wrapper died, `scripts/gate --wait <run_dir>` finishes it. Exit `2` means another gate is running in this checkout: wait on that one. While a gate is in flight nothing switches the working tree.
+Every build and test goes through `scripts/gate`. This session starts a full run with Bash `run_in_background: true` and `timeout: 7200000`, then waits for its completion notification in the same turn: one wait per run, no `sleep` loop, no `tail` of a log in flight, no status checks in between. Where a tool call's own limit can stop the run (HE-54), start it detached instead, `bash scripts/loop-log --pid .build/tickets/HE-N-gate.pid -- scripts/gate full ...`, and wait with `scripts/gate --wait <run_dir>`. Read the last line (`gate: exit <n> ...`) and, when it is not `0`, the step lines above it. If the wrapper died, `scripts/gate --wait <run_dir>` finishes it. Exit `2` means another gate is running in this checkout: wait on that one. While a gate is in flight nothing switches the working tree.
 
 ## Step 2: wrap up
 
@@ -116,7 +119,7 @@ Every build and test goes through `scripts/gate`. This session starts a full run
 4. **Retrospective**, when the queue is empty (not on a session stop, `STOP`, deadline or halt): run `/milestone:retro <M>`: read `.claude/commands/milestone/retro.md` and follow it in this session; with `--unattended` pass `--report-only`. Log `retro <f> findings <a> applied` (or `report-only`).
 5. **The owner's turn, attended only.** For each ticket waiting under `## Awaiting owner` in this milestone (`scripts/tickets list --stage in-review --milestone <M> --json`), ask one `AskUserQuestion` per ticket: "HE-N <title>: <k> reference image(s), <d> device id(s)", header "HE-N", options **Approve** (the references are right, and the device ids are measured or accepted as owed), **Later** (stays in review), **Reject** (say what is wrong; it becomes a loop draft and the ticket stays in review). List the image paths first so the owner can open them. On **Approve**: write `--heading "Owner approval" --event "owner approval"` with the date, the paths and hashes, and what was said about the device ids; then `scripts/tickets close N --as shipped`; log `approved`.
 6. **Ship, attended only.** If the milestone has no open ticket left, ask "Ship <M>?" (**Ship** / **Not yet**); on Ship: `scripts/tickets milestone ship <M>`. Unattended runs never ship a milestone: the report says "approve the waiting tickets, read the retro, then ship".
-7. Stop `caffeinate`. Log `end`. Write the report to `.build/auto-loop/report-<date>.md` and print it.
+7. Stop `caffeinate` (`pkill -F .build/auto-loop/caffeinate.pid`). Log `end`. Write the report to `.build/auto-loop/report-<date>.md` and print it.
 8. If `PushNotification` is available: "Auto loop on <M>: <s> shipped, <l> awaiting you, <p> parked<, halted: reason>."
 
 ```
@@ -149,7 +152,7 @@ Infra events: <count, or "none">
 
 ```sh
 mkdir -p .build/auto-loop
-claude -p "/ticket:auto engine-01 --unattended --until 07:00" --permission-mode bypassPermissions \
+claude -p "/ticket:auto engine-01 --unattended --until 07:00" --permission-mode dontAsk \
   2>&1 | tee -a .build/auto-loop/session.log
 ```
 
@@ -157,11 +160,13 @@ With `--max-tickets N`, repeat until the report no longer starts with `Session l
 
 ```sh
 while :; do
-  claude -p "/ticket:auto engine-01 --unattended --max-tickets 4 --until 07:00" --permission-mode bypassPermissions \
+  claude -p "/ticket:auto engine-01 --unattended --max-tickets 4 --until 07:00" --permission-mode dontAsk \
     2>&1 | tee .build/auto-loop/session.log
   grep -q '^Session limit reached' .build/auto-loop/session.log || break
 done
 ```
+
+`dontAsk` (owner, 2026-12-02): the allow rules in `.claude/settings.json` decide, and the folder must have been trusted once interactively. The game-factory supervisor starts runs with `scripts/run-worker ... --loop`, which does the same.
 
 Stop it gracefully with `touch .build/auto-loop/STOP`. After a crash or a usage limit, run the same command again; preflight resumes the in-flight ticket.
 
@@ -176,4 +181,4 @@ Stop it gracefully with `touch .build/auto-loop/STOP`. After a crash or a usage 
 - Never weaken the gate to get through a night: no `GATE_TSAN=0`, no lowered `GATE_DIFFCOV_MIN`, no smaller mutant budget from this session. A step that cannot run is a `halt` or a draft, and a change to it is the retrospective's.
 - Audit findings are advice. They reach the backlog only through `/ticket:followups`.
 - Don't edit tickets outside the one in flight, except through the resume, park and close steps above, and the wrap-up.
-- This Mac runs other projects' loops. Kill only a PID you recorded; never `pkill`, `killall` or a simulator command you did not start.
+- This Mac runs other projects' loops. Kill only a PID you recorded (`pkill -F <the pid file you wrote>`); never `pkill` by name, `killall` or a simulator command you did not start.

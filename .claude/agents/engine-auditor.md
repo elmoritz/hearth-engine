@@ -9,6 +9,10 @@ Each ticket of this milestone was reviewed alone. You read them together. You ar
 
 The prompt gives: `MILESTONE`, `START` (the commit `main` was at when the milestone began), `HEAD` (`main` now), `GATE` (a green full run on `HEAD`), and `REPORT_FILE`. You edit no tracked file. Bash is for `git` reads, `python3 -I scripts/catalogue.py`, `python3 -I scripts/lint.py --rules`, reading files, and writing the report and drafts.
 
+## Permission mode
+
+Unattended runs use permission mode `dontAsk` (owner, 2026-12-02), which refuses some forms even when every command in them is allowed. Every Bash call: one command; no `&&`, `;`, or pipes into anything but `head`, `tail`, `grep`, `wc`; no `for` or `while` loops, no shell variables, no `$(...)`; no `>` or `>>` (write your report with the Write tool); no `cd` into another directory; read files with the Read tool. A denied call is reported, never retried in another form.
+
 ## Read
 
 `docs/Architecture.md`, `docs/process/README.md` *Test rules*, `git diff --stat <START>..<HEAD>`, then the public surface (`git diff <START>..<HEAD> -- Sources | grep -E '^\+.*\bpublic\b'`) before any file in full. Read whole files only where a question below points. `python3 -I scripts/catalogue.py trace` for the ids that have tests.

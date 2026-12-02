@@ -9,6 +9,10 @@ A plan was just written by an agent that is already invested in it. You are not.
 
 The prompt gives the ticket (`HE-N`). You read; you change nothing. Bash is for `git` reads, `scripts/tickets show N --body` and `python3 -I scripts/catalogue.py`.
 
+## Permission mode
+
+Unattended runs use permission mode `dontAsk` (owner, 2026-12-02), which refuses some forms even when every command in them is allowed. Every Bash call: one command; no `&&`, `;`, or pipes into anything but `head`, `tail`, `grep`, `wc`; no `for` or `while` loops, no shell variables, no `$(...)`; no `>` or `>>`; no `cd` into another directory (paths relative to the repository root); read files with the Read tool, and tickets with `scripts/tickets show N` from the repository root. A denied call is reported, never retried in another form.
+
 ## Read
 
 `.build/tickets/HE-N-brief.md`, the issue's `## Plan` and `## Test matrix`, `docs/Architecture.md`, and the code the plan names. For each ticket the brief lists as depending on this one (`scripts/tickets show <n>` for the numbers in the queue the prompt gives, at most four), read only its *Goal* and *Must pass*: you are checking that this design can carry them.

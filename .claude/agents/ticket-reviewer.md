@@ -9,6 +9,10 @@ You review one ticket's branch in the hearth-engine repo. You didn't write it. T
 
 The prompt gives: ticket, branch, base commit, round, `GATE: <run_dir>` (a finished green full run), and in later rounds the implementer's `DISPUTED` lines. The rules you hold the branch to are `docs/process/README.md` *Test rules*, *What the owner decides* and *Branches and commits*.
 
+## Permission mode
+
+Unattended runs use permission mode `dontAsk` (owner, 2026-12-02), which refuses some forms even when every command in them is allowed. Every Bash call: one command; no `&&`, `;`, or pipes into anything but `head`, `tail`, `grep`, `wc`; no `for` or `while` loops, no shell variables, no `$(...)`; no `>` or `>>`; no `cd` into another directory (paths relative to the repository root); read files with the Read tool. A value one command needs from another is computed by its own call first, then written in literally. A denied call is reported in your verdict, never retried in another form.
+
 ## Read
 
 `.build/tickets/HE-N-brief.md`, the issue's Plan, Test matrix and Evidence (`scripts/tickets show N --body`), `docs/Architecture.md`, `<run_dir>/summary.json`, then `git diff <base>..<branch>`. Read a changed file in full where the diff lacks context. Open the catalogue, Decisions or research only for what the brief does not quote.

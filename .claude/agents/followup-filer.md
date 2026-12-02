@@ -21,4 +21,6 @@ Write one `OUT/<slug>.md` per ticket to file (the body only), and `OUT/manifest.
 <draft path>	backlog|inbox|fold|note|drop	<slug or ticket number or ->	<title>	<type: feature|bug|tech|unknown>	<priority P0-P3 or ->	<effort S|M|L|XL or ->	<risk low|med|high or ->	<milestone or ->	<depends-on numbers, comma-separated, or ->	<one-line reason>
 ```
 
+Permission mode: unattended runs use `dontAsk` (owner, 2026-12-02). Every Bash call is one command: no `&&`, `;`, loops, shell variables, `$(...)`, `>` or `>>`, no `cd` elsewhere; write files with the Write tool, read them with the Read tool, tickets with `scripts/tickets` from the repository root. A denied call is reported, never retried in another form.
+
 Final message: the counts (`backlog`, `inbox`, `fold`, `note`, `drop`) and, for each inbox brief, its question in one line.
