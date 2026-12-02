@@ -277,5 +277,7 @@ Inside `HearthHarness`:
 - **Serialisation**: a field of `FrameDescription` or `Quad` is a field of the scene file. Adding one, or the tile
   layers' content, is a new version: `SceneFile.version` and `supportedVersions` grow, `SceneFileCodec` decodes each
   supported version, and a `Fixtures/scene-v<N>.json` is added and never edited, so every earlier file keeps
-  decoding (E-SER-2). The harness tool, the viewer and hot reload (D19, D20, D22) open scenes with
+  decoding (E-SER-2). A new version does not change what an earlier file's colour bytes mean: they are read as
+  written and mean what an `RGBA8` means today (D18 amendment), and `Fixtures/scene-v1-blend.json` pins that
+  rendering (E-SER-4). The harness tool, the viewer and hot reload (D19, D20, D22) open scenes with
   `SceneFile(data:)`.
