@@ -22,8 +22,9 @@ stage   Checks the manifest the loop wrote for a ticket's candidates (a JSON lis
         transparent one as its two opaque composites, over BACKGROUNDS. The view names the hash of the
         stored file it was made from; stage refuses, and copies nothing, when a view is missing, names
         other bytes, or a composite is missing or not the file the view was written with. This script
-        decodes no image and converts nothing: the pixels are the harness's. Render and diff are copied
-        as they are.
+        decodes no image and converts nothing: the pixels are the harness's, and the harness writes a
+        view only for the bytes that are the encoding of the image it composited. Render and diff are
+        copied as they are, without a view: nothing here knows whether they hold transparency.
 rows    Prints the rows to write (a JSON list). FILE of --urls maps a row id to its URLs. A row is always
         `in_review` and never carries a decision field: those are the owner's. Its `sha256` is the stored
         file's hash, never a composite's; a composite URL comes with a `*_label` ("over #1E232B").
@@ -330,6 +331,10 @@ def load_view(root, path, sha):
         return {"opaque": True, "composites": []}
     if [c.get("background") if isinstance(c, dict) else None for c in listed] != list(BACKGROUNDS):
         raise Refused("its composites are not over %s and %s, in that order" % BACKGROUNDS)
+    # One file under two labels is one picture shown as two. Two files may hold the same bytes: a pixel of
+    # alpha 254 can round to one colour over both backgrounds, so the hashes are not held apart.
+    if isinstance(listed[0].get("file"), str) and listed[0].get("file") == listed[1].get("file"):
+        raise Refused("its two composites are one file (%s)" % one_line(listed[0]["file"]))
     files = []
     for c in listed:
         name = c.get("file")
@@ -1107,18 +1112,33 @@ def self_test():
             return bad_view(name, opaque=False, composites=composites)
 
         dark_file = "edges.over-1E232B.png"
+        twin_file = os.path.basename(image("edges.twin.png", b"dark", where=views)[0])  # the dark file's bytes
         check("E-GOLD-7 stage: a composite that is missing or altered is refused, and says which",
               whole == "STAGED"
               and missing == pre + "composite edges.over-F3F2EE.png: no such file in this checkout"
               and altered == pre + "composite edges.over-F3F2EE.png: not the file the view was written with (sha256)"
-              and bad_composites(listed(("#1E232B", dark_file), ("#F3F2EE", dark_file))) == "STAGED"
               and bad_composites(listed(("#1E232B", dark_file), ("#F3F2EE", None))) == pre + "composite None: no path"
               and bad_composites(listed(("#1E232B", dark_file), ("#F3F2EE", "../x.png")))
               == pre + "composite ../x.png: not a plain relative path"
               and bad_composites(listed(("#1E232B", "edges.view.json"), ("#F3F2EE", dark_file)))
               == pre + "composite edges.view.json: not a .png"
-              and bad_composites([dict(listed(("#1E232B", dark_file))[0], sha256=None), listed(("#F3F2EE", dark_file))[0]])
+              and bad_composites([dict(listed(("#1E232B", dark_file))[0], sha256=None), listed(("#F3F2EE", twin_file))[0]])
               == pre + "composite edges.over-1E232B.png: not the file the view was written with (sha256)")
+        check("E-GOLD-7 stage: one file named for both backgrounds is refused; two files of the same bytes are staged",
+              bad_composites(listed(("#1E232B", dark_file), ("#F3F2EE", dark_file)))
+              == pre + "its two composites are one file (edges.over-1E232B.png)"
+              and bad_composites(listed(("#1E232B", twin_file), ("#F3F2EE", twin_file)))
+              == pre + "its two composites are one file (edges.twin.png)"
+              and bad_composites(listed(("#1E232B", dark_file), ("#F3F2EE", twin_file))) == "STAGED"
+              and bad_composites(listed(("#1E232B", None), ("#F3F2EE", None))) == pre + "composite None: no path")
+        locked = os.path.join(root, view(n_path, "locked"))
+        os.chmod(locked, 0)
+        unreadable = stage_why(dict(new_entry, view=views + "/locked.view.json"))
+        os.chmod(locked, 0o644)
+        # Root reads a file of mode 0, so there the case can only see the view staged.
+        check("E-GOLD-7 stage: a view that is there and cannot be read is refused",
+              unreadable == (pre + "not JSON" if os.geteuid() else "STAGED")
+              and stage_why(dict(new_entry, view=views + "/locked.view.json")) == "STAGED")
         wrong = pre + "its composites are not over #1E232B and #F3F2EE, in that order"
         check("E-GOLD-7 stage: backgrounds other than the two declared, in another order, one or three of them are refused",
               bad_composites(listed(("#F3F2EE", dark_file), ("#1E232B", dark_file))) == wrong
