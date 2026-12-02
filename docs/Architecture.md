@@ -177,7 +177,12 @@ Inside `HearthHarness`:
   95 pixels per degree, numbers from `scripts/flip-reference.py`, which runs the reference by hand outside the
   package and never in the gate, E-GOLD-6), `GoldenCheck` (one comparison; a failure writes actual, expected and the
   difference map as PNG, a pass writes nothing), `DeltaE2000` (CIEDE2000 on sRGB bytes, checked against the
-  formula's published pairs; the measure of E-COL-2). `PNGEncoder` writes stored-deflate PNG with no image framework.
+  formula's published pairs; the measure of E-COL-2). `PNGEncoder` writes stored-deflate PNG with no image
+  framework, the pixels exactly as given. `StraightAlpha` (`unpremultiplied()` on `RGBA8` and `PixelImage`) is the
+  inverse of the engine's `premultiplied()`, divided in linear light: the form of an image a person opens, since PNG
+  is straight alpha and a readback is not (HE-60). `GoldenCheck` writes its actual and expected files through it;
+  comparisons, hashes and whatever is stored for a machine keep the premultiplied image. Alpha 0 becomes clear and
+  light beyond its alpha clamps: straight alpha holds neither.
 - **`Corpus/SyntheticCorpus`**: the synthetic tier of D21, generated with integer arithmetic; no binary asset. It
   also holds the swatch chart (`swatches`, `swatchChart`), outside `generate()`.
 - **`Corpus/ContainerWriter`** (`KTX2File`, `ASTCBlock`, `MipChain`) and **`Corpus/TextureFixtures`**: synthetic
@@ -240,7 +245,8 @@ Inside `HearthHarness`:
 - Golden comparison: `GoldenCheck` with `GoldenTier`, `GoldenOutcome` and `GoldenError` (`sizeMismatch`,
   `artifactWriteFailed`, `invalidPixelsPerDegree`); `NearExact` with `NearExactTolerance` and `NearExactResult`;
   `FLIP` with `FLIPThreshold` and `FLIPResult`, for viewing conditions of 1 to 1024 pixels per degree;
-  `DeltaE2000` with its `Lab` and `Result`; `PNGEncoder`.
+  `DeltaE2000` with its `Lab` and `Result`; `PNGEncoder`; `RGBA8.unpremultiplied()` and
+  `PixelImage.unpremultiplied()`, the straight-alpha view of a readback.
 - `SyntheticCorpus`, `CorpusProjection`, `CorpusEntry`, `HarnessScene`, `SplitMix64`, `PixelImage.sha256`.
 - `KTX2File`, `ASTCBlock`, `MipChain`, `TextureFixtures`, `Footprint`.
 

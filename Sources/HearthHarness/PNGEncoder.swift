@@ -3,6 +3,9 @@ import HearthEngine
 /// A PNG writer for evidence a human looks at: 8-bit RGBA, stored (uncompressed) deflate blocks.
 ///
 /// Deterministic by construction and free of any image framework, so artifacts are byte-stable across OS versions.
+///
+/// The pixels are written exactly as given. PNG is straight alpha: a readback, which is premultiplied, goes
+/// through `PixelImage.unpremultiplied()` first when the file is for a person.
 public enum PNGEncoder {
     static let signature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
     /// The largest payload of one stored deflate block.

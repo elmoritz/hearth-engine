@@ -19,6 +19,9 @@ public struct GoldenOutcome: Sendable, Equatable {
 
 /// One golden comparison. A failure leaves the actual image, the expected one and the difference map (the FLIP
 /// map on the FLIP tier) as PNG files in the directory the caller names; a pass writes nothing.
+///
+/// The comparison reads the images as they are (premultiplied readbacks). The two image files are for a person,
+/// so they are written in straight alpha (`PixelImage.unpremultiplied()`): they are not the compared bytes.
 public enum GoldenCheck {
     public static func check(
         _ actual: PixelImage,
@@ -54,7 +57,9 @@ public enum GoldenCheck {
         var written = [URL]()
         do {
             try FileManager.default.createDirectory(at: artifactDirectory, withIntermediateDirectories: true)
-            for (suffix, image) in [("actual", actual), ("expected", expected), (mapSuffix, map)] {
+            // The two images in straight alpha, as PNG defines it; the map is data and opaque.
+            let files = [("actual", actual.unpremultiplied()), ("expected", expected.unpremultiplied()), (mapSuffix, map)]
+            for (suffix, image) in files {
                 let url = artifactDirectory.appendingPathComponent("\(stem).\(suffix).png")
                 try Data(PNGEncoder.encode(image)).write(to: url)
                 written.append(url)
