@@ -205,11 +205,43 @@ import Testing
     }
 
     /// The verdict on the readings after each replace, or `nil` when there are fewer than the warm-up.
+    ///
+    /// The baseline is the reading after replace `replaceWarmup` and the limit is `footprintLimit` of it. A series
+    /// whose last reading is past the limit is still steady when one rise between two consecutive readings after
+    /// the baseline, of at most twice the limit, accounts for it: the last reading within half the limit of the
+    /// baseline plus that rise. The Metal driver takes memory on the process's graphics ledger once, at a replace
+    /// nothing in the engine chooses and in no engine resource (HE-62: up to 2.5 MB when many processes share the
+    /// GPU). A leak per replace is a slope: with one of its 95 rises set aside the other 94 must fit in half the
+    /// limit, so it is held to the limit exactly as before.
     static func replaceVerdict(_ readings: [UInt64]) -> ReplaceVerdict? {
         guard let (baseline, last) = steadyState(readings) else { return nil }
         let limit = footprintLimit(baseline)
         let change = last > baseline ? last - baseline : baseline - last
-        return change <= limit ? .flat : .outside
+        if change <= limit {
+            return .flat
+        }
+        // A fall past the limit is not a step: a rise on the way only puts the last reading further from it.
+        guard last > baseline else { return .outside }
+        var step: (replace: Int, bytes: UInt64)?
+        for index in replaceWarmup..<readings.count where readings[index] > readings[index - 1] {
+            let rise = readings[index] - readings[index - 1]
+            let rest = change > rise ? change - rise : rise - change
+            if rise <= 2 * limit, rest <= limit / 2, rise > step?.bytes ?? 0 {
+                step = (index + 1, rise)
+            }
+        }
+        return step.map { .step(replace: $0.replace, bytes: $0.bytes) } ?? .outside
+    }
+
+    /// The line the E-TEX-11 child prints for `readings`: the two ends and the verdict, with the step it set aside.
+    static func replaceReport(_ readings: [UInt64]) -> String? {
+        guard let (baseline, last) = steadyState(readings), let verdict = replaceVerdict(readings) else { return nil }
+        let ends = "E-TEX-11 replace \(replaceWarmup) to \(readings.count): \(baseline) to \(last)"
+        switch verdict {
+        case .flat: return "\(ends), within 2% or 2 MiB"
+        case .step(let replace, let bytes): return "\(ends), within 2% or 2 MiB beside one step of \(bytes) at replace \(replace)"
+        case .outside: return "\(ends), outside 2% or 2 MiB"
+        }
     }
 
     /// The footprint after each of 100 replaces of one 256 x 256 page, or `nil` without a device. `retaining`
@@ -242,11 +274,10 @@ import Testing
         // The child always exits cleanly and prints its verdict, so the readings reach the log when it fails too.
         let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) {
             guard let readings = await TextureMemoryTests.replaceFootprints(retaining: false),
-                  let (baseline, last) = TextureMemoryTests.steadyState(readings)
+                  let report = TextureMemoryTests.replaceReport(readings)
             else { exit(2) }
-            let verdict = TextureMemoryTests.withinFootprintLimit([baseline, last]) ? "within" : "outside"
             print("E-TEX-11 phys_footprint after each replace: \(readings)")
-            print("E-TEX-11 replace 5 to 100: \(baseline) to \(last), \(verdict) 2% or 2 MiB")
+            print(report)
             exit(0)
         }
         let output = String(decoding: result?.standardOutputContent ?? [], as: UTF8.self)
@@ -257,10 +288,10 @@ import Testing
     @Test(.requiresGPU) func `E-TEX-11 control a page retained per replace is seen`() async {
         let result = await #expect(processExitsWith: .failure, observing: [\.standardOutputContent]) {
             guard let readings = await TextureMemoryTests.replaceFootprints(retaining: true),
-                  let (baseline, last) = TextureMemoryTests.steadyState(readings)
+                  let report = TextureMemoryTests.replaceReport(readings)
             else { exit(0) }
-            print("E-TEX-11 control phys_footprint after replace 5: \(baseline), 100: \(last)")
-            exit(TextureMemoryTests.withinFootprintLimit([baseline, last]) ? 0 : 1)
+            print("E-TEX-11 control: \(report)")
+            exit(TextureMemoryTests.replaceVerdict(readings) == .outside ? 1 : 0)
         }
         print(String(decoding: result?.standardOutputContent ?? [], as: UTF8.self))
     }
@@ -330,7 +361,20 @@ import Testing
         // A fall is held to the limit as before, and no rise on the way excuses it.
         #expect(Self.replaceVerdict(Self.series(24 * mib, changes: [50: -Int64(2 * mib)])) == .flat)
         #expect(Self.replaceVerdict(Self.series(24 * mib, changes: [50: -Int64(2 * mib) - 1])) == .outside)
-        #expect(Self.replaceVerdict(Self.series(24 * mib, changes: [30: Int64(mib), 50: -Int64(4 * mib)])) == .outside)
+        #expect(Self.replaceVerdict(Self.series(24 * mib, changes: [30: Int64(3 * mib), 50: -Int64(6 * mib)])) == .outside)
+    }
+
+    @Test func `E-TEX-11 the report names the two ends, the verdict and the step`() {
+        let mib = Self.mib
+        #expect(Self.replaceReport(Self.series(20 * mib)) == "E-TEX-11 replace 5 to 100: 20971520 to 20971520, within 2% or 2 MiB")
+        #expect(
+            Self.replaceReport(Self.recordedStep)
+                == "E-TEX-11 replace 5 to 100: 18547480 to 21283608, within 2% or 2 MiB beside one step of 2260992 at replace 41")
+        let climb = Self.replaceReport(Self.series(20 * mib, changes: [30: Int64(3 * mib / 2), 70: Int64(3 * mib / 2)], count: 80))
+        #expect(climb == "E-TEX-11 replace 5 to 80: 20971520 to 24117248, outside 2% or 2 MiB")
+        // What the GPU test looks for is in both passing lines and not in the failing one.
+        #expect(climb?.contains(" within 2% or 2 MiB") == false)
+        #expect(Self.replaceReport([1, 2, 3, 4]) == nil)
     }
 
     @Test func `E-TEX-11 the step rule's boundaries`() {
@@ -351,6 +395,7 @@ import Testing
         #expect(verdict(20 * mib, [6: Int64(3 * mib)]) == .step(replace: 6, bytes: 3 * mib))
         #expect(verdict(20 * mib, [100: Int64(3 * mib)]) == .step(replace: 100, bytes: 3 * mib))
         #expect(verdict(20 * mib, [5: Int64(3 * mib)]) == .flat && verdict(20 * mib, [3: Int64(3 * mib)]) == .flat)
+        #expect(verdict(20 * mib, [5: Int64(3 * mib), 30: Int64(3 * mib / 2), 70: Int64(3 * mib / 2)]) == .outside)
         // Above 100 MiB the limit is 2% of the baseline: 10 MiB at 500 MiB.
         #expect(verdict(500 * mib, [50: Int64(10 * mib)]) == .flat)
         #expect(verdict(500 * mib, [50: Int64(20 * mib)]) == .step(replace: 50, bytes: 20 * mib))
