@@ -96,6 +96,119 @@ import Testing
         #expect(try FramePlan(frame: FrameDescription(), target: target, options: options, table: table).output == .identity)
     }
 
+    // MARK: E-COL-2, the colour difference
+
+    /// The test pairs published with the formula (Sharma, Wu, Dalal 2005): L, a, b twice, then the difference.
+    static let referencePairs: [[Double]] = [
+        [50, 2.6772, -79.7751, 50, 0, -82.7485, 2.0425], [50, 3.1571, -77.2803, 50, 0, -82.7485, 2.8615],
+        [50, 2.8361, -74.02, 50, 0, -82.7485, 3.4412], [50, -1.3802, -84.2814, 50, 0, -82.7485, 1],
+        [50, -1.1848, -84.8006, 50, 0, -82.7485, 1], [50, -0.9009, -85.5211, 50, 0, -82.7485, 1],
+        [50, 0, 0, 50, -1, 2, 2.3669], [50, -1, 2, 50, 0, 0, 2.3669],
+        [50, 2.49, -0.001, 50, -2.49, 0.0009, 7.1792], [50, 2.49, -0.001, 50, -2.49, 0.001, 7.1792],
+        [50, 2.49, -0.001, 50, -2.49, 0.0011, 7.2195], [50, 2.49, -0.001, 50, -2.49, 0.0012, 7.2195],
+        [50, -0.001, 2.49, 50, 0.0009, -2.49, 4.8045], [50, -0.001, 2.49, 50, 0.001, -2.49, 4.8045],
+        [50, -0.001, 2.49, 50, 0.0011, -2.49, 4.7461], [50, 2.5, 0, 50, 0, -2.5, 4.3065],
+        [50, 2.5, 0, 73, 25, -18, 27.1492], [50, 2.5, 0, 61, -5, 29, 22.8977],
+        [50, 2.5, 0, 56, -27, -3, 31.903], [50, 2.5, 0, 58, 24, 15, 19.4535],
+        [50, 2.5, 0, 50, 3.1736, 0.5854, 1], [50, 2.5, 0, 50, 3.2972, 0, 1],
+        [50, 2.5, 0, 50, 1.8634, 0.5757, 1], [50, 2.5, 0, 50, 3.2592, 0.335, 1],
+        [60.2574, -34.0099, 36.2677, 60.4626, -34.1751, 39.4387, 1.2644],
+        [63.0109, -31.0961, -5.8663, 62.8187, -29.7946, -4.0864, 1.263],
+        [61.2901, 3.7196, -5.3901, 61.4292, 2.248, -4.962, 1.8731],
+        [35.0831, -44.1164, 3.7933, 35.0232, -40.0716, 1.5901, 1.8645],
+        [22.7233, 20.0904, -46.694, 23.0331, 14.973, -42.5619, 2.0373],
+        [36.4612, 47.858, 18.3852, 36.2715, 50.5065, 21.2231, 1.4146],
+        [90.8027, -2.0831, 1.441, 91.1528, -1.6435, 0.0447, 1.4441],
+        [90.9257, -0.5406, -0.9208, 88.6381, -0.8985, -0.7239, 1.5381],
+        [6.7747, -0.2908, -2.4247, 5.8714, -0.0985, -2.2286, 0.6377],
+        [2.0776, 0.0795, -1.135, 0.9033, -0.0636, -0.5514, 0.9082],
+    ]
+
+    @Test func `E-COL-2 deltaE2000 equals the published reference pairs`() {
+        for (index, row) in Self.referencePairs.enumerated() {
+            let first = DeltaE2000.Lab(l: row[0], a: row[1], b: row[2])
+            let second = DeltaE2000.Lab(l: row[3], a: row[4], b: row[5])
+            #expect(abs(DeltaE2000.difference(first, second) - row[6]) < 1e-4, "pair \(index + 1)")
+            #expect(abs(DeltaE2000.difference(second, first) - row[6]) < 1e-4, "pair \(index + 1) reversed")
+        }
+        // sRGB bytes to L*a*b*: white is (100, 0, 0), black (0, 0, 0), a mid grey has no chroma.
+        let white = DeltaE2000.lab(.white)
+        #expect(abs(white.l - 100) < 1e-9 && abs(white.a) < 1e-9 && abs(white.b) < 1e-9)
+        let black = DeltaE2000.lab(.black)
+        #expect(abs(black.l) < 1e-9 && abs(black.a) < 1e-9 && abs(black.b) < 1e-9)
+        let grey = DeltaE2000.lab(RGBA8(119, 119, 119))
+        #expect(abs(grey.l - 50) < 0.5 && abs(grey.a) < 1e-9 && abs(grey.b) < 1e-9)
+        let red = DeltaE2000.lab(.red)
+        #expect(abs(red.l - 53.24) < 0.01 && abs(red.a - 80.09) < 0.01 && abs(red.b - 67.20) < 0.01)
+        // One step of one channel is far below 1; black to white is 100.
+        #expect(DeltaE2000.difference(RGBA8(120, 120, 120), RGBA8(121, 120, 120)) < 1)
+        #expect(abs(DeltaE2000.difference(.black, .white) - 100) < 1e-6)
+    }
+
+    @Test func `E-COL-2 deltaE2000 refuses images of different sizes`() throws {
+        let small = try PixelImage(width: 2, height: 3, filledWith: .red)
+        #expect(throws: GoldenError.sizeMismatch(actualWidth: 2, actualHeight: 3, expectedWidth: 3, expectedHeight: 2)) {
+            try DeltaE2000.compare(small, try PixelImage(width: 3, height: 2, filledWith: .red))
+        }
+        #expect(throws: GoldenError.sizeMismatch(actualWidth: 2, actualHeight: 3, expectedWidth: 2, expectedHeight: 4)) {
+            try DeltaE2000.compare(small, try PixelImage(width: 2, height: 4, filledWith: .red))
+        }
+        // Equal images differ by nothing; one changed pixel is found, with its position.
+        #expect(try DeltaE2000.compare(small, small) == DeltaE2000.Result(maximum: 0, mean: 0, worstX: 0, worstY: 0))
+        var changed = small
+        changed.set(x: 0, y: 1, to: RGBA8(250, 0, 0))
+        changed.set(x: 1, y: 2, to: .green)
+        let result = try DeltaE2000.compare(changed, small)
+        let pair = DeltaE2000.difference(.green, .red)
+        let slight = DeltaE2000.difference(RGBA8(250, 0, 0), .red)
+        #expect(result.maximum == pair && result.worstX == 1 && result.worstY == 2)
+        #expect(abs(result.mean - (pair + slight) / 6) < 1e-12 && slight > 0 && slight < pair)
+        // Alpha is not colour.
+        var faded = small
+        faded.set(x: 1, y: 1, to: RGBA8(255, 0, 0, 3))
+        #expect(try DeltaE2000.compare(faded, small).maximum == 0)
+        // A difference in any one channel is seen.
+        for other in [RGBA8(254, 0, 0), RGBA8(255, 1, 0), RGBA8(255, 0, 1)] {
+            var one = small
+            one.set(x: 0, y: 0, to: other)
+            #expect(try DeltaE2000.compare(one, small).maximum > 0)
+        }
+    }
+
+    @Test func `E-COL-2 deltaE2000 is zero on equal colours, symmetric and never negative`() {
+        var random = SplitMix64(seed: 0x4845_0304)
+        for _ in 0..<2000 {
+            let a = RGBA8(.random(in: 0...255, using: &random), .random(in: 0...255, using: &random), .random(in: 0...255, using: &random))
+            let b = RGBA8(.random(in: 0...255, using: &random), .random(in: 0...255, using: &random), .random(in: 0...255, using: &random))
+            let forward = DeltaE2000.difference(a, b)
+            #expect(DeltaE2000.difference(a, a) == 0)
+            #expect(forward >= 0 && forward <= 150 && forward.isFinite)
+            #expect(abs(forward - DeltaE2000.difference(b, a)) < 1e-9)
+            #expect((forward == 0) == (a == b) || forward < 1e-6)
+        }
+    }
+
+    @Test func `E-COL-2 the swatch chart holds its 272 colours in rows of 16`() throws {
+        let swatches = SyntheticCorpus.swatches
+        #expect(swatches.count == 272 && swatches.allSatisfy { $0.a == 255 })
+        #expect(swatches[0] == RGBA8(115, 82, 68) && swatches[23] == RGBA8(52, 52, 52))
+        #expect(swatches[24] == .black && swatches[25] == RGBA8(0, 0, 51) && swatches[30] == RGBA8(0, 51, 0))
+        #expect(swatches[60] == RGBA8(51, 0, 0) && swatches[239] == .white)
+        #expect(swatches[240...248].map(\.r) == [0, 1, 2, 3, 4, 5, 6, 7, 8])
+        #expect(swatches[249] == RGBA8(16, 16, 16) && swatches[250] == RGBA8(26, 26, 26) && swatches[271] == .white)
+        let chart = try SyntheticCorpus.swatchChart(cell: 3)
+        #expect(chart.width == 48 && chart.height == 51)
+        for (index, color) in swatches.enumerated() {
+            let x = index % 16 * 3
+            let y = index / 16 * 3
+            #expect(chart[x, y] == color && chart[x + 2, y + 2] == color && chart[x + 2, y] == color && chart[x, y + 2] == color)
+        }
+        #expect(try SyntheticCorpus.swatchChart(cell: 1).bytes == swatches.flatMap { [$0.r, $0.g, $0.b, $0.a] })
+        for cell in [0, -1, 16385] {
+            #expect(throws: EngineError.self) { try SyntheticCorpus.swatchChart(cell: cell) }
+        }
+    }
+
     // MARK: E-ALPHA-2, premultiplication as a value
 
     @Test func `E-ALPHA-2 premultiplied() keeps alpha, is the identity at 255, clear at 0 and monotonic in alpha`() {

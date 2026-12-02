@@ -144,6 +144,47 @@ public enum SyntheticCorpus {
         return image
     }
 
+    /// The colours of the swatch chart (E-COL-2), opaque sRGB: 24 patches of the kind a colour chart carries
+    /// (skin, sky, foliage, primaries, a neutral scale), a 6x6x6 lattice over the whole cube and 32 greys, the
+    /// first nine being 0 to 8, where the transfer function is steepest.
+    public static let swatches: [RGBA8] = {
+        var colors = [
+            RGBA8(115, 82, 68), RGBA8(194, 150, 130), RGBA8(98, 122, 157), RGBA8(87, 108, 67), RGBA8(133, 128, 177),
+            RGBA8(103, 189, 170), RGBA8(214, 126, 44), RGBA8(80, 91, 166), RGBA8(193, 90, 99), RGBA8(94, 60, 108),
+            RGBA8(157, 188, 64), RGBA8(224, 163, 46), RGBA8(56, 61, 150), RGBA8(70, 148, 73), RGBA8(175, 54, 60),
+            RGBA8(231, 199, 31), RGBA8(187, 86, 149), RGBA8(8, 133, 161), RGBA8(243, 243, 242), RGBA8(200, 200, 200),
+            RGBA8(160, 160, 160), RGBA8(122, 122, 121), RGBA8(85, 85, 85), RGBA8(52, 52, 52),
+        ]
+        for index in 0..<216 {
+            colors.append(RGBA8(UInt8(index / 36 * 51), UInt8(index / 6 % 6 * 51), UInt8(index % 6 * 51)))
+        }
+        for step in 0..<32 {
+            let grey = UInt8(step < 9 ? step : 16 + (step - 9) * 239 / 22)
+            colors.append(RGBA8(grey, grey, grey))
+        }
+        return colors
+    }()
+
+    /// How many swatches a row of the chart holds.
+    public static let swatchColumns = 16
+
+    /// `swatches` as an image: `cell`-sized squares, 16 to a row, in order.
+    public static func swatchChart(cell: Int = 4) throws(EngineError) -> PixelImage {
+        guard sides.contains(cell) else {
+            throw .malformedAssetHeader(width: product(cell, swatchColumns), height: cell, byteCount: 0)
+        }
+        let rows = (swatches.count + swatchColumns - 1) / swatchColumns
+        var image = try PixelImage(width: swatchColumns * cell, height: rows * cell, filledWith: .black)
+        for (index, color) in swatches.enumerated() {
+            for y in 0..<cell {
+                for x in 0..<cell {
+                    image.set(x: index % swatchColumns * cell + x, y: index / swatchColumns * cell + y, to: color)
+                }
+            }
+        }
+        return image
+    }
+
     /// The whole tier, in a fixed order.
     public static func generate() throws(EngineError) -> [CorpusEntry] {
         var entries = [
