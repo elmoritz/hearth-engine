@@ -189,6 +189,29 @@ import Testing
         return (readings[replaceWarmup - 1], last)
     }
 
+    /// The largest change `withinFootprintLimit` accepts against `baseline`: 2% of it or 2 MiB, whichever is larger.
+    static func footprintLimit(_ baseline: UInt64) -> UInt64 {
+        max(footprintFloor, baseline / 50)
+    }
+
+    /// What a replace series says about the footprint after its warm-up (E-TEX-11).
+    enum ReplaceVerdict: Equatable {
+        /// The last reading is within the limit of the baseline.
+        case flat
+        /// It is not, because of one rise of `bytes` in the reading after replace `replace`; without that rise it is.
+        case step(replace: Int, bytes: UInt64)
+        /// The footprint grew, or fell, past the limit.
+        case outside
+    }
+
+    /// The verdict on the readings after each replace, or `nil` when there are fewer than the warm-up.
+    static func replaceVerdict(_ readings: [UInt64]) -> ReplaceVerdict? {
+        guard let (baseline, last) = steadyState(readings) else { return nil }
+        let limit = footprintLimit(baseline)
+        let change = last > baseline ? last - baseline : baseline - last
+        return change <= limit ? .flat : .outside
+    }
+
     /// The footprint after each of 100 replaces of one 256 x 256 page, or `nil` without a device. `retaining`
     /// keeps every replaced page alive: the negative control.
     static func replaceFootprints(retaining: Bool) async -> [UInt64]? {
@@ -256,6 +279,143 @@ import Testing
         #expect(Self.steadyState([1, 2, 3, 4]) == nil && Self.steadyState([]) == nil)
         let five = try #require(Self.steadyState([1, 2, 3, 4, 9]))
         #expect(five.baseline == 9 && five.last == 9)
+    }
+
+    static let mib: UInt64 = 1 << 20
+
+    /// `count` readings that start at `start` and change by `changes[n]` in the reading after replace `n`.
+    static func series(_ start: UInt64, changes: [Int: Int64] = [:], count: Int = 100) -> [UInt64] {
+        var reading = start
+        return (1...count).map { replace in
+            let change = changes[replace] ?? 0
+            reading = change < 0 ? reading - UInt64(-change) : reading + UInt64(change)
+            return reading
+        }
+    }
+
+    /// The series of HE-54's red run (`.build/gate/20261202-100948`), as runs of equal readings.
+    static let recordedStep: [UInt64] = [
+        (18_187_032, 1), (18_563_864, 1), (18_596_632, 1), (18_531_096, 1), (18_547_480, 1), (18_563_864, 1),
+        (18_580_248, 27), (18_596_632, 7), (20_857_624, 1), (21_218_072, 27), (21_234_456, 7), (21_250_840, 2),
+        (21_267_224, 12), (21_627_672, 1), (20_906_776, 1), (21_283_608, 9),
+    ].flatMap { Array(repeating: UInt64($0.0), count: $0.1) }
+
+    @Test func `E-TEX-11 one step after replace 5 that stays flat is set aside`() {
+        let mib = Self.mib
+        // Flat, one rise of 2.5 MiB in the reading after replace 41, flat again: over the limit end to end, and a step.
+        let stepped = Self.series(20 * mib, changes: [41: Int64(5 * mib / 2)])
+        #expect(!Self.withinFootprintLimit([stepped[4], stepped[99]]))
+        #expect(Self.replaceVerdict(stepped) == .step(replace: 41, bytes: 5 * mib / 2))
+        // The series that failed on HE-54: 2.26 MB in one reading, the driver's, then flat within half a MiB.
+        let recorded = Self.recordedStep
+        #expect(recorded.count == 100 && recorded[4] == 18_547_480 && recorded[99] == 21_283_608)
+        #expect(!Self.withinFootprintLimit([recorded[4], recorded[99]]))
+        #expect(Self.replaceVerdict(recorded) == .step(replace: 41, bytes: 2_260_992))
+    }
+
+    @Test func `E-TEX-11 a steady climb is outside the limit`() {
+        let mib = Self.mib
+        // 35 KB per replace, 3.2 MiB by replace 100: no single rise explains it.
+        let growing: [UInt64] = Array(repeating: 20 * mib, count: 5) + (1...95).map { 20 * mib + UInt64($0) * mib / 30 }
+        #expect(Self.replaceVerdict(growing) == .outside)
+        // The slowest climb the limit catches, and the fastest it lets through: 95 rises to one byte past 2 MiB.
+        let rises = { (each: Int64) in Dictionary(uniqueKeysWithValues: (6...100).map { ($0, each) }) }
+        #expect(Self.replaceVerdict(Self.series(20 * mib, changes: rises(22_075))) == .flat)
+        #expect(Self.replaceVerdict(Self.series(20 * mib, changes: rises(22_076))) == .outside)
+        // A climb in lumps: setting one aside leaves the other.
+        let lumps = Self.series(20 * mib, changes: [30: Int64(3 * mib / 2), 70: Int64(3 * mib / 2)])
+        #expect(Self.replaceVerdict(lumps) == .outside)
+        // A page retained per replace (the control's shape): 22 pages of 16 KiB each time.
+        #expect(Self.replaceVerdict(Self.series(20 * mib, changes: rises(360_448))) == .outside)
+        // A fall is held to the limit as before, and no rise on the way excuses it.
+        #expect(Self.replaceVerdict(Self.series(24 * mib, changes: [50: -Int64(2 * mib)])) == .flat)
+        #expect(Self.replaceVerdict(Self.series(24 * mib, changes: [50: -Int64(2 * mib) - 1])) == .outside)
+        #expect(Self.replaceVerdict(Self.series(24 * mib, changes: [30: Int64(mib), 50: -Int64(4 * mib)])) == .outside)
+    }
+
+    @Test func `E-TEX-11 the step rule's boundaries`() {
+        let mib = Self.mib
+        let verdict = { (start: UInt64, changes: [Int: Int64]) in Self.replaceVerdict(Self.series(start, changes: changes)) }
+        // At the limit end to end there is nothing to set aside; one byte more is a step.
+        #expect(verdict(20 * mib, [50: Int64(2 * mib)]) == .flat)
+        #expect(verdict(20 * mib, [50: Int64(2 * mib) + 1]) == .step(replace: 50, bytes: 2 * mib + 1))
+        // A step is at most twice the limit.
+        #expect(verdict(20 * mib, [50: Int64(4 * mib)]) == .step(replace: 50, bytes: 4 * mib))
+        #expect(verdict(20 * mib, [50: Int64(4 * mib) + 1]) == .outside)
+        // Beside the step the series is within half the limit, above and below.
+        #expect(verdict(20 * mib, [50: Int64(3 * mib), 80: Int64(mib)]) == .step(replace: 50, bytes: 3 * mib))
+        #expect(verdict(20 * mib, [50: Int64(3 * mib), 80: Int64(mib) + 1]) == .outside)
+        #expect(verdict(20 * mib, [50: Int64(4 * mib), 80: -Int64(mib)]) == .step(replace: 50, bytes: 4 * mib))
+        #expect(verdict(20 * mib, [50: Int64(4 * mib), 80: -Int64(mib) - 1]) == .outside)
+        // The first and the last reading after the baseline can hold the step; a rise up to replace 5 is warm-up.
+        #expect(verdict(20 * mib, [6: Int64(3 * mib)]) == .step(replace: 6, bytes: 3 * mib))
+        #expect(verdict(20 * mib, [100: Int64(3 * mib)]) == .step(replace: 100, bytes: 3 * mib))
+        #expect(verdict(20 * mib, [5: Int64(3 * mib)]) == .flat && verdict(20 * mib, [3: Int64(3 * mib)]) == .flat)
+        // Above 100 MiB the limit is 2% of the baseline: 10 MiB at 500 MiB.
+        #expect(verdict(500 * mib, [50: Int64(10 * mib)]) == .flat)
+        #expect(verdict(500 * mib, [50: Int64(20 * mib)]) == .step(replace: 50, bytes: 20 * mib))
+        #expect(verdict(500 * mib, [50: Int64(20 * mib) + 1]) == .outside)
+        #expect(verdict(500 * mib, [50: Int64(15 * mib), 80: Int64(5 * mib)]) == .step(replace: 50, bytes: 15 * mib))
+        #expect(verdict(500 * mib, [50: Int64(15 * mib), 80: Int64(5 * mib) + 1]) == .outside)
+        // Half of an odd limit rounds down: a limit of 2 MiB + 1 leaves 1 MiB beside the step.
+        let odd = 50 * (2 * mib + 1)
+        #expect(Self.footprintLimit(odd) == 2 * mib + 1)
+        #expect(verdict(odd, [50: Int64(3 * mib), 80: Int64(mib)]) == .step(replace: 50, bytes: 3 * mib))
+        #expect(verdict(odd, [50: Int64(3 * mib), 80: Int64(mib) + 1]) == .outside)
+        // Of several rises that would do, the largest is named, and of equal ones the first.
+        let tenth = Int64(mib / 10)
+        #expect(verdict(20 * mib, [30: 15 * tenth, 60: 12 * tenth, 90: -5 * tenth]) == .step(replace: 30, bytes: UInt64(15 * tenth)))
+        #expect(verdict(20 * mib, [30: 12 * tenth, 60: 15 * tenth, 90: -5 * tenth]) == .step(replace: 60, bytes: UInt64(15 * tenth)))
+        #expect(verdict(20 * mib, [30: 13 * tenth, 60: 13 * tenth, 90: -5 * tenth]) == .step(replace: 30, bytes: UInt64(13 * tenth)))
+        // Fewer readings than the warm-up give no verdict; exactly five compare reading 5 with itself.
+        #expect(Self.replaceVerdict([1, 2, 3, 4]) == nil && Self.replaceVerdict([]) == nil)
+        #expect(Self.replaceVerdict([1, 2, 3, 4, 9]) == .flat)
+        // Readings at the top of the range are judged, not trapped on.
+        #expect(Self.replaceVerdict([0, 0, 0, 0, 0, .max]) == .outside)
+        #expect(Self.replaceVerdict([.max, .max, .max, .max, .max, 0, .max]) == .flat)
+        #expect(Self.replaceVerdict([.max, .max, .max, .max, .max, 0]) == .outside)
+    }
+
+    @Test func `E-TEX-11 the footprint limit is the one E-MEM-2 applies`() {
+        let mib = Self.mib
+        for base in [0, 1, 20 * mib, 100 * mib - 50, 100 * mib, 100 * mib + 49, 100 * mib + 50, 500 * mib] as [UInt64] {
+            let limit = Self.footprintLimit(base)
+            #expect(Self.withinFootprintLimit([base, base + limit]) && !Self.withinFootprintLimit([base, base + limit + 1]))
+        }
+        #expect(Self.footprintLimit(0) == 2 * mib && Self.footprintLimit(100 * mib + 49) == 2 * mib)
+        #expect(Self.footprintLimit(100 * mib + 50) == 2 * mib + 1 && Self.footprintLimit(500 * mib) == 10 * mib)
+    }
+
+    @Test func `E-TEX-11 properties of the step rule`() {
+        let mib = Self.mib
+        var generator = SplitMix64(seed: 0x4845_3632)
+        for _ in 0..<1000 {
+            let baseline = UInt64.random(in: 8 * mib...600 * mib, using: &generator)
+            let limit = Self.footprintLimit(baseline)
+            // A uniform climb is judged by the limit alone: no rise of it is ever set aside.
+            let each = UInt64.random(in: 0...limit / 40, using: &generator)
+            let climb = (1...100).map { baseline + UInt64(max(0, $0 - 5)) * each }
+            #expect(Self.replaceVerdict(climb) == (95 * each <= limit ? .flat : .outside))
+            // One rise of at most twice the limit on a series that otherwise creeps by at most half the limit
+            // is never outside, and when it is a step it is that rise.
+            let creep = UInt64.random(in: 0...limit / 190, using: &generator)
+            let rise = UInt64.random(in: 1...2 * limit - creep, using: &generator)
+            let at = Int.random(in: 6...100, using: &generator)
+            let stepped = (1...100).map { baseline + UInt64(max(0, $0 - 5)) * creep + ($0 >= at ? rise : 0) }
+            let whole = 95 * creep + rise
+            #expect(Self.replaceVerdict(stepped) == (whole <= limit ? .flat : .step(replace: at, bytes: rise + creep)))
+            // Two rises, each over half the limit: setting one aside leaves the other.
+            let first = UInt64.random(in: limit / 2 + 1...2 * limit, using: &generator)
+            let second = UInt64.random(in: limit / 2 + 1...2 * limit, using: &generator)
+            let later = Int.random(in: 7...100, using: &generator)
+            let earlier = Int.random(in: 6..<later, using: &generator)
+            let twice = (1...100).map { baseline + ($0 >= earlier ? first : 0) + ($0 >= later ? second : 0) }
+            #expect(Self.replaceVerdict(twice) == .outside)
+            // Whatever lies between, a series the limit accepts end to end is flat, and only such a series.
+            var wandering = (1...100).map { _ in UInt64.random(in: baseline - 3 * limit...baseline + 3 * limit, using: &generator) }
+            wandering[4] = baseline
+            #expect((Self.replaceVerdict(wandering) == .flat) == Self.withinFootprintLimit([baseline, wandering[99]]))
+        }
     }
 
     @Test func `E-MEM-2 the footprint limit is 2 percent or 2 MiB, whichever is larger`() {
