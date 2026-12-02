@@ -108,7 +108,48 @@ import Testing
         let starter = try GateProbe.start(home: nil)
         let refused = starter.finish()
         #expect(refused.code == 64)
-        #expect(starter.firstLine.contains("runs only under GATE_HOME"))
+        // The refusal is all it prints: no run's first line, so none was started in the checkout's own home.
+        #expect(
+            starter.firstLine + refused.output
+                == "gate: the idle tier is the gate's own test (E-GATE-1) and runs only under GATE_HOME\n")
+    }
+
+    @Test func `E-GATE-1 a starter that cannot open its pipe exits 3 and says why`() throws {
+        let home = try GateHome("pipeless")
+        defer { home.remove() }
+        // Four descriptors: one is free beside the standard streams, and the starter's pipe needs two.
+        let starter = try GateProbe.spawn(["idle"], home: home.url, ownGroup: true, descriptors: 4)
+        let rest = starter.finish()
+        let output = starter.firstLine + rest.output
+
+        #expect(rest.code == 3)
+        #expect(output.hasPrefix("gate: exit 3 the run at "))
+        #expect(output.contains("could not be started: pipe failed: [Errno 24]"))
+        #expect(!output.contains("Traceback"))
+        let directory = try #require(try home.runDirectories().first)
+        #expect(GateRun(directory: directory, pid: 0).exitText == nil)
+        #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent("pid.txt").path))
+        #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent("out.txt").path))
+    }
+
+    @Test func `E-GATE-1 a starter whose child cannot record the run exits 3 and leaves no run`() throws {
+        let home = try GateHome("recordless")
+        defer { home.remove() }
+        // No file may grow: the run starts (out.txt is opened, not written) and its pid cannot be written.
+        let starter = try GateProbe.spawn(["idle"], home: home.url, ownGroup: true, growless: true)
+        let rest = starter.finish()
+        let output = starter.firstLine + rest.output
+
+        #expect(rest.code == 3)
+        #expect(output.hasPrefix("gate: exit 3 the run at "))
+        #expect(output.contains("could not be started: OSError: [Errno 27]"))
+        #expect(!output.contains("Traceback"))
+        let directory = try #require(try home.runDirectories().first)
+        #expect(GateRun(directory: directory, pid: 0).exitText == nil)
+        #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent("pid.txt").path))
+        // out.txt exists, so the run was started; no process is left that names this home.
+        #expect(FileManager.default.fileExists(atPath: directory.appendingPathComponent("out.txt").path))
+        #expect(try GateProbe.commands(naming: home.url.lastPathComponent) == [])
     }
 
     @Test func `E-GATE-1 a starter that cannot fork exits 3 and says why`() throws {
@@ -287,6 +328,10 @@ struct GateHome {
 
     func remove() {
         for directory in (try? runDirectories()) ?? [] {
+            // A run with a result has ended, and its pid may be another process's by now.
+            if FileManager.default.fileExists(atPath: directory.appendingPathComponent("exit.txt").path) {
+                continue
+            }
             let text = (try? String(contentsOf: directory.appendingPathComponent("pid.txt"), encoding: .utf8)) ?? ""
             if let pid = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)), pid > 1 {
                 kill(pid, SIGKILL)
@@ -357,10 +402,11 @@ enum GateProbe {
     }
 
     /// `forkless` starts the gate under a process limit of one, so its own fork fails (EAGAIN). `descriptors`
-    /// starts it with only its standard streams open and that limit on open files (EMFILE beyond it).
+    /// starts it with only its standard streams open and that limit on open files (EMFILE beyond it). `growless`
+    /// starts it under a file size limit of zero, so a file can be created and not written (EFBIG).
     static func spawn(
         _ arguments: [String], home: URL?, environment: [String: String] = [:], ownGroup: Bool, forkless: Bool = false,
-        descriptors: Int? = nil
+        descriptors: Int? = nil, growless: Bool = false
     ) throws -> Spawned {
         let gate = Repo.root.appendingPathComponent("scripts/gate").path
         let process = Process()
@@ -371,7 +417,8 @@ enum GateProbe {
             "import os, resource as r; os.closerange(3, 256); "
                 + "r.setrlimit(r.RLIMIT_NOFILE, (\($0), r.getrlimit(r.RLIMIT_NOFILE)[1])); "
         }
-        let lead = (forkless ? limit : "") + (files ?? "")
+        let size = "import resource as r; r.setrlimit(r.RLIMIT_FSIZE, (0, r.getrlimit(r.RLIMIT_FSIZE)[1])); "
+        let lead = (forkless ? limit : "") + (files ?? "") + (growless ? size : "")
             + "import os, sys; os.setpgid(0, 0); os.execv(sys.executable, [sys.executable, '-I'] + sys.argv[1:])"
         process.arguments = ["python3", "-I"] + (ownGroup ? ["-c", lead] : []) + [gate] + arguments
         process.currentDirectoryURL = Repo.root
@@ -407,6 +454,20 @@ enum GateProbe {
             let fields = line.split(separator: " ").compactMap { Int32($0) }
             return fields.count == 3 ? Row(pid: fields[0], parent: fields[1], group: fields[2]) : nil
         }
+    }
+
+    /// The command lines of the running processes that hold `text`.
+    static func commands(naming text: String) throws -> [String] {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/ps")
+        process.arguments = ["-axww", "-o", "command="]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        try process.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return String(decoding: data, as: UTF8.self).split(separator: "\n").map(String.init)
+            .filter { $0.contains(text) }
     }
 
     /// Every process below `root` in the parent chain, by pid.
