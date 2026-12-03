@@ -65,7 +65,9 @@ The catalogue says what must be true. These rules say what a test has to look li
 4. **Analytic before stored.** A golden test compares against a value computed in the test wherever one exists.
    A stored reference image is a candidate until the owner approves it (*What the owner decides*).
 5. **A negative control for every golden test** (E-PROOF-3): a companion run with the feature broken that must
-   fail. A comparison that cannot fail proves nothing.
+   fail. A comparison that cannot fail proves nothing. The control is a test named `<id> control <how the feature
+   is broken>` (or `<id> negative control ...`); the trace fails a golden id (a kind with `G`) that has a test and
+   no test of that name. `GoldenCheck.control` is the comparison for it: it passes only when the comparison fails.
 6. **Properties for pure code.** Projection, sorting, packing, time and tween maths get property tests over a
    seeded generator (fixed seeds, at least 1000 cases): round trips, monotonicity, a strict weak order, results
    independent of input order. Example tests pin the catalogue's numbers; properties find what nobody listed.
@@ -94,8 +96,13 @@ The steps and their switches are in the script's header. Three points matter eve
 - A full run covers a later head only when nothing a test can read changed since: `docs/` (except the catalogue
   and `docs/perf/`), `.claude/` and root Markdown. `scripts/gate --covers RUN_DIR [REV]` answers it.
 
-Until the engine writes its own receipts (HE-28), the gate's `summary.json` and the trace are the receipt. Once
-E-PROOF-2 ships, the done-check reads the engine's.
+Every run that ran the tests leaves a receipt, `<run>/receipt.json` (E-PROOF-2, HE-28; `docs/schema/receipt.md`):
+the commit, the GPU, the ids passed, skipped and failed, and every stored reference under `Tests/` with its hash
+and whether it is approved. The gate does not write it: the `receipt` step hands the test step's results to
+`hearth-harness verify --results ... --receipt ...`, and with `--ticket` the harness's done-check on it decides the
+step. A receipt with a skip, a failure or no GPU is incomplete and is rejected, and so is one in which a local id
+of the ticket did not pass. An unapproved reference does not make a receipt incomplete: the step lists it as a
+warning (`summary.json`: `receipt.unapproved`), because a candidate lands and waits for the owner (below).
 
 ## What the owner decides
 
@@ -193,8 +200,13 @@ its `path` is used only when it names a `.png` under `Tests/` inside the reposit
 
 **The approval record** is `<image>.approval.json`, one per image: `schema` (`hearth.reference-approval/1`),
 `image`, `sha256`, `approved_by`, `approved_at` (the owner's `decided_by` and `decided_at`), `gallery_row`,
-`gallery` and `round`. Only `scripts/references.py decide` writes one, and only from a row the owner approved. HE-28
-adopts these records for E-PROOF-1's check; until it ships nothing fails a commit that lacks one.
+`gallery` and `round`. Only `scripts/references.py decide` writes one, and only from a row the owner approved. The
+harness reads it and never writes it (E-PROOF-1, HE-28): a reference is approved only when the record beside it
+carries the SHA-256 of the image's bytes. `hearth-harness verify --references Tests` is the check over the tree,
+and fails for every reference without such a record; `diff` and `report --reference` say whether their reference
+is approved and refuse a candidate with `--approved`; every receipt lists each reference as approved or not. The
+gate shows unapproved references and stays green on them, since a candidate lands before the owner decides: what
+the check guards is that nothing reports a candidate as approved, and that a ticket with one is not shipped.
 
 ## Branches and commits
 

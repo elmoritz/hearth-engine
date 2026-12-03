@@ -12,7 +12,14 @@ fast (the implementer's loop, a minute or two):
               Swift 6 and warnings as errors, E-API-1)
   test        swift test --parallel, with coverage
   trace       catalogue ids against the results; with --ticket, every local id of the ticket must
-              have passed with none skipped (the done-check; skipped is not passed, E-PROOF-2)
+              have passed with none skipped (the done-check; skipped is not passed, E-PROOF-2); a golden
+              id with tests and no test named as its negative control fails (E-PROOF-3)
+  receipt     the run's receipt, RUN_DIR/receipt.json, written by `hearth-harness verify` from the test
+              step's results: commit, GPU, ids passed, skipped and failed, the stored references under
+              Tests/ with their hashes and whether each is approved (E-PROOF-2, E-PROOF-1). With --ticket
+              the harness's done-check decides the step: an incomplete receipt, or a local id of the
+              ticket that did not pass, fails. An unapproved reference is listed as a warning: a
+              candidate lands and waits for the owner
 
 full (once per review round, started by the loop) adds:
   selftest    every script's --self-test
@@ -62,8 +69,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # GATE_HOME moves the runs and the lock, so a test's run (E-GATE-1) never meets the lock of the run it is part of.
 GATE = os.environ.get("GATE_HOME") or os.path.join(ROOT, ".build", "gate")
 DOCS_ONLY = re.compile(r"^(docs/(?!TestCatalogue\.md$|perf/)|\.claude/|[^/]+\.md$|\.gitignore$)")
-STEPS_FAST = ["lint", "build", "test", "trace"]
-STEPS_FULL = ["lint", "selftest", "build", "test", "trace", "validation", "repeat", "tsan", "ios",
+STEPS_FAST = ["lint", "build", "test", "trace", "receipt"]
+STEPS_FULL = ["lint", "selftest", "build", "test", "trace", "receipt", "validation", "repeat", "tsan", "ios",
               "diffcov", "mutation", "perf"]
 
 
@@ -223,6 +230,74 @@ def step_trace(r):
     head = next((l for l in lines if "tests:" in l), "")
     rest = [l for l in lines if l != head]
     r.note("trace", "ok" if code == 0 else "FAIL", head + ("" if not r.ticket else "; done-check HE-%s" % r.ticket), rest)
+
+
+def harness_binary():
+    """The `hearth-harness` the build step built beside the tests, or None."""
+    code, out = sh(["swift", "build", "--show-bin-path"], timeout=300)
+    lines = out.strip().splitlines()
+    path = os.path.join(lines[-1].strip(), "hearth-harness") if code == 0 and lines else ""
+    return path if os.path.isfile(path) else None
+
+
+def local_ids(path):
+    """The local ids of a ticket's ids file (`<id> local` or `<id> device` per line): what its receipt must show passed."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            rows = [l.split() for l in f.read().split("\n")]
+    except OSError:
+        return []
+    return [p[0] for p in rows if p and not (len(p) > 1 and p[1] == "device")]
+
+
+def receipt_command(binary, run_dir, head, tree, ids):
+    """The harness call of the receipt step (E-PROOF-2): the results of the test step in, the receipt out, the
+    commit that was run (marked when the tree was not clean), the stored references under Tests/ with their
+    hashes, and the ids the ticket must have passed. No `--approved`: a candidate lands and waits for the owner
+    (docs/process/README.md, What the owner decides), so an unapproved reference is shown, never a failure here."""
+    cmd = [binary, "verify", "--results", os.path.join(run_dir, "results.json"),
+           "--receipt", os.path.join(run_dir, "receipt.json"),
+           "--commit", head + ("" if tree == "clean" else "-dirty"), "--references", "Tests"]
+    return cmd + (["--ids", ",".join(ids)] if ids else [])
+
+
+def receipt_note(code, out, ticket):
+    """(status, detail, lines, unapproved) of the receipt step from the harness's exit code and the object it
+    printed. Exit 0: the receipt is complete and shows the ticket's ids passed. Exit 1: the done-check rejects it
+    (a skip, a failure, no GPU, an id that did not pass), which fails a run with --ticket and is a warning on a
+    run without one. Anything else, or no object: no receipt was written, and the step fails. References that no
+    approval record carries the hash of are listed, as a warning: they are owed to the owner."""
+    try:
+        said = json.JSONDecoder().raw_decode(out[out.index("{"):])[0]
+        result, error = said.get("result") or {}, (said.get("error") or {}).get("message", "")
+        unapproved = [str(f) for f in result.get("unapproved", [])]
+    except (ValueError, AttributeError, TypeError):
+        return "FAIL", "the harness printed no result (exit %s)" % code, [l.strip() for l in out.strip().splitlines()[-4:]], []
+    lines = ["not approved, owed to the owner: %s" % f for f in unapproved]
+    if code == 0:
+        return ("warn" if unapproved else "ok"), "complete: %s id(s) passed, none skipped" % result.get("passed", "?"), lines, unapproved
+    if code == 1:
+        return ("FAIL" if ticket else "warn"), error, lines, unapproved
+    return "FAIL", error or "exit %s" % code, lines, unapproved
+
+
+def step_receipt(r):
+    """E-PROOF-2: every run that ran the tests leaves RUN_DIR/receipt.json, written by the harness from the test
+    step's results; with --ticket the harness's done-check on it decides the step."""
+    t = time.time()
+    binary = harness_binary()
+    if not binary:
+        r.note("receipt", "FAIL", "the build left no hearth-harness to write the receipt with")
+        return
+    with open(os.path.join(r.dir, "results.json"), "w", encoding="utf-8") as f:
+        json.dump({"tests": r.results.get("test", {})}, f, indent=1, sort_keys=True)
+    ids = local_ids(os.path.join(ROOT, ".build", "tickets", "HE-%s-ids.txt" % r.ticket)) if r.ticket else []
+    # The binary is built with coverage: its counters go to the run directory, not into the checkout.
+    code, out = sh(receipt_command(binary, r.dir, r.head, r.tree, ids), r.log("receipt"),
+                   env={"LLVM_PROFILE_FILE": os.path.join(r.dir, "receipt.profraw")}, timeout=600)
+    status, detail, lines, unapproved = receipt_note(code, out, bool(r.ticket))
+    r.summary["receipt"] = {"file": "receipt.json", "exit": code, "unapproved": unapproved}
+    r.note("receipt", status, detail + ("; done-check HE-%s" % r.ticket if r.ticket else ""), lines, time.time() - t)
 
 
 VALIDATION_ON = re.compile(r"Metal (API|GPU) Validation Enabled\s*$")
@@ -632,12 +707,14 @@ def steps(r, tier, gpu):
         if built is True:
             green = step_test(r)
             step_trace(r)
+            # A run that ran the tests leaves its receipt, green or red (E-PROOF-2).
+            step_receipt(r)
             if tier == "full":
                 if green:
                     for fn in (step_validation, step_repeat, step_tsan, step_ios, step_diffcov, step_mutation, step_perf):
                         fn(r)
                 else:
-                    for s in later[2:]:
+                    for s in later[3:]:
                         r.note(s, "skip", "the test step failed")
         elif built is False:
             for s in later:
@@ -649,8 +726,8 @@ def run(tier, ticket, base, run_dir):
     lk = lock(run_dir)
     r = Run(tier, ticket, base, run_dir)
     started = time.time()
-    head = git("rev-parse", "HEAD")
-    tree = "dirty" if git("status", "--porcelain") else "clean"
+    head = r.head = git("rev-parse", "HEAD")
+    tree = r.tree = "dirty" if git("status", "--porcelain") else "clean"
     gpu = gpu_name() if tier == "full" and r.has_package else "not-probed"
     if base:
         base = r.base = git("rev-parse", base)
@@ -760,6 +837,40 @@ def self_test():
          [after(mutation_command("b", "/r", {}), o) for o in ("--max", "--seconds")] == ["24", "600"]
          and [after(mutation_command("b", "/r", {"GATE_MUTANTS": "3", "GATE_MUTATION_SECONDS": "60"}), o)
               for o in ("--max", "--seconds")] == ["3", "60"]),
+        ("the receipt step runs after trace in both tiers, before anything the test step's failure skips",
+         STEPS_FAST[-2:] == ["trace", "receipt"] and STEPS_FULL[STEPS_FULL.index("trace") + 1] == "receipt"
+         and STEPS_FULL.index("receipt") == 5),
+        ("the receipt command hands the harness the results, the receipt, the commit, the references and the ids",
+         receipt_command("/b/hearth-harness", "/runs/r1", "abc123", "clean", ["E-HAR-1", "E-HAR-5"])
+         == ["/b/hearth-harness", "verify", "--results", "/runs/r1/results.json", "--receipt", "/runs/r1/receipt.json",
+             "--commit", "abc123", "--references", "Tests", "--ids", "E-HAR-1,E-HAR-5"]),
+        ("a dirty tree is said in the commit, and a run without a ticket names no ids",
+         receipt_command("h", "/r", "abc123", "dirty", [])[1:]
+         == ["verify", "--results", "/r/results.json", "--receipt", "/r/receipt.json", "--commit", "abc123-dirty",
+             "--references", "Tests"]),
+        ("the receipt command never requires approval: a candidate lands and waits",
+         "--approved" not in receipt_command("h", "/r", "a", "clean", ["E-HAR-1"])),
+        ("a complete receipt is ok", receipt_note(0, '{"error": null, "result": {"passed": 7, "unapproved": []}}', True)
+         == ("ok", "complete: 7 id(s) passed, none skipped", [], [])),
+        ("a complete receipt with an unapproved reference warns and names it",
+         receipt_note(0, 'x\n{"error": null, "result": {"passed": 7, "unapproved": ["Tests/R/a.png"]}}\n', True)
+         == ("warn", "complete: 7 id(s) passed, none skipped", ["not approved, owed to the owner: Tests/R/a.png"], ["Tests/R/a.png"])),
+        ("a rejected receipt fails a ticket's run and quotes the harness",
+         receipt_note(1, '{"error": {"code": "receiptIncomplete", "message": "the receipt is rejected: 1 test(s) skipped"}, '
+                         '"result": {"passed": 6, "unapproved": []}}', True)
+         == ("FAIL", "the receipt is rejected: 1 test(s) skipped", [], [])),
+        ("a rejected receipt warns on a run without a ticket",
+         receipt_note(1, '{"error": {"code": "receiptIncomplete", "message": "the receipt is rejected: it ran on no GPU"}, '
+                         '"result": {"passed": 6, "unapproved": ["a.png"]}}', False)
+         == ("warn", "the receipt is rejected: it ran on no GPU", ["not approved, owed to the owner: a.png"], ["a.png"])),
+        ("a receipt that could not be written fails with or without a ticket",
+         [receipt_note(2, '{"error": {"code": "writeFailed", "message": "cannot write r"}, "result": null}', t)[:2] for t in (True, False)]
+         == [("FAIL", "cannot write r")] * 2
+         and receipt_note(2, '{"error": null, "result": null}', False)[:2] == ("FAIL", "exit 2")),
+        ("a harness that printed no object fails and shows what it printed",
+         receipt_note(134, "dyld: no such library\nabort\n", False) == ("FAIL", "the harness printed no result (exit 134)",
+                                                                       ["dyld: no such library", "abort"], [])
+         and receipt_note(0, "[1, 2]", True)[0] == "FAIL" and receipt_note(0, "{", True)[0] == "FAIL"),
         ("no banner means not validated", validation_messages("Test passed\n") == ([], set())),
         ("the GPU banner alone is not the API layer", validation_messages("x Metal GPU Validation Enabled\n") == ([], {"GPU"})),
         ("the API banner alone is not shader validation", validation_messages("x Metal API Validation Enabled\n") == ([], {"API"})),
@@ -777,6 +888,11 @@ def self_test():
                     '<testcase classname="A" name="s()"><skipped/></testcase></testsuite></testsuites>')
         res, fails = xunit([x, os.path.join(tmp, "absent.xml")])
         checks.append(("xunit", res == {"A.p()": "passed", "A.f()": "failed", "A.s()": "skipped"} and fails == [("A.f()", "boom")]))
+        ids_file = os.path.join(tmp, "ids.txt")
+        with open(ids_file, "w") as f:
+            f.write("E-HAR-1 local\nE-QUAL-7 device\n\nE-HAR-5\n")
+        checks.append(("a ticket's local ids are what its receipt must show; device ids and a missing file give none",
+                       local_ids(ids_file) == ["E-HAR-1", "E-HAR-5"] and local_ids(os.path.join(tmp, "absent.txt")) == []))
 
         def mk(exit_code, **kv):
             d = tempfile.mkdtemp(dir=tmp)
