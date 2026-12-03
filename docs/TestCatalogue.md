@@ -157,7 +157,7 @@ The comparison itself is code, so it has tests: a comparison that cannot fail pr
 | Id | Requirement | Kind | Pass |
 |---|---|---|---|
 | E-BLEND-1 | A sprite is a stack of layers drawn in declared order | G | Swapping two layers changes the output; declared order matches the synthetic reference composite |
-| E-BLEND-2 | One premultiplied blend state (`one`, `oneMinusSourceAlpha`); glow outputs (light, 0) | P+G | Glow over a known background equals background + light (±1/255 after encode); permuting glow order changes nothing (bit-exact in float16) |
+| E-BLEND-2 | One premultiplied blend state (`one`, `oneMinusSourceAlpha`); glow outputs (light, 0) | P+G | Glow over a known background equals background + light (±1/255 after encode); permuting glow order changes nothing (bit-exact in float16 for lights whose partial sums are exact there, such as multiples of 2^-10 up to 2; ±1/255 after encode for any lights, since a sum rounded per blend is not associative) |
 | E-BLEND-3 | Layer intensity 0..1 (glow fade, working states) | G | 0 = layer absent; 1 = E-BLEND-2; 0.5 = linear half |
 | E-BLEND-4 | Moved to C-MAN-2 (D21): `review_only` is a kit manifest rule, applied by the consumer's adapter | - | - |
 | E-BLEND-5 | Per-instance tint and alpha | G | Identity tint is identity; alpha 0 draws nothing |
