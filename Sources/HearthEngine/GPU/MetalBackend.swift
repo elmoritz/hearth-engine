@@ -318,6 +318,8 @@ final class MetalBackend: GPUBackend {
                     encoder.setFragmentTexture(page.texture, index: 0)
                     encoder.setFragmentBytes(&uniforms, length: MemoryLayout<ShaderTexturedDraw>.stride, index: 0)
                 }
+                var shading = ShaderShading(draw.shading)
+                encoder.setFragmentBytes(&shading, length: MemoryLayout<ShaderShading>.stride, index: 1)
                 encoder.drawPrimitives(type: .triangle, vertexStart: draw.firstVertex, vertexCount: FramePlan.verticesPerQuad)
                 frame.draws += 1
             }
@@ -394,6 +396,24 @@ struct ShaderTexturedDraw {
         lod = draw.lod
         linear = draw.linear ? 1 : 0
         multiplyAlpha = draw.multiplyAlpha ? 1 : 0
+    }
+}
+
+/// `Shading` in `Quad.metal`'s layout.
+struct ShaderShading {
+    var multiplier: SIMD4<Float>
+    var flat: SIMD4<Float>
+    var desaturate: Float
+    var silhouette: UInt32
+    var glow: UInt32
+    var unused: UInt32 = 0
+
+    init(_ shading: FramePlan.Shading) {
+        multiplier = shading.multiplier
+        flat = shading.flat
+        desaturate = shading.desaturate
+        silhouette = shading.silhouette ? 1 : 0
+        glow = shading.glow ? 1 : 0
     }
 }
 

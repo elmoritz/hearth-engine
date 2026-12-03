@@ -31,6 +31,37 @@ struct TexturedDraw {
     uint unused;
 };
 
+// What a draw does to its source before it is blended (FramePlan.Shading): per-draw data today, per instance with
+// batching. A quad's is the identity.
+struct Shading {
+    float4 multiplier;
+    float4 flat;
+    float desaturate;
+    uint silhouette;
+    uint glow;
+    uint unused;
+};
+
+// Rec. 709 luminance weights, in linear light.
+constant float3 luminance_weights = float3(0.2126, 0.7152, 0.0722);
+
+// The one place a layer's output is decided, for the solid and the textured path of both pass layouts. The input is
+// premultiplied linear light. A glow has no coverage: with alpha 0 the one blend state (one, oneMinusSourceAlpha)
+// adds it (E-BLEND-2). A silhouette is the flat colour at the source's coverage; otherwise the colour moves toward
+// its luminance (E-BLEND-7). Tint, instance alpha, layer intensity and dim arrive as one factor on all four
+// channels (E-BLEND-3, -5). With the identity (multiplier 1, desaturate 0) the source leaves as it came, bit for bit.
+static float4 shade(float4 color, constant Shading &shading) {
+    if (shading.glow != 0) {
+        color.a = 0.0;
+    }
+    if (shading.silhouette != 0) {
+        color = shading.flat * color.a;
+    } else {
+        color.rgb = mix(color.rgb, float3(dot(color.rgb, luminance_weights)), shading.desaturate);
+    }
+    return color * shading.multiplier;
+}
+
 vertex QuadVertexOut quad_vertex(QuadVertexIn in [[stage_in]], constant QuadFrameUniforms &frame [[buffer(1)]]) {
     QuadVertexOut out;
     float2 ndc = in.position / frame.targetSize * 2.0 - 1.0;
@@ -41,8 +72,9 @@ vertex QuadVertexOut quad_vertex(QuadVertexIn in [[stage_in]], constant QuadFram
 
 // Two-pass scene stages: the scene texture is attachment 0.
 
-fragment float4 quad_solid_fragment(QuadVertexOut in [[stage_in]], constant float4 &color [[buffer(0)]]) {
-    return color;
+fragment float4 quad_solid_fragment(QuadVertexOut in [[stage_in]], constant float4 &color [[buffer(0)]],
+                                    constant Shading &shading [[buffer(1)]]) {
+    return shade(color, shading);
 }
 
 // The one textured path. Sampling is clamped inside the region (FramePlan.clampInset: half a texel of the coarsest
@@ -64,8 +96,9 @@ fragment float4 quad_textured_fragment(QuadVertexOut in [[stage_in]],
                                        texture2d<float> source [[texture(0)]],
                                        sampler nearest [[sampler(0)]],
                                        sampler filtered [[sampler(1)]],
-                                       constant TexturedDraw &draw [[buffer(0)]]) {
-    return sample_textured(in.uv, source, nearest, filtered, draw);
+                                       constant TexturedDraw &draw [[buffer(0)]],
+                                       constant Shading &shading [[buffer(1)]]) {
+    return shade(sample_textured(in.uv, source, nearest, filtered, draw), shading);
 }
 
 // Single-pass scene stages: the scene is attachment 1; attachment 0 (the target) is not written.
@@ -74,16 +107,18 @@ struct SceneOut {
     float4 scene [[color(1)]];
 };
 
-fragment SceneOut quad_solid_scene_fragment(QuadVertexOut in [[stage_in]], constant float4 &color [[buffer(0)]]) {
-    return SceneOut{color};
+fragment SceneOut quad_solid_scene_fragment(QuadVertexOut in [[stage_in]], constant float4 &color [[buffer(0)]],
+                                            constant Shading &shading [[buffer(1)]]) {
+    return SceneOut{shade(color, shading)};
 }
 
 fragment SceneOut quad_textured_scene_fragment(QuadVertexOut in [[stage_in]],
                                                texture2d<float> source [[texture(0)]],
                                                sampler nearest [[sampler(0)]],
                                                sampler filtered [[sampler(1)]],
-                                               constant TexturedDraw &draw [[buffer(0)]]) {
-    return SceneOut{sample_textured(in.uv, source, nearest, filtered, draw)};
+                                               constant TexturedDraw &draw [[buffer(0)]],
+                                               constant Shading &shading [[buffer(1)]]) {
+    return SceneOut{shade(sample_textured(in.uv, source, nearest, filtered, draw), shading)};
 }
 
 // The final stage: one triangle covering the whole target, so every target pixel is written.
