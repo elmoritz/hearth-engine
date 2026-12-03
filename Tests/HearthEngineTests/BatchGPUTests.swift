@@ -258,6 +258,38 @@ import Testing
         }
     }
 
+    /// The scene draws of `frame` (the final stage's left out), the most over both pass layouts.
+    static func sceneDraws(_ frame: FrameDescription, _ renderer: (GPURestrictions) async throws -> OffscreenRenderer) async throws -> Int {
+        var most = 0
+        for restrictions in layouts {
+            let renderer = try await renderer(restrictions)
+            _ = try renderer.render(frame, target: target)
+            most = max(most, renderer.counters.draws - 1)
+        }
+        return most
+    }
+
+    /// The three counts the rows state outright (Test rule 10): the perf step runs only tests named `Perf`, so
+    /// each has its probe here, on the frame its test draws.
+    @Test(.requiresGPU) func `Perf E-BATCH-1 draws of 500 sprites of one texture and one blend`() async throws {
+        let frame = FrameDescription(clearColor: .black, sprites: Self.sprites(Array(repeating: 0, count: 500)))
+        let draws = try await Self.sceneDraws(frame) { try await Self.renderer($0, pages: 1) }
+        print("PERF batch.draws.500_sprites_one_texture \(draws) draws count")
+        #expect(draws == 1)
+    }
+
+    @Test(.requiresGPU) func `Perf E-BATCH-4 draws of sprites alternating between an ASTC page and an uncompressed one`() async throws {
+        let draws = try await Self.sceneDraws(Self.alternating) { try await Self.mixedRenderer($0) }
+        print("PERF batch.draws.astc_and_uncompressed \(draws) draws count")
+        #expect(draws == 1)
+    }
+
+    @Test(.requiresGPU) func `Perf E-BATCH-5 draws of K plus one textures`() async throws {
+        let draws = try await Self.sceneDraws(Self.overflowing) { try await Self.renderer($0, pages: Self.K + 1) }
+        print("PERF batch.draws.k_plus_one_textures \(draws) draws count")
+        #expect(draws == 2)
+    }
+
     // MARK: E-BATCH-3
 
     /// 1,000 quads on whole pixels, each covering part of the target, so every pixel sees many of them in order.

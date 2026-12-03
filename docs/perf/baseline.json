@@ -1,6 +1,21 @@
 {
  "note": "Mac tripwire, not the device budgets. See scripts/perf.py.",
  "probes": {
+  "batch.draws.500_sprites_one_texture": {
+   "kind": "count",
+   "unit": "draws",
+   "value": 1.0
+  },
+  "batch.draws.astc_and_uncompressed": {
+   "kind": "count",
+   "unit": "draws",
+   "value": 1.0
+  },
+  "batch.draws.k_plus_one_textures": {
+   "kind": "count",
+   "unit": "draws",
+   "value": 2.0
+  },
   "frame.binds.bars": {
    "kind": "count",
    "unit": "binds",
