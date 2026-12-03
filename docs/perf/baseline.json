@@ -1,15 +1,80 @@
 {
  "note": "Mac tripwire, not the device budgets. See scripts/perf.py.",
  "probes": {
-  "frame.binds.postcard": {
+  "frame.binds.bars": {
+   "kind": "count",
+   "unit": "binds",
+   "value": 2.0
+  },
+  "frame.binds.depth": {
+   "kind": "count",
+   "unit": "binds",
+   "value": 2.0
+  },
+  "frame.binds.overlay": {
    "kind": "count",
    "unit": "binds",
    "value": 3.0
   },
+  "frame.binds.parts": {
+   "kind": "count",
+   "unit": "binds",
+   "value": 2.0
+  },
+  "frame.binds.postcard": {
+   "kind": "count",
+   "unit": "binds",
+   "value": 2.0
+  },
+  "frame.draws.bars": {
+   "kind": "count",
+   "unit": "draws",
+   "value": 2.0
+  },
+  "frame.draws.depth": {
+   "kind": "count",
+   "unit": "draws",
+   "value": 2.0
+  },
+  "frame.draws.overlay": {
+   "kind": "count",
+   "unit": "draws",
+   "value": 3.0
+  },
+  "frame.draws.parts": {
+   "kind": "count",
+   "unit": "draws",
+   "value": 2.0
+  },
   "frame.draws.postcard": {
    "kind": "count",
    "unit": "draws",
-   "value": 25.0
+   "value": 3.0
+  },
+  "frame.instances.bars": {
+   "kind": "count",
+   "unit": "instances",
+   "value": 5.0
+  },
+  "frame.instances.depth": {
+   "kind": "count",
+   "unit": "instances",
+   "value": 10.0
+  },
+  "frame.instances.overlay": {
+   "kind": "count",
+   "unit": "instances",
+   "value": 10.0
+  },
+  "frame.instances.parts": {
+   "kind": "count",
+   "unit": "instances",
+   "value": 4.0
+  },
+  "frame.instances.postcard": {
+   "kind": "count",
+   "unit": "instances",
+   "value": 24.0
   },
   "frame.passes": {
    "kind": "count",
@@ -21,10 +86,55 @@
    "unit": "n",
    "value": 0.0
   },
+  "frame.texture_binds.bars": {
+   "kind": "count",
+   "unit": "binds",
+   "value": 0.0
+  },
+  "frame.texture_binds.depth": {
+   "kind": "count",
+   "unit": "binds",
+   "value": 5.0
+  },
+  "frame.texture_binds.overlay": {
+   "kind": "count",
+   "unit": "binds",
+   "value": 3.0
+  },
+  "frame.texture_binds.parts": {
+   "kind": "count",
+   "unit": "binds",
+   "value": 2.0
+  },
+  "frame.texture_binds.postcard": {
+   "kind": "count",
+   "unit": "binds",
+   "value": 21.0
+  },
   "loop.jump-frame-ratio": {
    "kind": "time",
    "unit": "ratio",
    "value": 1.0394514800680328
+  },
+  "plan.allocations_per_1000_quads": {
+   "kind": "count",
+   "unit": "allocations",
+   "value": 0.0
+  },
+  "plan.allocations_per_frame": {
+   "kind": "count",
+   "unit": "allocations",
+   "value": 12.0
+  },
+  "plan.id_lookups_per_textured_quad": {
+   "kind": "count",
+   "unit": "lookups",
+   "value": 1.0
+  },
+  "plan.region_lookups_per_region_quad": {
+   "kind": "count",
+   "unit": "lookups",
+   "value": 1.0
   },
   "preload.uploads_after_completion": {
    "kind": "count",
