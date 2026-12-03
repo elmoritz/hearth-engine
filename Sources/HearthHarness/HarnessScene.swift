@@ -5,18 +5,39 @@ import HearthEngine
 ///
 /// One catalogue of these feeds the tests today and the viewer, the Previews and the benchmark app later (D19).
 public struct HarnessScene: Sendable {
+    /// The most state changes a frame of a scene may cost (E-BATCH-2): draw calls with the final stage, texture
+    /// binds and pipeline binds, as `GPUCounters` reports them. A scene that needs more says so here, in a diff.
+    public struct Budget: Sendable, Hashable {
+        public var draws: Int
+        public var textureBinds: Int
+        public var pipelineBinds: Int
+
+        public init(draws: Int, textureBinds: Int, pipelineBinds: Int) {
+            self.draws = draws
+            self.textureBinds = textureBinds
+            self.pipelineBinds = pipelineBinds
+        }
+
+        /// Whether a frame that cost `counters` is within the budget.
+        public func holds(_ counters: GPUCounters) -> Bool {
+            counters.draws <= draws && counters.textureBinds <= textureBinds && counters.pipelineBinds <= pipelineBinds
+        }
+    }
+
     public let name: String
     public let target: RenderTarget
     public let textures: [CorpusEntry]
+    public let budget: Budget
     public let frame: @Sendable (EngineTime) -> FrameDescription
 
     public init(
-        name: String, target: RenderTarget, textures: [CorpusEntry],
+        name: String, target: RenderTarget, textures: [CorpusEntry], budget: Budget,
         frame: @escaping @Sendable (EngineTime) -> FrameDescription
     ) {
         self.name = name
         self.target = target
         self.textures = textures
+        self.budget = budget
         self.frame = frame
     }
 
@@ -52,7 +73,8 @@ public struct HarnessScene: Sendable {
             CorpusEntry(name: "parts/blade", image: blade),
             CorpusEntry(name: "parts/sheet", image: try SyntheticCorpus.numberedSheet(columns: 8, rows: 1, cellWidth: 16, cellHeight: 16)),
         ]
-        return HarnessScene(name: "parts", target: RenderTarget(width: 128, height: 64), textures: textures) { time in
+        let budget = Budget(draws: 2, textureBinds: 2, pipelineBinds: 2)
+        return HarnessScene(name: "parts", target: RenderTarget(width: 128, height: 64), textures: textures, budget: budget) { time in
             let cell = SpriteLayer(fill: .texture("parts/sheet"), pose: partsFlipbook.pose(at: time, pivot: CanvasPoint(x: 0, y: 0)))
             return FrameDescription(clearColor: RGBA8(24, 32, 56), sprites: [
                 Sprite(
@@ -79,7 +101,9 @@ public struct HarnessScene: Sendable {
             CorpusEntry(name: "overlay/ramp", image: ramp),
             CorpusEntry(name: "overlay/sprite", image: sprite),
         ]
-        return HarnessScene(name: "overlay", target: RenderTarget(width: 256, height: 96), textures: textures) { time in
+        // The opaque chart, everything blended in one draw, the final stage.
+        let budget = Budget(draws: 3, textureBinds: 3, pipelineBinds: 3)
+        return HarnessScene(name: "overlay", target: RenderTarget(width: 256, height: 96), textures: textures, budget: budget) { time in
             let slide = Float(time.phase(period: 4) * 256)
             return FrameDescription(clearColor: RGBA8(128, 128, 128), quads: [
                 Quad(x: 0, y: 0, width: 64, height: 68, texture: "overlay/chart"),
@@ -117,7 +141,9 @@ public struct HarnessScene: Sendable {
     /// each subsystem the engine gains.
     public static func postcard() throws(EngineError) -> HarnessScene {
         let corpus = try SyntheticCorpus.generate()
-        return HarnessScene(name: "postcard", target: RenderTarget(width: 256, height: 160), textures: corpus) { time in
+        // 21 pages, more than one bound set holds: two draws and the final stage (E-BATCH-1 allows 8).
+        let budget = Budget(draws: 3, textureBinds: 21, pipelineBinds: 2)
+        return HarnessScene(name: "postcard", target: RenderTarget(width: 256, height: 160), textures: corpus, budget: budget) { time in
             var quads = [
                 Quad(x: 0, y: 0, width: 64, height: 64, texture: "ramp/colour"),
                 Quad(x: 64, y: 0, width: 48, height: 32, texture: "neighbours/saturated"),
@@ -163,7 +189,10 @@ public struct HarnessScene: Sendable {
     }
 
     /// Solid colours only: four bars and one that slides across them once every two seconds.
-    public static let bars = HarnessScene(name: "bars", target: RenderTarget(width: 64, height: 32), textures: []) { time in
+    public static let bars = HarnessScene(
+        name: "bars", target: RenderTarget(width: 64, height: 32), textures: [],
+        budget: Budget(draws: 2, textureBinds: 0, pipelineBinds: 2)
+    ) { time in
         var quads = [Quad]()
         for (index, color) in [RGBA8.red, .green, .blue, .white].enumerated() {
             quads.append(Quad(x: Float(index * 16), y: 0, width: 16, height: 32, color: color))

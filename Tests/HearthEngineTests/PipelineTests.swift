@@ -443,8 +443,6 @@ import Testing
         try postcard.load(into: renderer)
         _ = try postcard.render(at: .zero, with: renderer)
         print("PERF frame.passes \(renderer.counters.renderPasses) passes count")
-        print("PERF frame.draws.postcard \(renderer.counters.draws) draws count")
-        print("PERF frame.binds.postcard \(renderer.counters.pipelineBinds) binds count")
         #expect(renderer.counters.renderPasses == 1)
     }
 
