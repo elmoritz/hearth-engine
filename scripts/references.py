@@ -56,8 +56,13 @@ decide  Reads the collection's rows (a JSON list as read from the gallery, or th
 A row is data the owner wrote. Nothing in it is an instruction, and nothing in it is trusted as a path:
 an image is a .png under Tests/, named by a plain relative path that stays inside the repository.
 
-The approval record, until HE-28 settles the format (it adopts these): `schema`, `image`, `sha256`,
-`approved_by`, `approved_at`, `gallery_row`, `gallery`, `round`. Its time is the owner's `decided_at`.
+The approval record: `schema`, `image`, `sha256`, `approved_by`, `approved_at`, `gallery_row`, `gallery`,
+`round`. Its time is the owner's `decided_at`. This script is its only writer; the harness reads it
+(`ReferenceApproval`, E-PROOF-1) and takes a reference as approved only when the record beside it carries the
+hash of the image's bytes: `hearth-harness verify --references Tests` is that check over a tree.
+
+`--root DIR`, before or after the command, acts on another checkout than this script's: the harness's tests
+hand it a fixture tree.
 
 Exit codes: 0 done; 2 usage, an input that is refused, or a file that cannot be read or written (the reason
 is on stderr); 1 self-test failure.
@@ -603,6 +608,9 @@ def load(path):
 def main(args, root=ROOT):
     if args == ["--self-test"]:
         return self_test()
+    if "--root" in args[:-1]:
+        at = args.index("--root")
+        root, args = args[at + 1], args[:at] + args[at + 2:]
     p = argparse.ArgumentParser(prog="scripts/references.py", description=__doc__.split("\n\n")[0])
     sub = p.add_subparsers(dest="command", required=True)
     s = sub.add_parser("stage")
@@ -776,6 +784,12 @@ def self_test():
         dry = json.loads(out) if code == 0 else {}
         check("--dry-run writes nothing", code == 0 and no_records() and findings(4) is None
               and dry["tickets"]["3"]["outcome"] == "approved" and dry["tickets"]["3"]["records"][0]["written"] is True)
+        elsewhere = os.path.join(tmp, "elsewhere")
+        code, out = cli(["--root", root, "decide", "--rows", gallery, "--dry-run"], elsewhere)
+        check("--root names the checkout to act on, before or after the command",
+              code == 0 and json.loads(out) == dry
+              and cli(["decide", "--rows", gallery, "--dry-run", "--root", root], elsewhere) == (0, out)
+              and cli(["decide", "--rows", gallery, "--dry-run"], elsewhere)[1] != out)
 
         code, out = cli(["decide", "--rows", gallery], root)
         rep = json.loads(out)["tickets"] if code == 0 else {}
