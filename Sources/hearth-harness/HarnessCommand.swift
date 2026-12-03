@@ -10,8 +10,9 @@ enum HarnessCommand {
         await HarnessTool.run(Array(commandLine.dropFirst()), gpu: gpu)
     }
 
+    // cov:allow - the process's entry: it exits, so no test returns from it
     static func main() async {
-        let result = await run(CommandLine.arguments)  // cov:allow - the process's entry: it exits, so no test returns from it
+        let result = await run(CommandLine.arguments)  // cov:allow - the process's entry
         FileHandle.standardOutput.write(result.output)  // cov:allow - the process's entry
         exit(result.exitCode)  // cov:allow - the process's entry
     }

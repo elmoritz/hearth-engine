@@ -49,16 +49,16 @@ import Testing
     @Test(.requiresGPU) func `E-RPT-4 the observed box of every visible sprite lies inside its intended quad`() async throws {
         var visible = 0
         try await Self.catalogue([0, 0.5, 1.3, 2.25, 7.25]) { scene, time, report, _ in
-                let observed = try #require(report.observed)
-                #expect(report.disagreements().isEmpty, "\(scene.name) at \(time): \(report.disagreements())")
-                // Stated again here, in the test's own words: inside the quad's box rounded outward.
-                for (drawable, seen) in zip(report.intended.drawables, observed.drawables) where seen.visiblePixels > 0 {
-                    let (box, bounds) = (try #require(seen.bounds), try #require(drawable.bounds))
-                    #expect(Float(box.minX) >= bounds.minX.rounded(.down) && Float(box.maxX) < bounds.maxX.rounded(.up), "\(scene.name) \(drawable.id)")
-                    #expect(Float(box.minY) >= bounds.minY.rounded(.down) && Float(box.maxY) < bounds.maxY.rounded(.up), "\(scene.name) \(drawable.id)")
-                    #expect(seen.visiblePixels <= (box.maxX - box.minX + 1) * (box.maxY - box.minY + 1))
-                    visible += 1
-                }
+            let observed = try #require(report.observed)
+            #expect(report.disagreements().isEmpty, "\(scene.name) at \(time): \(report.disagreements())")
+            // Stated again here, in the test's own words: inside the quad's box rounded outward.
+            for (drawable, seen) in zip(report.intended.drawables, observed.drawables) where seen.visiblePixels > 0 {
+                let (box, bounds) = (try #require(seen.bounds), try #require(drawable.bounds))
+                #expect(Float(box.minX) >= bounds.minX.rounded(.down) && Float(box.maxX) < bounds.maxX.rounded(.up), "\(scene.name) \(drawable.id)")
+                #expect(Float(box.minY) >= bounds.minY.rounded(.down) && Float(box.maxY) < bounds.maxY.rounded(.up), "\(scene.name) \(drawable.id)")
+                #expect(seen.visiblePixels <= (box.maxX - box.minX + 1) * (box.maxY - box.minY + 1))
+                visible += 1
+            }
         }
         #expect(visible > 150)
     }
@@ -82,14 +82,14 @@ import Testing
 
     @Test(.requiresGPU) func `E-RPT-1 every report drawn on the GPU validates and round-trips`() async throws {
         try await Self.catalogue([0, 0.5, 7.25]) { scene, time, report, _ in
-                let bytes = try report.encoded()
-                try ReportSchema.validate(bytes)
-                #expect(try FrameReport(data: bytes) == report && report.observed != nil, "\(scene.name) at \(time)")
-                try ReportSchema.validate(ReportSummary(report).encoded(), as: .summary)
-                // What the frame cost is in it, and within the scene's budget.
-                let counters = try #require(report.observed?.counters)
-                #expect(counters.draws <= scene.budget.draws && counters.draws == report.intended.sceneDraws + 1, "\(scene.name)")
-                #expect(counters.instances == report.intended.drawables.reduce(0) { $0 + $1.quads.count })
+            let bytes = try report.encoded()
+            try ReportSchema.validate(bytes)
+            #expect(try FrameReport(data: bytes) == report && report.observed != nil, "\(scene.name) at \(time)")
+            try ReportSchema.validate(ReportSummary(report).encoded(), as: .summary)
+            // What the frame cost is in it, and within the scene's budget.
+            let counters = try #require(report.observed?.counters)
+            #expect(counters.draws <= scene.budget.draws && counters.draws == report.intended.sceneDraws + 1, "\(scene.name)")
+            #expect(counters.instances == report.intended.drawables.reduce(0) { $0 + $1.quads.count })
         }
     }
 
@@ -129,7 +129,6 @@ import Testing
     @Test(.requiresGPU) func `E-RPT-4 sprites at the edges of what can be seen`() async throws {
         let renderer = try await HarnessGPU.makeCapturingRenderer()
         try renderer.setTexture("nothing", image: try PixelImage(width: 4, height: 4, filledWith: .clear))
-        try renderer.setTexture("soft", image: try IDMapGPUTests.soft())
         let frame = Self.frame([
             // Half off the left and the top edge; one pixel; a transparent texture; a glow alone.
             Self.sprite(-6, -4, 12, 8), Self.sprite(30, 30, 1, 1),
@@ -338,19 +337,19 @@ import Testing
 
     @Test(.requiresGPU) func `E-RPT-8 every id in the map has a report entry and the legend is complete`() async throws {
         try await Self.catalogue([0, 1.3, 7.25]) { scene, time, report, capture in
-                let map = IDMap(image: capture.idImage)
-                let drawables = report.intended.drawables
-                let observed = try #require(report.observed)
-                // Every id in the map is a drawable's.
-                let ids = Set(map.ids).subtracting([0])
-                #expect(ids.allSatisfy { $0 >= 1 && $0 <= drawables.count }, "\(scene.name) at \(time)")
-                // The legend: ids 1...n without a gap, one per drawable, visible or not.
-                #expect(drawables.map(\.mapId) == Array(1...max(drawables.count, 1)).prefix(drawables.count).map { $0 })
-                #expect(Set(drawables.map(\.id)).count == drawables.count)
-                // Exactly the drawables with visible pixels appear in the map.
-                #expect(ids == Set(zip(drawables, observed.drawables).filter { $0.1.visiblePixels > 0 }.map(\.0.mapId)), "\(scene.name) at \(time)")
-                #expect(observed.drawables.reduce(0) { $0 + $1.visiblePixels } == map.ids.filter { $0 != 0 }.count)
-                #expect(!ids.isEmpty)
+            let map = IDMap(image: capture.idImage)
+            let drawables = report.intended.drawables
+            let observed = try #require(report.observed)
+            // Every id in the map is a drawable's.
+            let ids = Set(map.ids).subtracting([0])
+            #expect(ids.allSatisfy { $0 >= 1 && $0 <= drawables.count }, "\(scene.name) at \(time)")
+            // The legend: ids 1...n without a gap, one per drawable, visible or not.
+            #expect(drawables.map(\.mapId) == Array(1...max(drawables.count, 1)).prefix(drawables.count).map { $0 })
+            #expect(Set(drawables.map(\.id)).count == drawables.count)
+            // Exactly the drawables with visible pixels appear in the map.
+            #expect(ids == Set(zip(drawables, observed.drawables).filter { $0.1.visiblePixels > 0 }.map(\.0.mapId)), "\(scene.name) at \(time)")
+            #expect(observed.drawables.reduce(0) { $0 + $1.visiblePixels } == map.ids.filter { $0 != 0 }.count)
+            #expect(!ids.isEmpty)
         }
     }
 
