@@ -33,7 +33,38 @@ public struct HarnessScene: Sendable {
 
     /// Every scene, registered once.
     public static func catalogue() throws(EngineError) -> [HarnessScene] {
-        [try postcard(), bars, try overlay()]
+        [try postcard(), bars, try overlay(), try parts()]
+    }
+
+    /// The spin of `parts`: one turn in nine seconds.
+    public static let partsSpin = PartMotion.spin(degreesPerSecond: 40)
+    /// The sway of `parts`: ten degrees either way, every three seconds, starting at rest.
+    public static let partsSway = PartMotion.sway(amplitudeDegrees: 10, period: 3, phase: 0)
+    /// The flipbook of `parts`: the eight cells of its sheet, once a second.
+    public static let partsFlipbook = PartMotion.frames(count: 8, period: 1)
+
+    /// What moves: a blade that spins about its centre, one that sways about a point near its foot, a flipbook
+    /// of the 8-cell numbered sheet, and the same flipbook mirrored in place. Every pose is `PartMotion` at the
+    /// injected time; the blades never reach the flipbooks' corner.
+    public static func parts() throws(EngineError) -> HarnessScene {
+        let blade = try TextureFixtures.premultiplied(try TextureFixtures.square(size: 32, margin: 6, color: RGBA8(220, 180, 60)))
+        let textures = [
+            CorpusEntry(name: "parts/blade", image: blade),
+            CorpusEntry(name: "parts/sheet", image: try SyntheticCorpus.numberedSheet(columns: 8, rows: 1, cellWidth: 16, cellHeight: 16)),
+        ]
+        return HarnessScene(name: "parts", target: RenderTarget(width: 128, height: 64), textures: textures) { time in
+            let cell = SpriteLayer(fill: .texture("parts/sheet"), pose: partsFlipbook.pose(at: time, pivot: CanvasPoint(x: 0, y: 0)))
+            return FrameDescription(clearColor: RGBA8(24, 32, 56), sprites: [
+                Sprite(
+                    rect: PixelRect(x: 8, y: 16, width: 32, height: 32),
+                    layers: [SpriteLayer(fill: .texture("parts/blade"), pose: partsSpin.pose(at: time, pivot: CanvasPoint(x: 16, y: 16)))]),
+                Sprite(
+                    rect: PixelRect(x: 52, y: 16, width: 32, height: 32),
+                    layers: [SpriteLayer(fill: .texture("parts/blade"), pose: partsSway.pose(at: time, pivot: CanvasPoint(x: 16, y: 28)))]),
+                Sprite(rect: PixelRect(x: 96, y: 8, width: 16, height: 16), layers: [cell]),
+                Sprite(rect: PixelRect(x: 96, y: 36, width: 16, height: 16), layers: [cell], mirrorAxis: 8),
+            ])
+        }
     }
 
     /// What is blended: the swatch chart as the ground truth of colour, then an alpha ramp, a soft-edged sprite

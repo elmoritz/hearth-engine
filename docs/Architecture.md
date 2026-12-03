@@ -269,7 +269,9 @@ Inside `HearthHarness`:
 - **`Footprint`**: the process's `phys_footprint`.
 - **`HarnessScene`**: a named scene, its textures and its frame as a function of `EngineTime`. `catalogue()` is the
   scene catalogue of D19; `postcard` is its smoke-test scene and stays opaque; `overlay` holds what is blended
-  (alpha ramp, soft sprite, a moving half-transparent bar, a light, three sprites) over the swatch chart.
+  (alpha ramp, soft sprite, a moving half-transparent bar, a light, three sprites) over the swatch chart; `parts`
+  (HE-5) holds what moves: a spinning and a swaying blade, a flipbook of the 8-cell numbered sheet and the same
+  flipbook mirrored, each pose `PartMotion` (`partsSpin`, `partsSway`, `partsFlipbook`) at the injected time.
 - **`SplitMix64`**: the seeded generator of every property test. **`PixelImage.sha256`**: size and pixels.
 
 ## Public surface
@@ -376,7 +378,9 @@ Inside `HearthHarness`:
 - **Frame-rate policy**: `FramePolicy.rate(for:)` is the whole table; a new input is a `FrameConditions` field.
 - **Scenes**: a new subsystem adds a `HarnessScene` to `catalogue()` and its parts to `postcard`, or to `overlay`
   when they are blended (blended quads come last, and tests add opaque quads to the postcard). `overlay` holds
-  three sprites since HE-4.
+  three sprites since HE-4. Moving parts are a scene of their own, `parts` (HE-5), and not in `overlay`: that
+  scene's sprites are held to a CPU composite that knows no turn (E-BLEND-1), and a part that turns is checked
+  against `TurnedReference` in its own tests.
 - **The final stage**: grade and dither (#11) are fields of `FinalStage` and lines of `final_color`, set from the
   frame plan; both pass layouts get them at once.
 - **The compositing space**: `ColorPipeline` and `TexturePolicy.sampling`. D1-B is reproducible today for a
