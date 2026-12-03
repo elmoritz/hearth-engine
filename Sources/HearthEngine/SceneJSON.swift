@@ -2,7 +2,10 @@
 /// through `JSONEncoder` and `JSONDecoder`, for two reasons: the writer's layout and number format are part of the
 /// format, and a number is kept as its text and converted to `Float` once, correctly rounded, so a `Float` survives
 /// a round trip bit for bit (E-SER-1). Going through `Double` first would round twice.
-indirect enum SceneJSON: Sendable, Equatable {
+///
+/// `package`: the harness writes its frame report with the same writer and reads it with the same bounded parser
+/// (#27), so the two formats share one spelling of a number and one refusal of what is not JSON.
+package indirect enum SceneJSON: Sendable, Equatable {
     /// Members in no order: the writer sorts the keys, so no caller decides the order (E-SER-3).
     case object([String: SceneJSON])
     case array([SceneJSON])
@@ -13,14 +16,22 @@ indirect enum SceneJSON: Sendable, Equatable {
     case null
 
     /// Containers deeper than this are refused, so a hostile file cannot exhaust the stack (E-HAR-4).
-    static let maximumDepth = 32
+    package static let maximumDepth = 32
 
-    static func float(_ value: Float) -> SceneJSON {
+    package static func float(_ value: Float) -> SceneJSON {
         .number(spelling(of: value))
     }
 
-    static func int(_ value: Int) -> SceneJSON {
+    package static func int(_ value: Int) -> SceneJSON {
         .number(String(value))
+    }
+
+    /// A `Double` as Swift's shortest decimal that reads back as the same `Double`, without a trailing `.0`: a
+    /// time, a mean, a fraction (E-RPT-2). Never through `Float`, which would round it. The caller has checked
+    /// that the value is finite.
+    package static func double(_ value: Double) -> SceneJSON {
+        let text = value.description
+        return .number(text.hasSuffix(".0") ? String(text.dropLast(2)) : text)
     }
 
     /// Swift's shortest decimal that reads back as the same `Float`, without a trailing `.0`: `64`, `0.5`, `-0`,
@@ -42,7 +53,7 @@ indirect enum SceneJSON: Sendable, Equatable {
 
     /// The canonical bytes: keys sorted by their UTF-8 bytes, two-space indent, a container that is empty or holds
     /// only scalars on one line and any other one member per line, a newline at the end.
-    func written() -> [UInt8] {
+    package func written() -> [UInt8] {
         var out = [UInt8]()
         write(into: &out, indent: 0)
         out.append(0x0A)
@@ -51,7 +62,7 @@ indirect enum SceneJSON: Sendable, Equatable {
 
     /// Whether `a` sorts before `b` in the writer's key order: by UTF-8 bytes, independent of locale and of
     /// `String`'s Unicode comparison.
-    static func keyPrecedes(_ a: String, _ b: String) -> Bool {
+    package static func keyPrecedes(_ a: String, _ b: String) -> Bool {
         a.utf8.lexicographicallyPrecedes(b.utf8)
     }
 
@@ -133,7 +144,7 @@ indirect enum SceneJSON: Sendable, Equatable {
     /// Parses one JSON value that fills `bytes` (whitespace around it allowed). Any layout and key order reads;
     /// everything else that is not JSON throws `invalidSceneFile` at the byte where it stops being JSON. Duplicate
     /// keys are refused, so no member is silently dropped.
-    static func parse(_ bytes: [UInt8]) throws(EngineError) -> SceneJSON {
+    package static func parse(_ bytes: [UInt8]) throws(EngineError) -> SceneJSON {
         // A file that is not UTF-8 decodes with replacement characters, which no longer spell the same bytes.
         guard Array(String(decoding: bytes, as: UTF8.self).utf8) == bytes else {
             throw .invalidSceneFile(path: "file", reason: "not valid UTF-8")

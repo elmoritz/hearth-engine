@@ -200,14 +200,31 @@ enum SceneFileCodec {
         ])
     }
 
+    static func encode(_ mode: Sprite.FillMode) -> SceneJSON {
+        switch mode {
+        case .plain: .object(["plain": .object([:])])
+        case .silhouette(let color): .object(["silhouette": encode(color)])
+        case .desaturated(let amount, let dim):
+            .object(["desaturated": .object(["amount": .float(amount), "dim": .float(dim)])])
+        }
+    }
+
+    static func encode(_ pose: SpriteLayer.Pose) -> SceneJSON {
+        switch pose {
+        case .rest: .object(["rest": .object([:])])
+        case .turned(let degrees, let pivot):
+            .object(["turned": .object([
+                "degrees": .float(degrees), "pivot": .object(["x": .float(pivot.x), "y": .float(pivot.y)]),
+            ])])
+        case .cell(let column, let count, let row, let rows):
+            .object(["cell": .object([
+                "column": .int(column), "count": .int(count), "row": .int(row), "rows": .int(rows),
+            ])])
+        }
+    }
+
     private static func encode(_ sprite: Sprite) -> SceneJSON {
-        let mode: SceneJSON =
-            switch sprite.mode {
-            case .plain: .object(["plain": .object([:])])
-            case .silhouette(let color): .object(["silhouette": encode(color)])
-            case .desaturated(let amount, let dim):
-                .object(["desaturated": .object(["amount": .float(amount), "dim": .float(dim)])])
-            }
+        let mode = encode(sprite.mode)
         let canvas: SceneJSON =
             if let size = sprite.canvas {
                 .object(["height": .float(size.height), "width": .float(size.width)])
@@ -239,29 +256,17 @@ enum SceneFileCodec {
     }
 
     private static func encode(_ layer: SpriteLayer) -> SceneJSON {
-        let pose: SceneJSON =
-            switch layer.pose {
-            case .rest: .object(["rest": .object([:])])
-            case .turned(let degrees, let pivot):
-                .object(["turned": .object([
-                    "degrees": .float(degrees), "pivot": .object(["x": .float(pivot.x), "y": .float(pivot.y)]),
-                ])])
-            case .cell(let column, let count, let row, let rows):
-                .object(["cell": .object([
-                    "column": .int(column), "count": .int(count), "row": .int(row), "rows": .int(rows),
-                ])])
-            }
-        return .object([
+        .object([
             "fill": encode(layer.fill), "intensity": .float(layer.intensity), "kind": .string(layer.kind.sceneName),
-            "pose": pose,
+            "pose": encode(layer.pose),
         ])
     }
 
-    private static func encode(_ rect: PixelRect) -> SceneJSON {
+    static func encode(_ rect: PixelRect) -> SceneJSON {
         .object(["x": .float(rect.x), "y": .float(rect.y), "width": .float(rect.width), "height": .float(rect.height)])
     }
 
-    private static func encode(_ fill: Quad.Fill) -> SceneJSON {
+    static func encode(_ fill: Quad.Fill) -> SceneJSON {
         switch fill {
         case .color(let color): .object(["color": encode(color)])
         case .texture(let id): .object(["texture": .string(id.name)])
@@ -272,7 +277,7 @@ enum SceneFileCodec {
         }
     }
 
-    private static func encode(_ color: RGBA8) -> SceneJSON {
+    static func encode(_ color: RGBA8) -> SceneJSON {
         .array([color.r, color.g, color.b, color.a].map { .int(Int($0)) })
     }
 
@@ -420,7 +425,7 @@ enum SceneFileCodec {
             pose: posed ? try decodePose(try members.value("pose"), version: version) : .rest)
     }
 
-    private static func decodePose(_ value: SceneValue, version: Int) throws(EngineError) -> SpriteLayer.Pose {
+    static func decodePose(_ value: SceneValue, version: Int) throws(EngineError) -> SpriteLayer.Pose {
         let members = try value.members()
         if members.members.count == 1, let rest = members["rest"] {
             _ = try rest.members(exactly: [])
@@ -447,7 +452,7 @@ enum SceneFileCodec {
         throw value.failure("expected exactly one of \"rest\", \"turned\" and \"cell\"")
     }
 
-    private static func decodeMode(_ value: SceneValue) throws(EngineError) -> Sprite.FillMode {
+    static func decodeMode(_ value: SceneValue) throws(EngineError) -> Sprite.FillMode {
         let members = try value.members()
         if members.members.count == 1, let plain = members["plain"] {
             _ = try plain.members(exactly: [])
@@ -463,14 +468,14 @@ enum SceneFileCodec {
         throw value.failure("expected exactly one of \"plain\", \"silhouette\" and \"desaturated\"")
     }
 
-    private static func decodeRect(_ value: SceneValue) throws(EngineError) -> PixelRect {
+    static func decodeRect(_ value: SceneValue) throws(EngineError) -> PixelRect {
         let rect = try value.members(exactly: ["x", "y", "width", "height"])
         return PixelRect(
             x: try rect.value("x").float(), y: try rect.value("y").float(),
             width: try rect.value("width").float(), height: try rect.value("height").float())
     }
 
-    private static func decodeFill(_ fillValue: SceneValue, version: Int) throws(EngineError) -> Quad.Fill {
+    static func decodeFill(_ fillValue: SceneValue, version: Int) throws(EngineError) -> Quad.Fill {
         let fillMembers = try fillValue.members()
         let fill: Quad.Fill
         let kinds = version == 1 ? ["color", "texture"] : ["color", "texture", "region"]
@@ -500,7 +505,7 @@ enum SceneFileCodec {
         return .region(TextureID(try members.value("texture").string()), try members.value("name").string(), sampling)
     }
 
-    private static func decodeColor(_ value: SceneValue) throws(EngineError) -> RGBA8 {
+    static func decodeColor(_ value: SceneValue) throws(EngineError) -> RGBA8 {
         let elements = try value.elements()
         guard elements.count == 4 else { throw value.failure("expected 4 components, found \(elements.count)") }
         var components = [UInt8]()
@@ -513,21 +518,73 @@ enum SceneFileCodec {
     }
 }
 
-/// A JSON value and where it sits in the file, so every refusal names its path.
-struct SceneValue {
-    let json: SceneJSON
-    let path: String
+/// The spellings a frame report shares with a scene file (#27): a report of version 1 writes and reads fills,
+/// poses, modes, rectangles and colours as a scene file of `version` does. A later scene version that spells one
+/// of them differently leaves these as they are, or the report gets a version of its own.
+package enum SceneSpelling {
+    package static let version = 5
 
-    func failure(_ reason: String) -> EngineError {
+    package static func fill(_ fill: Quad.Fill) -> SceneJSON { SceneFileCodec.encode(fill) }
+    package static func pose(_ pose: SpriteLayer.Pose) -> SceneJSON { SceneFileCodec.encode(pose) }
+    package static func mode(_ mode: Sprite.FillMode) -> SceneJSON { SceneFileCodec.encode(mode) }
+    package static func rect(_ rect: PixelRect) -> SceneJSON { SceneFileCodec.encode(rect) }
+    package static func color(_ color: RGBA8) -> SceneJSON { SceneFileCodec.encode(color) }
+    package static func kind(_ kind: SpriteLayer.Kind) -> String { kind.sceneName }
+    package static func blend(_ blend: Quad.Blend) -> String { blend.sceneName }
+    package static func format(_ format: PixelFormat) -> String { format.sceneName }
+
+    package static func fill(_ value: SceneValue) throws(EngineError) -> Quad.Fill {
+        try SceneFileCodec.decodeFill(value, version: version)
+    }
+
+    package static func pose(_ value: SceneValue) throws(EngineError) -> SpriteLayer.Pose {
+        try SceneFileCodec.decodePose(value, version: version)
+    }
+
+    package static func mode(_ value: SceneValue) throws(EngineError) -> Sprite.FillMode {
+        try SceneFileCodec.decodeMode(value)
+    }
+
+    package static func rect(_ value: SceneValue) throws(EngineError) -> PixelRect {
+        try SceneFileCodec.decodeRect(value)
+    }
+
+    package static func color(_ value: SceneValue) throws(EngineError) -> RGBA8 {
+        try SceneFileCodec.decodeColor(value)
+    }
+
+    /// The case of `Value` spelled `name` by `spelling`, or the refusal of `value` naming what was expected.
+    package static func named<Value: CaseIterable>(
+        _ value: SceneValue, _ what: String, _ spelling: (Value) -> String
+    ) throws(EngineError) -> Value {
+        let name = try value.string()
+        guard let found = Value.allCases.first(where: { spelling($0) == name }) else {
+            throw value.failure("unknown \(what) \"\(name)\"")
+        }
+        return found
+    }
+}
+
+/// A JSON value and where it sits in the file, so every refusal names its path.
+package struct SceneValue {
+    package let json: SceneJSON
+    package let path: String
+
+    package init(json: SceneJSON, path: String) {
+        self.json = json
+        self.path = path
+    }
+
+    package func failure(_ reason: String) -> EngineError {
         .invalidSceneFile(path: path.isEmpty ? "file" : path, reason: reason)
     }
 
-    func child(_ key: String) -> SceneValue {
+    package func child(_ key: String) -> SceneValue {
         SceneValue(json: .null, path: path.isEmpty ? key : "\(path).\(key)")
     }
 
     /// An object's members, keyed and each with its own path.
-    func members() throws(EngineError) -> SceneMembers {
+    package func members() throws(EngineError) -> SceneMembers {
         guard case .object(let members) = json else { throw failure("expected an object") }
         var out = [String: SceneValue]()
         for (key, value) in members {
@@ -538,7 +595,7 @@ struct SceneValue {
 
     /// An object's members, which must be exactly `keys`: an unknown key is refused rather than dropped, so a
     /// re-encode never loses what the file said.
-    func members(exactly keys: Set<String>) throws(EngineError) -> SceneMembers {
+    package func members(exactly keys: Set<String>) throws(EngineError) -> SceneMembers {
         let found = try members()
         if let unknown = found.members.keys.filter({ !keys.contains($0) }).min(by: SceneJSON.keyPrecedes) {
             throw child(unknown).failure("unknown key")
@@ -546,23 +603,36 @@ struct SceneValue {
         return found
     }
 
-    func elements() throws(EngineError) -> [SceneValue] {
+    package func elements() throws(EngineError) -> [SceneValue] {
         guard case .array(let elements) = json else { throw failure("expected an array") }
         return elements.enumerated().map { SceneValue(json: $1, path: "\(path)[\($0)]") }
     }
 
     /// Whether the value is `null`: how the file says an optional value is absent.
-    var isNull: Bool {
+    package var isNull: Bool {
         json == .null
     }
 
-    func string() throws(EngineError) -> String {
+    package func string() throws(EngineError) -> String {
         guard case .string(let text) = json else { throw failure("expected a string") }
         return text
     }
 
+    package func bool() throws(EngineError) -> Bool {
+        guard case .bool(let value) = json else { throw failure("expected true or false") }
+        return value
+    }
+
+    /// A number that reads as a finite `Double`, converted once from its text (correctly rounded): a time, a
+    /// mean, a fraction. What `SceneJSON.double` wrote reads back as the same bits.
+    package func double() throws(EngineError) -> Double {
+        guard case .number(let text) = json else { throw failure("expected a number") }
+        guard let value = Double(text), value.isFinite else { throw failure("\(text) is not a finite Double") }
+        return value
+    }
+
     /// A number written without a fraction or an exponent, in `Int`'s range.
-    func int() throws(EngineError) -> Int {
+    package func int() throws(EngineError) -> Int {
         guard case .number(let text) = json else { throw failure("expected an integer") }
         guard !text.contains(where: { $0 == "." || $0 == "e" || $0 == "E" }) else {
             throw failure("expected an integer, found \(text)")
@@ -572,7 +642,7 @@ struct SceneValue {
     }
 
     /// A number that reads as a finite `Float`, converted once from its text (correctly rounded).
-    func float() throws(EngineError) -> Float {
+    package func float() throws(EngineError) -> Float {
         guard case .number(let text) = json else { throw failure("expected a number") }
         guard let value = Float(text), value.isFinite else { throw failure("\(text) is not a finite Float") }
         return value
@@ -580,17 +650,17 @@ struct SceneValue {
 }
 
 /// An object's members with their paths.
-struct SceneMembers {
-    let owner: SceneValue
-    let members: [String: SceneValue]
+package struct SceneMembers {
+    package let owner: SceneValue
+    package let members: [String: SceneValue]
 
     /// The member called `key`; a missing one is refused with its path.
-    func value(_ key: String) throws(EngineError) -> SceneValue {
+    package func value(_ key: String) throws(EngineError) -> SceneValue {
         guard let value = members[key] else { throw owner.child(key).failure("missing") }
         return value
     }
 
-    subscript(key: String) -> SceneValue? {
+    package subscript(key: String) -> SceneValue? {
         members[key]
     }
 }
