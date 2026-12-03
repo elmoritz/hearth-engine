@@ -54,7 +54,69 @@ public struct HarnessScene: Sendable {
 
     /// Every scene, registered once.
     public static func catalogue() throws(EngineError) -> [HarnessScene] {
-        [try postcard(), bars, try overlay(), try parts()]
+        [try postcard(), bars, try overlay(), try parts(), try depth()]
+    }
+
+    /// The flipbook of `depth`'s rig: the four columns of its sheets, once a second.
+    public static let depthWalk = PartMotion.frames(count: 4, period: 1)
+
+    /// What is ordered: every sprite has a key and they are submitted out of order. A rear building whose
+    /// glow a front building hides, a third building at the front one's depth (the id decides), a fence in two
+    /// slices of one page with an animal walking between them, and a rig of two sheets that turns to face the
+    /// other way every two seconds. Everything is blended, five pages: one draw.
+    public static func depth() throws(EngineError) -> HarnessScene {
+        let building = try TextureFixtures.premultiplied(try TextureFixtures.square(size: 24, margin: 3, color: RGBA8(150, 110, 80)))
+        let animal = try TextureFixtures.premultiplied(try TextureFixtures.square(size: 8, margin: 1, color: RGBA8(240, 240, 230)))
+        // One page, two slices: the back edge of the fence in the left half, the front edge in the right.
+        let fence = try TextureFixtures.image(width: 64, height: 24) { x, y in
+            let rail = x < 32 ? y < 12 && (y % 6 < 2 || x % 8 < 2) : y >= 12 && (y % 6 < 2 || x % 8 < 2)
+            return rail ? RGBA8(120, 80, 40) : .clear
+        }
+        let coat = try TextureFixtures.image(width: 32, height: 16) { x, y in
+            (x % 8 + y % 8) % 3 == 0 ? RGBA8(200, 40, 40, 128).premultiplied() : .clear
+        }
+        let textures = [
+            CorpusEntry(name: "depth/building", image: building), CorpusEntry(name: "depth/animal", image: animal),
+            CorpusEntry(name: "depth/fence", image: fence),
+            CorpusEntry(name: "depth/body", image: try SyntheticCorpus.numberedSheet(columns: 4, rows: 2, cellWidth: 8, cellHeight: 8)),
+            CorpusEntry(name: "depth/coat", image: coat),
+        ]
+        let budget = Budget(draws: 2, textureBinds: 5, pipelineBinds: 2)
+        return HarnessScene(name: "depth", target: RenderTarget(width: 128, height: 64), textures: textures, budget: budget) { time in
+            func building(x: Float, depth: Float, id: Int, light: Float) -> Sprite {
+                Sprite(
+                    rect: PixelRect(x: x, y: 8, width: 24, height: 24),
+                    layers: [
+                        SpriteLayer(fill: .texture("depth/building")),
+                        SpriteLayer(fill: .color(RGBA8(96, 80, 0)), kind: .glow, intensity: light),
+                    ],
+                    order: SpriteOrder(band: 10, depth: depth, id: id))
+            }
+            func slice(_ column: Int, depth: Float) -> Sprite {
+                Sprite(
+                    rect: PixelRect(x: 72, y: 8, width: 32, height: 24),
+                    layers: [SpriteLayer(fill: .texture("depth/fence"), pose: .cell(column: column, count: 2))],
+                    order: SpriteOrder(band: 10, depth: depth, id: 10, part: column))
+            }
+            let walk = Float(time.phase(period: 4) * 16)
+            let rig = SpriteRig(
+                rect: PixelRect(x: 56, y: 40, width: 16, height: 16), columns: 4, rows: 2, column: depthWalk.column(at: time),
+                row: time.phase(period: 4) < 0.5 ? 0 : 1,
+                layers: [SpriteRig.Layer(sheet: .texture("depth/body")), SpriteRig.Layer(sheet: .texture("depth/coat"), alpha: 0.75)],
+                order: SpriteOrder(band: 10, depth: 6, id: 20))
+            // Submitted nearest first: the keys, not this list, say what is on top.
+            return FrameDescription(clearColor: RGBA8(24, 32, 56), sprites: [
+                rig.sprite,
+                slice(1, depth: 5),
+                Sprite(
+                    rect: PixelRect(x: 76 + walk, y: 16, width: 8, height: 8), layers: [SpriteLayer(fill: .texture("depth/animal"))],
+                    order: SpriteOrder(band: 10, depth: 4, id: 11)),
+                slice(0, depth: 3),
+                building(x: 36, depth: 2, id: 3, light: 0),
+                building(x: 20, depth: 2, id: 2, light: 0.5),
+                building(x: 8, depth: 1, id: 1, light: Float(0.5 + 0.5 * time.phase(period: 2))),
+            ])
+        }
     }
 
     /// The spin of `parts`: one turn in nine seconds.

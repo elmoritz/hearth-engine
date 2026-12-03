@@ -333,7 +333,12 @@ Inside `HearthHarness`:
   scene catalogue of D19; `postcard` is its smoke-test scene and stays opaque; `overlay` holds what is blended
   (alpha ramp, soft sprite, a moving half-transparent bar, a light, three sprites) over the swatch chart; `parts`
   (HE-5) holds what moves: a spinning and a swaying blade, a flipbook of the 8-cell numbered sheet and the same
-  flipbook mirrored, each pose `PartMotion` (`partsSpin`, `partsSway`, `partsFlipbook`) at the injected time.
+  flipbook mirrored, each pose `PartMotion` (`partsSpin`, `partsSway`, `partsFlipbook`) at the injected time;
+  `depth` (HE-6) holds what is ordered, every sprite keyed and submitted nearest first: a rear building whose
+  glow a front one hides, a third at the front one's depth, a fence in two slices of one page with an animal
+  between them, and a rig of two sheets. A scene carries its `budget` (`HarnessScene.Budget`: draws, texture
+  binds, pipeline binds; `holds(_:)` checks a frame's `GPUCounters`), which is what the scene costs today
+  (E-BATCH-2).
 - **`SplitMix64`**: the seeded generator of every property test. **`PixelImage.sha256`**: size and pixels.
 
 ## Public surface
@@ -450,7 +455,8 @@ Inside `HearthHarness`:
   when they are blended (blended quads come last, and tests add opaque quads to the postcard). `overlay` holds
   three sprites since HE-4. Moving parts are a scene of their own, `parts` (HE-5), and not in `overlay`: that
   scene's sprites are held to a CPU composite that knows no turn (E-BLEND-1), and a part that turns is checked
-  against `TurnedReference` in its own tests.
+  against `TurnedReference` in its own tests. Ordered sprites are `depth` (HE-6). A new scene states its
+  `Budget`; a scene that comes to cost more changes the number in the same diff.
 - **The final stage**: grade and dither (#11) are fields of `FinalStage` and lines of `final_color`, set from the
   frame plan; both pass layouts get them at once.
 - **The compositing space**: `ColorPipeline` and `TexturePolicy.sampling`. D1-B is reproducible today for a
