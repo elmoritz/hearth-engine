@@ -432,12 +432,15 @@ an id map (the topmost drawable per pixel) and a receipt.
 
 ### E-GATE: the gate
 
-`scripts/gate` is what every proof above runs through, so what it claims about itself has tests. They start runs of
-the `idle` tier (no steps; the run ends when it is released) under a `GATE_HOME` of their own.
+`scripts/gate` is what every proof above runs through, so what it claims about itself has tests. E-GATE-1's start
+runs of the `idle` tier (no steps; the run ends when it is released) under a `GATE_HOME` of their own. E-GATE-2's
+run a copy of `scripts/mutate.py` in a repository of their own with a stand-in `swift`, beside the checks in
+`scripts/mutate.py --self-test`.
 
 | Id | Requirement | Kind | Pass |
 |---|---|---|---|
 | E-GATE-1 | A gate run outlives the call that started it | S | Start a run whose steps are replaced by a wait (the `idle` tier); kill the starting process, its process group and every process that descends from it, which is what a stopped tool call does; the run keeps running, writes `exit.txt`, and `scripts/gate --wait <run_dir>` returns its result rather than exit 3 |
+| E-GATE-2 | A red unmutated baseline in the mutation step names the tests that failed | S | Given a baseline output that holds a `recorded an issue` line for a named test and the closing `failed after` line, `scripts/mutate.py` prints one line per failed test with its first issue (not the last eight lines of the output) and writes the baseline's whole output to the file `--baseline-out` names, which the gate puts in the run directory (`mutation-baseline.log`); a build failure also keeps its output; a green baseline writes nothing extra and changes no result. Negative control: the old tail-of-eight print on an output whose failing line is 20 lines from the end does not name the test |
 
 ### E-VIEW: viewer and scene catalogue (D19, D20)
 

@@ -1,0 +1,346 @@
+#if os(macOS)
+import Foundation
+import Testing
+
+/// E-GATE-2: what the mutation step says when its unmutated run is red. Every test runs a copy of
+/// `scripts/mutate.py` in a git repository of its own, with a stand-in `swift` first on `PATH` that prints a
+/// fixture and exits as told, so the baseline in `run` is the code under test and no real build is started.
+/// The fixtures' wording is Swift Testing's, copied from a red run of this suite.
+@Suite struct MutationBaselineTests {
+    static let flaky = "E-TEX-11 100 replaces leave the footprint at baseline"
+    static let place = "TextureLifetimeTests.swift:212:9"
+    static let message = "Expectation failed: (footprint → 4096) == (baseline → 0)"
+    static let head = "mutate: the unmutated tests do not pass; fix that first"
+
+    // MARK: happy
+
+    @Test func `E-GATE-2 a red baseline names the failed test and keeps the whole output`() throws {
+        let red = RedRun.oneIssueTwentyFromTheEnd
+        let repo = try MutationRepo("names", test: (1, red.output))
+        defer { repo.remove() }
+        let kept = repo.url.appendingPathComponent("run/mutation-baseline.log")
+
+        let result = try repo.mutate(["--baseline-out", kept.path])
+
+        #expect(result.code == 1)
+        #expect(
+            result.output == """
+                \(Self.head)
+                mutate: the whole output is in \(kept.path)
+                mutate: 1 test failed:
+                  Test "\(Self.flaky)": 1 issue, first at \(Self.place): \(Self.message)
+                \(red.closing)
+
+                """)
+        #expect(
+            try String(contentsOf: kept, encoding: .utf8) == """
+                $ swift build --build-tests --enable-code-coverage
+                \(MutationRepo.greenBuild)
+                [exit 0]
+                $ swift test --skip-build
+                \(red.output)
+                [exit 1]
+
+                """)
+        #expect(repo.calls == ["build", "test"])
+    }
+
+    @Test func `E-GATE-2 a green baseline writes nothing and the mutants run as before`() throws {
+        let repo = try MutationRepo("green", test: (0, "Test run with 19 tests in 2 suites passed after 0.5 seconds.\n"))
+        defer { repo.remove() }
+        let kept = repo.url.appendingPathComponent("run/mutation-baseline.log")
+        let before = repo.url.appendingPathComponent("run/before.json")
+        let after = repo.url.appendingPathComponent("run/after.json")
+
+        let plain = try repo.mutate(["--out", before.path])
+        let withOption = try repo.mutate(["--out", after.path, "--baseline-out", kept.path])
+
+        let survivor = "SURVIVED Sources/E/A.swift:2 [< to <=] `if x < lo { return lo }` -> `if x <= lo { return lo }`"
+        for result in [plain, withOption] {
+            let lines = result.output.split(separator: "\n").map(String.init)
+            #expect(result.code == 0)
+            #expect(lines.count == 2)
+            #expect(lines.first?.hasPrefix("mutation: 1 of 1 possible mutants run (1 planned, ") == true)
+            #expect(lines.first?.hasSuffix("s): 0 killed, 1 survived, 0 invalid") == true)
+            #expect(lines.last == survivor)
+        }
+        #expect(!FileManager.default.fileExists(atPath: kept.path))
+        #expect(try Data(contentsOf: before) == Data(contentsOf: after))
+        #expect(try String(contentsOf: after, encoding: .utf8).contains("\"state\": \"survived\""))
+    }
+
+    @Test func `E-GATE-2 the script's self-test passes with its baseline checks`() throws {
+        let result = try Repo.script("mutate.py", ["--self-test"])
+        let last = result.output.split(separator: "\n").last.map(String.init) ?? ""
+        let counts = last.replacingOccurrences(of: "mutate self-test: ", with: "").split(separator: "/").map { Int($0) }
+
+        #expect(result.code == 0)
+        #expect(!result.output.contains("FAIL"))
+        #expect(counts.count == 2)
+        #expect(counts.first == counts.last)
+        // Sixteen checks were there before this row; the rest are the baseline's.
+        #expect((counts.first.flatMap { $0 } ?? 0) > 16)
+    }
+
+    // MARK: unhappy
+
+    @Test func `E-GATE-2 a build failure keeps its output and says the tests do not build`() throws {
+        let broken = """
+            Compiling HearthEngine A.swift
+            Sources/E/A.swift:2:17: error: cannot find 'lo' in scope
+            Sources/E/A.swift:2:17: error: cannot find 'lo' in scope
+            error: fatalError
+
+            """
+        let repo = try MutationRepo("build", build: (1, broken), test: (0, "never run\n"))
+        defer { repo.remove() }
+        let kept = repo.url.appendingPathComponent("run/mutation-baseline.log")
+
+        let result = try repo.mutate(["--baseline-out", kept.path])
+
+        #expect(result.code == 1)
+        #expect(
+            result.output == """
+                mutate: the unmutated tests do not build; fix that first
+                mutate: the whole output is in \(kept.path)
+                Sources/E/A.swift:2:17: error: cannot find 'lo' in scope
+                error: fatalError
+
+                """)
+        #expect(
+            try String(contentsOf: kept, encoding: .utf8)
+                == "$ swift build --build-tests --enable-code-coverage\n\(broken)\n[exit 1]\n")
+        #expect(repo.calls == ["build"])
+    }
+
+    @Test func `E-GATE-2 a red baseline without the option still names the test and writes no file`() throws {
+        let red = RedRun.oneIssueTwentyFromTheEnd
+        let repo = try MutationRepo("optionless", test: (1, red.output))
+        defer { repo.remove() }
+        let before = try repo.files()
+
+        let result = try repo.mutate([])
+
+        #expect(result.code == 1)
+        #expect(
+            result.output == """
+                \(Self.head)
+                mutate: the whole output was not kept; pass --baseline-out FILE to keep it
+                mutate: 1 test failed:
+                  Test "\(Self.flaky)": 1 issue, first at \(Self.place): \(Self.message)
+                \(red.closing)
+
+                """)
+        #expect(try repo.files() == before)
+    }
+
+    @Test func `E-GATE-2 a red run that names no test falls back to the last eight lines`() throws {
+        let crash = (1...12).map { "crash line \($0)" }.joined(separator: "\n") + "\n"
+        let repo = try MutationRepo("crash", test: (1, crash))
+        defer { repo.remove() }
+        let kept = repo.url.appendingPathComponent("run/mutation-baseline.log")
+
+        let result = try repo.mutate(["--baseline-out", kept.path])
+
+        #expect(result.code == 1)
+        #expect(
+            result.output
+                == (["\(Self.head)", "mutate: the whole output is in \(kept.path)"] + (5...12).map { "crash line \($0)" })
+                .joined(separator: "\n") + "\n")
+        #expect(try String(contentsOf: kept, encoding: .utf8).contains("crash line 1\n"))
+    }
+
+    // MARK: edge
+
+    /// The negative control: what the script printed before this row, on the same output.
+    @Test func `E-GATE-2 the old tail of eight does not hold the failing line`() throws {
+        let red = RedRun.oneIssueTwentyFromTheEnd
+        let lines = red.output.split(separator: "\n").map(String.init)
+        let repo = try MutationRepo("control", test: (1, red.output))
+        defer { repo.remove() }
+
+        let result = try repo.mutate([])
+
+        #expect(lines[lines.count - 20].contains("Test \"\(Self.flaky)\" recorded an issue"))
+        let oldPrint = lines.suffix(8).joined(separator: "\n")
+        #expect(!oldPrint.contains(Self.flaky))
+        #expect(result.output.contains(Self.flaky))
+    }
+
+    @Test func `E-GATE-2 many issues of one test are one line with a count and the ninth test is counted not listed`() throws {
+        let names = (1...9).map { "E-SORT-\($0) a test" }
+        var failing = (1...3).map { RedRun.issue(names[0], place: "A.swift:\($0):1", message: "issue \($0)") }
+        failing += names.dropFirst().map { RedRun.issue($0, place: "B.swift:7:3", message: "Expectation failed: a == b") }
+        let red = RedRun(failing: failing, passed: 30, closing: "Test run with 39 tests in 3 suites failed after 1.250 seconds with 11 issues.")
+        let repo = try MutationRepo("many", test: (1, red.output))
+        defer { repo.remove() }
+        let kept = repo.url.appendingPathComponent("run/mutation-baseline.log")
+
+        let result = try repo.mutate(["--baseline-out", kept.path])
+
+        var expected = [Self.head, "mutate: the whole output is in \(kept.path)", "mutate: 9 tests failed:"]
+        expected.append("  Test \"\(names[0])\": 3 issues, first at A.swift:1:1: issue 1")
+        expected += names[1...7].map { "  Test \"\($0)\": 1 issue, first at B.swift:7:3: Expectation failed: a == b" }
+        expected += ["  ... and 1 more", red.closing]
+        #expect(result.output == expected.joined(separator: "\n") + "\n")
+        // The gate prints twelve lines under a failed step's head line.
+        #expect(expected.count - 1 == 12)
+    }
+
+    @Test func `E-GATE-2 a parameterised test and a test that only failed are named once each`() throws {
+        let failing = [
+            RedRun.symbol + "Test \"E-SORT-2 order holds\" recorded an issue with 1 argument value → 3 at Sort.swift:4:5: "
+                + "Expectation failed: a < b",
+            RedRun.symbol + "Test \"E-SORT-2 order holds\" failed after 0.100 seconds with 1 issue.",
+            RedRun.symbol + "Test \"E-TIME-1 a \"quoted\" name\" failed after 60.000 seconds with 1 issue.",
+            RedRun.symbol + "Test redQuad() recorded an issue at Quad.swift:9:9: Caught error: .noDevice",
+        ]
+        let red = RedRun(failing: failing, passed: 2, closing: "Test run with 5 tests in 1 suite failed after 60.100 seconds with 3 issues.")
+        let repo = try MutationRepo("forms", test: (1, red.output))
+        defer { repo.remove() }
+
+        let result = try repo.mutate([])
+
+        #expect(
+            result.output == """
+                \(Self.head)
+                mutate: the whole output was not kept; pass --baseline-out FILE to keep it
+                mutate: 3 tests failed:
+                  Test "E-SORT-2 order holds": 1 issue, first with 1 argument value → 3 at Sort.swift:4:5: Expectation failed: a < b
+                  Test "E-TIME-1 a "quoted" name": failed, no issue line
+                  Test redQuad(): 1 issue, first at Quad.swift:9:9: Caught error: .noDevice
+                \(red.closing)
+
+                """)
+    }
+}
+
+/// The output of a red `swift test`, as Swift Testing prints it.
+struct RedRun {
+    /// The SF Symbols character Swift Testing puts before a line on macOS, and its two spaces.
+    static let symbol = "\u{100884}  "
+
+    let output: String
+    let closing: String
+
+    init(failing: [String], passed: Int, closing: String) {
+        var lines = [Self.symbol + "Test run started."]
+        lines += failing
+        lines += (0..<passed).map { Self.symbol + "Test \"E-HAR-1 a passing test \($0)\" passed after 0.001 seconds." }
+        lines.append(Self.symbol + closing)
+        self.output = lines.joined(separator: "\n") + "\n"
+        self.closing = closing
+    }
+
+    static func issue(_ name: String, place: String, message: String) -> String {
+        symbol + "Test \"\(name)\" recorded an issue at \(place): \(message)"
+    }
+
+    /// One issue of one test, 20 lines from the end: the HE-66 run, where the last eight lines named nothing.
+    static var oneIssueTwentyFromTheEnd: RedRun {
+        let name = MutationBaselineTests.flaky
+        return RedRun(
+            failing: [
+                issue(name, place: MutationBaselineTests.place, message: MutationBaselineTests.message),
+                symbol + "Test \"\(name)\" failed after 0.104 seconds with 1 issue.",
+            ],
+            passed: 17, closing: "Test run with 19 tests in 2 suites failed after 0.500 seconds with 1 issue.")
+    }
+}
+
+/// A git repository in the temporary directory with one changed, mutable line under `Sources/`, a copy of
+/// `scripts/mutate.py`, and a stand-in `swift` that answers `build` and `test` from files.
+struct MutationRepo {
+    static let greenBuild = "Building for debugging...\nBuild complete! (0.10s)\n"
+
+    let url: URL
+
+    init(_ name: String, build: (code: Int, output: String) = (0, greenBuild), test: (code: Int, output: String)) throws {
+        let files = FileManager.default
+        url = files.temporaryDirectory
+            .appendingPathComponent("hearth-mutate-\(name)-\(ProcessInfo.processInfo.processIdentifier)")
+        try? files.removeItem(at: url)
+        for folder in ["Sources/E", "scripts", "stand-in"] {
+            try files.createDirectory(at: url.appendingPathComponent(folder), withIntermediateDirectories: true)
+        }
+        try files.copyItem(
+            at: Repo.root.appendingPathComponent("scripts/mutate.py"), to: url.appendingPathComponent("scripts/mutate.py"))
+        try write("// swift-tools-version: 6.0\n", to: "Package.swift")
+        try write("func clamp(_ x: Int, _ lo: Int) -> Int {\n    return x\n}\n", to: "Sources/E/A.swift")
+        try git(["init", "--quiet"])
+        try git(["add", "Package.swift", "Sources"])
+        try git(["commit", "--quiet", "-m", "base"])
+        try write(
+            "func clamp(_ x: Int, _ lo: Int) -> Int {\n    if x < lo { return lo }\n    return x\n}\n", to: "Sources/E/A.swift")
+        try git(["commit", "--quiet", "-m", "change", "Sources/E/A.swift"])
+
+        // The stand-in records its first argument and answers from `<argument>.txt` and `<argument>.code`.
+        let script = """
+            #!/bin/sh
+            here="$(dirname "$0")"
+            echo "$1" >> "$here/calls.txt"
+            cat "$here/$1.txt"
+            exit "$(cat "$here/$1.code")"
+
+            """
+        try write(script, to: "stand-in/swift")
+        try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.appendingPathComponent("stand-in/swift").path)
+        try write(build.output, to: "stand-in/build.txt")
+        try write("\(build.code)\n", to: "stand-in/build.code")
+        try write(test.output, to: "stand-in/test.txt")
+        try write("\(test.code)\n", to: "stand-in/test.code")
+    }
+
+    /// Runs the copy of `mutate.py` over the one changed line, with the stand-in `swift` first on `PATH`.
+    func mutate(_ arguments: [String]) throws -> (code: Int32, output: String) {
+        try run(["python3", "-I", url.appendingPathComponent("scripts/mutate.py").path, "--base", "HEAD~1"] + arguments)
+    }
+
+    /// The sub-commands the stand-in `swift` was called with, in order.
+    var calls: [String] {
+        let text = (try? String(contentsOf: url.appendingPathComponent("stand-in/calls.txt"), encoding: .utf8)) ?? ""
+        return text.split(separator: "\n").map(String.init)
+    }
+
+    /// Every path below the repository except git's own and the stand-in's call record.
+    func files() throws -> [String] {
+        let all = try FileManager.default.subpathsOfDirectory(atPath: url.path)
+        return all.filter { !$0.hasPrefix(".git") && $0 != "stand-in/calls.txt" }.sorted()
+    }
+
+    func remove() {
+        try? FileManager.default.removeItem(at: url)
+    }
+
+    private func write(_ text: String, to path: String) throws {
+        try text.write(to: url.appendingPathComponent(path), atomically: true, encoding: .utf8)
+    }
+
+    private func git(_ arguments: [String]) throws {
+        let identity = ["-c", "user.name=hearth", "-c", "user.email=hearth@example.invalid", "-c", "commit.gpgsign=false"]
+        let result = try run(["git"] + identity + arguments)
+        #expect(result.code == 0, "git \(arguments.joined(separator: " ")): \(result.output)")
+    }
+
+    private func run(_ command: [String]) throws -> (code: Int32, output: String) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = command
+        process.currentDirectoryURL = url
+        var environment = ProcessInfo.processInfo.environment
+        environment["PATH"] = url.appendingPathComponent("stand-in").path + ":" + (environment["PATH"] ?? "/usr/bin:/bin")
+        // The owner's git configuration (hooks, signing, templates) has no part in a test's repository.
+        environment["GIT_CONFIG_GLOBAL"] = "/dev/null"
+        environment["GIT_CONFIG_NOSYSTEM"] = "1"
+        process.environment = environment
+        let pipe = Pipe()
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = pipe
+        process.standardError = pipe
+        try process.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return (process.terminationStatus, String(decoding: data, as: UTF8.self))
+    }
+}
+#endif
