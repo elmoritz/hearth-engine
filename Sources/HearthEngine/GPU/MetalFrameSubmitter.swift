@@ -3,8 +3,10 @@ import Metal
 import QuartzCore
 
 /// The on-screen half of the Metal back end: plans a frame, encodes it into the drawable with the same encoder as
-/// the offscreen path, presents and commits. Instances go through a ring of three buffers, one per frame in flight;
-/// nothing waits for the GPU (`research/performance-and-power.md` 2). Each frame pins the texture table of
+/// the offscreen path, presents and commits. Instances go through a ring of three buffers, one per frame in flight:
+/// a frame holds its buffer until its completion is reported (`FrameSlots`), and a submit that finds none free is
+/// refused, whatever the loop counted (E-API-4). Nothing waits for the GPU
+/// (`research/performance-and-power.md` 2). Each frame pins the texture table of
 /// `textures` when its plan is built and holds it until its command buffer completes (E-TEX-10).
 @MainActor
 final class MetalFrameSubmitter: FrameSubmitter {
@@ -17,8 +19,15 @@ final class MetalFrameSubmitter: FrameSubmitter {
     let textures: TextureLibrary
     var onCompletion: ((SubmissionID, CommandBufferOutcome) -> Void)?
 
-    private let queue: MTLCommandQueue
+    /// Test hook for the negative control of E-API-4: the ring without its rule, each frame taking the next slot
+    /// in turn whether or not a frame in flight holds it.
+    var reusesSlotsInFlight = false
+
+    /// The queue every frame is committed to, in order.
+    let queue: MTLCommandQueue
     private var ring: [MTLBuffer?] = Array(repeating: nil, count: FrameLoop.maximumInFlight)
+    /// Which frame in flight holds which buffer of `ring`: as many slots as the loop allows frames in flight.
+    private(set) var slots = FrameSlots(count: FrameLoop.maximumInFlight)
     private var next = 0
     private var buffers: [SubmissionID: (commands: MTLCommandBuffer, plan: FramePlan)] = [:]
 
@@ -41,22 +50,41 @@ final class MetalFrameSubmitter: FrameSubmitter {
         guard let metal = drawable as? MetalDrawable else {
             throw .gpuFailure("drawable: not a CAMetalDrawable")
         }
-        let texture = metal.drawable.texture
+        let shown = metal.drawable
+        return try submit(frame, into: shown.texture) { commands in
+            if let presentAfter {
+                commands.present(shown, afterMinimumDuration: presentAfter)
+            } else {
+                commands.present(shown)
+            }
+        }
+    }
+
+    /// Plans, encodes and commits one frame into `texture`, which has the drawable's format; `finish` adds what
+    /// follows the frame in its command buffer: on screen the present, in a test a blit that reads the frame back
+    /// (E-API-4), so both go through the same plan, ring, encode, commit and completion.
+    ///
+    /// The frame's instances are written into a buffer no frame in flight holds, and the buffer is the frame's
+    /// until its completion is reported. Throws `framesInFlight` when there is none, before the table is pinned
+    /// and before any GPU work, and `gpuFailure` for a texture of another format. A submit that throws holds no
+    /// slot and takes no id.
+    func submit(
+        _ frame: FrameDescription, into texture: MTLTexture, finish: (MTLCommandBuffer) throws(EngineError) -> Void
+    ) throws(EngineError) -> SubmissionID {
+        guard texture.pixelFormat == MetalFrameSubmitter.drawableFormat.metal else {
+            throw .gpuFailure("target: pixel format \(texture.pixelFormat.rawValue) is not the drawable's")
+        }
+        let slot = try reusesSlotsInFlight ? next % ring.count : slots.free()
         let target = RenderTarget(width: texture.width, height: texture.height, format: MetalFrameSubmitter.drawableFormat)
         let table = textures.pin()
         let plan = try FramePlan(
             frame: frame, target: target, options: options, maxTextureSide: maxTextureSide, table: table)
         textures.recordUse(plan.used, of: table)
-        let slot = next % ring.count
         let instances = try instanceBuffer(for: plan, slot: slot)
         let queue = self.queue
         let commands = try requireGPU("command buffer") { queue.makeCommandBuffer() }
         try backend.encode(plan, into: texture, format: MetalFrameSubmitter.drawableFormat, commands: commands, instances: instances)
-        if let presentAfter {
-            commands.present(metal.drawable, afterMinimumDuration: presentAfter)
-        } else {
-            commands.present(metal.drawable)
-        }
+        try finish(commands)
         let id = SubmissionID(value: next)
         next += 1
         commands.addCompletedHandler { [weak self] buffer in
@@ -64,6 +92,7 @@ final class MetalFrameSubmitter: FrameSubmitter {
             Task { @MainActor in self?.finished(id, outcome) }
         }
         buffers[id] = (commands, plan)
+        slots.hold(slot, for: id)
         commands.commit()
         return id
     }
@@ -74,6 +103,7 @@ final class MetalFrameSubmitter: FrameSubmitter {
 
     private func finished(_ id: SubmissionID, _ outcome: CommandBufferOutcome) {
         buffers[id] = nil
+        slots.release(id)
         onCompletion?(id, outcome)
     }
 

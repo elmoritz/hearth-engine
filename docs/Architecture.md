@@ -291,8 +291,17 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   shader functions.
 - **`GPU/MetalFrameSubmitter`**: the on-screen half: plans a frame against its own `TextureLibrary`'s pinned
   table (held with the command buffer until it completes), encodes it into the drawable with the shared encoder,
-  presents (after the measured interval on the `CADisplayLink` path) and commits; vertices in a ring of
-  three buffers; completions mapped to `CommandBufferOutcome` and handed to the loop on the main actor.
+  presents (after the measured interval on the `CADisplayLink` path) and commits; completions mapped to
+  `CommandBufferOutcome` and handed to the loop on the main actor. Instances go through a ring of
+  `FrameLoop.maximumInFlight` (three) shared buffers. A buffer is its frame's from the commit until the completion
+  is reported, since the command buffer reads it when it runs: **`GPU/FrameSlots`** (HE-72, pure) is that rule,
+  who holds which slot, and a frame takes the lowest slot nobody holds, so nothing depends on the order
+  completions arrive in. A submit that finds every slot held is refused (`framesInFlight`) before the table is
+  pinned or anything is encoded; the loop's own cap is the same number, so the loop is never refused. A submit
+  that throws holds no slot and takes no id. `submit(_:to:presentAfter:)` is `submit(_:into:finish:)` with the
+  present as `finish`: the second takes any texture of the drawable's format (another is a `gpuFailure`), which
+  is how E-API-4 reads frames back from this path, holding the queue with an enqueued, uncommitted command
+  buffer so that "in flight" is exact. `reusesSlotsInFlight` is that test's negative control and nothing else.
 - **`Loop/`**: the frame loop. Pure parts: `FramePolicy` (D3's table, E-RATE-1), `FrameClock` (time from link
   targets, absolute, `dt` clamped to 0.1 s, `discontinuity` on a jump; E-TIME-2..4), `RateEstimator` (the delivered
   rate snapped to the display's cadences, E-RATE-4), `LifecycleGate` (E-LIFE-1), `PixelSize` (drawable size from
@@ -576,7 +585,7 @@ Inside `HearthHarness`:
   `invalidQuad`, `opaqueAfterBlended`, `textureTooLarge`, `gpuFailure`, `malformedContainer`, `texturePageTooLarge`,
   `textureOverBudget`, `missingRegion`, `textureDescriptorRefused`, `unreadableAsset`, `unsupportedTextureEncoding`,
   `invalidSceneFile(path:reason:)`, `unsupportedSceneVersion`, `invalidSprite(index:_:)`,
-  `idMapOverflow(drawables:limit:)`, `invalidGrid(_:)`. Every throwing function is `throws(EngineError)`.
+  `idMapOverflow(drawables:limit:)`, `invalidGrid(_:)`, `framesInFlight(limit:)`. Every throwing function is `throws(EngineError)`.
 
 At `package` access, for the harness and not for a consumer (HE-27): `DrawList`, `IDColor`, `FrameCapture` and
 `OffscreenRenderer.capture(_:target:options:)` with `OffscreenRenderer.init(device:restrictions:textureBudget:idMap:)`,

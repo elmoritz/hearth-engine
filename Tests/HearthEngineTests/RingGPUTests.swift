@@ -1,0 +1,258 @@
+import Foundation
+import HearthHarness
+import Metal
+import Testing
+
+@testable import HearthEngine
+
+/// The on-screen submitter's instance ring, read back (E-API-4). A frame goes through
+/// `MetalFrameSubmitter.submit(_:into:finish:)`, the function the drawable path calls, into a texture of the
+/// drawable's format with a readback blit where the present would be.
+///
+/// "In flight" is made exact by holding the queue: a command buffer that is enqueued and not committed keeps every
+/// buffer committed after it from running, since a queue runs in enqueue order. No clock and no sleep.
+@MainActor
+@Suite struct RingGPUTests {
+    static let target = RenderTarget(width: 40, height: 32, format: .bgra8Unorm)
+
+    static func clear(_ index: Int) -> RGBA8 {
+        RGBA8(UInt8(10 + index), 20, 30)
+    }
+
+    /// The quads of frame `index`: `count` squares of 2 pixels, 16 to a row, moved right by `index` pixels, in
+    /// colours of the frame and the quad.
+    static func quads(_ index: Int, count: Int) -> [(x: Int, y: Int, color: RGBA8)] {
+        (0..<count).map { quad in
+            (index + (quad % 16) * 2, (quad / 16) * 2, RGBA8(UInt8(60 + index * 25), UInt8((quad * 37) % 256), UInt8(255 - quad % 200)))
+        }
+    }
+
+    static func frame(_ index: Int, quads count: Int) -> FrameDescription {
+        FrameDescription(
+            clearColor: clear(index),
+            quads: quads(index, count: count).map { Quad(x: Float($0.x), y: Float($0.y), width: 2, height: 2, color: $0.color) })
+    }
+
+    /// The analytic image: the quads of frame `index` painted in order over the clear colour of frame `over`.
+    static func image(_ index: Int, quads count: Int, over: Int? = nil) throws -> PixelImage {
+        var image = try PixelImage(width: target.width, height: target.height, filledWith: clear(over ?? index))
+        for quad in quads(index, count: count) {
+            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                let inside = image.set(x: quad.x + dx, y: quad.y + dy, to: quad.color)
+                #expect(inside)
+            }
+        }
+        return image
+    }
+
+    /// A submitter of its own, every frame it was handed, and the completions as they are reported.
+    @MainActor
+    final class Rig {
+        let submitter: MetalFrameSubmitter
+        private(set) var outcomes: [SubmissionID: CommandBufferOutcome] = [:]
+        private(set) var expected: [SubmissionID: PixelImage] = [:]
+        private var readbacks: [SubmissionID: MTLBuffer] = [:]
+        private var waiting: (ids: [SubmissionID], continuation: CheckedContinuation<Void, Never>)?
+
+        init(restrictions: GPURestrictions = .none) async throws {
+            let device = try #require(HarnessGPU.current.device)
+            let warmup = try await MetalBackend.warm(device: device, restrictions: restrictions, targetFormats: [.bgra8Unorm])
+            submitter = try MetalFrameSubmitter(backend: MetalBackend(device: device, warmup: warmup), options: RenderOptions())
+            submitter.onCompletion = { [weak self] id, outcome in self?.completed(id, outcome) }
+        }
+
+        func texture(_ format: PixelFormat = .bgra8Unorm) throws -> MTLTexture {
+            let target = RenderTarget(width: RingGPUTests.target.width, height: RingGPUTests.target.height, format: format)
+            return try submitter.backend.door.make(TexturePolicy.target(target), label: "ring target")
+        }
+
+        /// Frame `index` of `count` quads into a texture of its own, read back by a blit in its command buffer.
+        @discardableResult
+        func submit(_ index: Int, quads count: Int) throws -> SubmissionID {
+            let texture = try texture()
+            let backend = submitter.backend
+            var readback: MTLBuffer?
+            let id = try submitter.submit(RingGPUTests.frame(index, quads: count), into: texture) { commands throws(EngineError) in
+                readback = try backend.readback(of: texture, target: RingGPUTests.target, commands: commands)
+            }
+            readbacks[id] = readback
+            expected[id] = try RingGPUTests.image(index, quads: count)
+            return id
+        }
+
+        /// Holds the queue: nothing committed after this runs until the returned buffer is committed.
+        func hold() throws -> MTLCommandBuffer {
+            let gate = try #require(submitter.queue.makeCommandBuffer())
+            gate.enqueue()
+            return gate
+        }
+
+        private func completed(_ id: SubmissionID, _ outcome: CommandBufferOutcome) {
+            outcomes[id] = outcome
+            if let waiting, waiting.ids.allSatisfy({ outcomes[$0] != nil }) {
+                self.waiting = nil
+                waiting.continuation.resume()
+            }
+        }
+
+        /// Returns once every one of `ids` was reported complete.
+        func wait(for ids: [SubmissionID]) async {
+            if ids.allSatisfy({ outcomes[$0] != nil }) { return }
+            await withCheckedContinuation { waiting = (ids, $0) }
+        }
+
+        func image(_ id: SubmissionID) throws -> PixelImage {
+            try MetalBackend.image(from: #require(readbacks[id]), target: RingGPUTests.target)
+        }
+
+        /// Whether the frame completed and its readback is its analytic image, exactly.
+        func drewItsOwn(_ id: SubmissionID) throws -> Bool {
+            try outcomes[id] == .completed && matchesExactly(image(id), #require(expected[id]))
+        }
+    }
+
+    // MARK: E-API-4
+
+    @Test(.requiresGPU) func `E-API-4 frames in flight keep their instances while later frames are submitted`() async throws {
+        for restrictions in [GPURestrictions.none, .floor] {
+            let rig = try await Rig(restrictions: restrictions)
+            let layout = rig.submitter.backend.passLayout
+            let first = try rig.hold()
+            let f0 = try rig.submit(0, quads: 5)
+            let second = try rig.hold()
+            let f1 = try rig.submit(1, quads: 9)
+            let f2 = try rig.submit(2, quads: 2)
+            #expect(rig.submitter.slots.holders == [f0, f1, f2])
+            first.commit()
+            await rig.wait(for: [f0])
+            // Only frame 0 ran: frames 1 and 2 are behind the second hold, in flight on the GPU's side too.
+            #expect(Array(rig.outcomes.keys) == [f0], "\(layout)")
+            #expect(rig.submitter.slots.holders == [nil, f1, f2])
+            // Frame 3 takes the slot frame 0 gave back, with fewer instances than that buffer held.
+            let f3 = try rig.submit(3, quads: 4)
+            #expect(rig.submitter.slots.holders == [f3, f1, f2])
+            second.commit()
+            await rig.wait(for: [f1, f2, f3])
+            #expect(rig.submitter.slots.inFlight == 0)
+            // Back to back with nothing held: a slot grown, a frame without instances, a slot shrunk to one.
+            let f4 = try rig.submit(4, quads: 200)
+            let f5 = try rig.submit(5, quads: 0)
+            let f6 = try rig.submit(6, quads: 1)
+            #expect(rig.submitter.slots.holders == [f4, f5, f6])
+            await rig.wait(for: [f4, f5, f6])
+            let all = [f0, f1, f2, f3, f4, f5, f6]
+            #expect(all.map(\.value) == Array(0...6))
+            for id in all {
+                #expect(try rig.drewItsOwn(id), "frame \(id.value) on \(layout)")
+            }
+            #expect(rig.submitter.slots.inFlight == 0)
+        }
+    }
+
+    @Test(.requiresGPU) func `E-API-4 a submit while every slot is held is refused with a typed error`() async throws {
+        let rig = try await Rig()
+        let first = try rig.hold()
+        let f0 = try rig.submit(0, quads: 5)
+        let second = try rig.hold()
+        let f1 = try rig.submit(1, quads: 9)
+        let f2 = try rig.submit(2, quads: 2)
+        let counters = rig.submitter.backend.counters
+        #expect(counters.instances == 2)
+        #expect(throws: EngineError.framesInFlight(limit: 3)) { try rig.submit(3, quads: 4) }
+        // The refusal comes before the plan: a frame the plan would refuse is refused for the slot.
+        let absent = FrameDescription(quads: [Quad(x: 0, y: 0, width: 1, height: 1, texture: "absent")])
+        let texture = try rig.texture()
+        #expect(throws: EngineError.framesInFlight(limit: 3)) {
+            try rig.submitter.submit(absent, into: texture) { _ in }
+        }
+        // Nothing was encoded and nobody lost a slot.
+        #expect(rig.submitter.backend.counters == counters)
+        #expect(rig.submitter.slots.holders == [f0, f1, f2])
+        first.commit()
+        await rig.wait(for: [f0])
+        // One completion frees one slot, and the refusals took no id.
+        let f3 = try rig.submit(3, quads: 4)
+        #expect(f3.value == 3)
+        #expect(rig.submitter.slots.holders == [f3, f1, f2])
+        #expect(throws: EngineError.framesInFlight(limit: 3)) { try rig.submit(4, quads: 7) }
+        second.commit()
+        await rig.wait(for: [f1, f2, f3])
+        for id in [f0, f1, f2, f3] {
+            #expect(try rig.drewItsOwn(id), "frame \(id.value)")
+        }
+        #expect(rig.outcomes.count == 4)
+    }
+
+    @Test(.requiresGPU) func `E-API-4 a submit that fails holds no slot`() async throws {
+        let rig = try await Rig()
+        let gate = try rig.hold()
+        let texture = try rig.texture()
+        let absent = FrameDescription(quads: [Quad(x: 0, y: 0, width: 1, height: 1, texture: "absent")])
+        for _ in 0..<4 {
+            // Refused by the plan, and refused after the frame was encoded.
+            #expect(throws: EngineError.missingTexture("absent")) {
+                try rig.submitter.submit(absent, into: texture) { _ in }
+            }
+            #expect(throws: EngineError.gpuFailure("finish")) {
+                try rig.submitter.submit(Self.frame(0, quads: 3), into: texture) { _ throws(EngineError) in throw .gpuFailure("finish") }
+            }
+        }
+        #expect(rig.submitter.slots.inFlight == 0)
+        // Exactly three are accepted, with the first three ids, and the fourth is one too many.
+        let ids = try [4, 1, 6].enumerated().map { try rig.submit($0.offset, quads: $0.element) }
+        #expect(ids.map(\.value) == [0, 1, 2])
+        #expect(rig.submitter.slots.holders == [ids[0], ids[1], ids[2]])
+        #expect(throws: EngineError.framesInFlight(limit: 3)) { try rig.submit(3, quads: 1) }
+        gate.commit()
+        await rig.wait(for: ids)
+        for id in ids {
+            #expect(try rig.drewItsOwn(id), "frame \(id.value)")
+        }
+    }
+
+    @Test(.requiresGPU) func `E-API-4 a target of another format is refused before any GPU work`() async throws {
+        let rig = try await Rig()
+        let counters = rig.submitter.backend.counters
+        let other = try rig.texture(.rgba8Unorm)
+        #expect(throws: EngineError.gpuFailure("target: pixel format 70 is not the drawable's")) {
+            try rig.submitter.submit(Self.frame(0, quads: 3), into: other) { _ in }
+        }
+        #expect(rig.submitter.backend.counters == counters)
+        #expect(rig.submitter.slots.inFlight == 0)
+        let id = try rig.submit(0, quads: 3)
+        #expect(id.value == 0)
+        await rig.wait(for: [id])
+        #expect(try rig.drewItsOwn(id))
+    }
+
+    @Test(.requiresGPU) func `E-API-4 control a ring that reuses a slot in flight draws the later frame`() async throws {
+        let rig = try await Rig()
+        rig.submitter.reusesSlotsInFlight = true
+        let gate = try rig.hold()
+        // The fourth frame takes the first one's turn again, and its instances fit the buffer the first still reads.
+        let ids = try [5, 9, 2, 5].enumerated().map { try rig.submit($0.offset, quads: $0.element) }
+        #expect(rig.submitter.slots.holders == [ids[3], ids[1], ids[2]])
+        gate.commit()
+        await rig.wait(for: ids)
+        let broken = try rig.image(ids[0])
+        let control = try GoldenCheck.control(
+            broken, against: #require(rig.expected[ids[0]]), tier: .nearExact(.exact),
+            breaking: "the fourth frame written into the slot the first frame in flight still holds")
+        #expect(control.passed, "\(control.summary)")
+        // What the first frame drew: the fourth frame's quads, over its own clear colour.
+        #expect(try matchesExactly(broken, Self.image(3, quads: 5, over: 0)))
+        for id in ids.dropFirst() {
+            #expect(try rig.drewItsOwn(id), "frame \(id.value)")
+        }
+        // The same four submits on the ring as it is: the fourth is refused.
+        rig.submitter.reusesSlotsInFlight = false
+        let again = try rig.hold()
+        let kept = try [5, 9, 2].enumerated().map { try rig.submit($0.offset, quads: $0.element) }
+        #expect(throws: EngineError.framesInFlight(limit: 3)) { try rig.submit(3, quads: 5) }
+        again.commit()
+        await rig.wait(for: kept)
+        for id in kept {
+            #expect(try rig.drewItsOwn(id), "frame \(id.value)")
+        }
+    }
+}

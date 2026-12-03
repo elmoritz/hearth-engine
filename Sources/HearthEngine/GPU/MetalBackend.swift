@@ -43,7 +43,7 @@ final class MetalBackend: GPUBackend {
     }
 
     /// The pixels a blit left in `readback`, as RGBA8, top row first.
-    fileprivate static func image(from readback: MTLBuffer, target: RenderTarget) throws(EngineError) -> PixelImage {
+    static func image(from readback: MTLBuffer, target: RenderTarget) throws(EngineError) -> PixelImage {
         let byteCount = target.width * target.height * 4
         var bytes = [UInt8](UnsafeRawBufferPointer(start: readback.contents(), count: byteCount))
         if target.format == .bgra8Unorm {
@@ -247,8 +247,9 @@ final class MetalBackend: GPUBackend {
         return Submitted(commands: commands, readback: readback, target: target, plan: plan)
     }
 
-    /// Encodes the blit of `texture` into a fresh shared buffer and returns the buffer.
-    private func readback(
+    /// Encodes the blit of `texture` into a fresh shared buffer and returns the buffer. Also what a test of the
+    /// on-screen submitter reads its frames back with (E-API-4).
+    func readback(
         of texture: MTLTexture, target: RenderTarget, commands: MTLCommandBuffer
     ) throws(EngineError) -> MTLBuffer {
         let device = self.device
