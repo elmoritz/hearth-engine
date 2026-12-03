@@ -59,16 +59,16 @@ import Testing
         for (results, code) in [(green, Int32(0)), (red, Int32(1))] {
             let atHead = try check.trace(
                 ["--ticket", "83", "--body", check.body.path, "--catalogue", check.head.path, "--xunit", results.path])
+            // The list the trace judged is the list `brief` wrote.
+            #expect(try check.judged() == "E-HAR-1 local\nE-HAR-2 local\nD-PACE-1 device\n")
             let fromFile = try check.trace(["--ids-file", written.path, "--catalogue", check.head.path, "--xunit", results.path])
 
             #expect(atHead.code == code && fromFile.code == code)
             #expect(atHead.output == fromFile.output)
             #expect(atHead.output.contains("trace: device ids, not provable here: D-PACE-1\n"))
+            #expect(atHead.output.contains("trace: all 2 local ids passed, none skipped\n") == (code == 0))
+            #expect(atHead.output.contains("trace: FAIL E-HAR-2 failed (`E-HAR-2 b`())\n") == (code == 1))
         }
-        // The list the trace judged is the list `brief` wrote.
-        #expect(try check.judged() == "E-HAR-1 local\nE-HAR-2 local\nD-PACE-1 device\n")
-        let last = try check.trace(["--ticket", "83", "--body", check.body.path, "--catalogue", check.head.path, "--xunit", green.path])
-        #expect(last.output.contains("trace: all 2 local ids passed, none skipped\n"))
     }
 
     // MARK: unhappy
@@ -274,7 +274,6 @@ import Testing
         let gate = try Repo.read("scripts/gate")
         // No step reads the list `brief` wrote before the branch.
         #expect(!gate.contains("HE-%s-ids.txt"))
-        #expect(!gate.contains("\"--ids-file\""))
         let body = { (name: String) throws -> Substring in
             let start = try #require(gate.range(of: "def \(name)("))
             let end = try #require(gate.range(of: "\n\n\n", range: start.upperBound..<gate.endIndex))
@@ -283,6 +282,9 @@ import Testing
         // The trace derives them and leaves them in the run; the receipt requires what that trace judged.
         #expect(try body("step_trace").contains("sh(trace_command(r.dir, r.ticket), r.log(\"trace\"))"))
         #expect(try body("step_trace").contains("trace_note(code, out, r.ticket)"))
+        for name in ["step_trace", "trace_command", "step_receipt", "receipt_ids"] {
+            #expect(try !body(name).contains("ids-file") && !body(name).contains(".build"), "\(name)")
+        }
         #expect(try body("trace_command").contains("[\"--ticket\", str(ticket), \"--ids-out\", ids_at_head(run_dir)]"))
         #expect(try body("step_receipt").contains("ids, owed = receipt_ids(r.dir, r.ticket)"))
         #expect(try body("receipt_ids").contains("ids_at_head(run_dir)"))
