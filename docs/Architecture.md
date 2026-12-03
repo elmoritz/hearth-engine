@@ -58,6 +58,9 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   whole instance (tint, alpha, fill mode). `Sprite.resolvedLayers()` is the pure function that puts every insert at
   its slot; a slot nothing is inserted into is nothing (E-BLEND-6). `Sprite.checkedLayers()` adds the rules on the
   description (finite rectangle and values, slots declared once, no insert without its slot), each a `SpriteFault`.
+  It runs for every sprite of every frame, so a sprite that passes builds no name (`Sprite.eachUnitValue` walks the
+  values as `Sprite.UnitValue` places; a name is made for the one refused, and for a scene file's validation) and
+  a sprite without slots resolves without a set or a search. `alpha` fades each layer, not the composited stack.
 - **`ColorPipeline.swift`**: `SRGB` (the exact piecewise transfer functions, clamped, a table for bytes),
   `RGBA8.premultiplied()` and, internal, `ColorPipeline` and `OutputTransfer`: where D1 lives outside the page
   mapping. An `RGBA8` the engine draws or reads back is sRGB-encoded and premultiplied in linear light

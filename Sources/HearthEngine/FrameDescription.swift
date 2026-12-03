@@ -165,6 +165,10 @@ public struct Sprite: Sendable, Hashable {
     /// Multiplies every layer; `.white` is the identity (E-BLEND-5).
     public var tint: RGBA8
     /// The instance's opacity, clamped to `0...1`: 0 draws nothing. A value that is not finite is refused.
+    ///
+    /// The fade is per layer, not of the composited stack: every layer is multiplied by `alpha` and then blended,
+    /// so a half-faded sprite of several layers shows its lower layers through its upper ones. Fading the stack
+    /// as one image needs an offscreen composite, which this type does not do.
     public var alpha: Float
     public var mode: FillMode
 
@@ -190,49 +194,92 @@ public struct Sprite: Sendable, Hashable {
     /// The layers this sprite draws, bottom first: the declared ones with every insert at its slot. Pure. Throws
     /// for a slot declared twice, then for the first insert whose slot the stack does not declare.
     func resolvedLayers() throws(SpriteFault) -> [SpriteLayer] {
-        var slots = Set<String>()
-        for case .slot(let name) in stack {
-            guard slots.insert(name).inserted else { throw .duplicateSlot(name) }
-        }
-        if let stray = inserts.first(where: { !slots.contains($0.slot) }) {
-            throw .unknownSlot(stray.slot)
-        }
         var layers = [SpriteLayer]()
+        layers.reserveCapacity(stack.count + inserts.count)
+        var slots = 0
         for element in stack {
             switch element {
             case .layer(let layer): layers.append(layer)
-            case .slot(let name): layers += inserts.filter { $0.slot == name }.map(\.layer)
+            case .slot: slots += 1
+            }
+        }
+        // The common sprite declares no slot: its layers are its stack, and there is nothing to look up.
+        guard slots > 0 else {
+            if let stray = inserts.first { throw .unknownSlot(stray.slot) }
+            return layers
+        }
+        var names = Set<String>()
+        for case .slot(let name) in stack {
+            guard names.insert(name).inserted else { throw .duplicateSlot(name) }
+        }
+        if let stray = inserts.first(where: { !names.contains($0.slot) }) {
+            throw .unknownSlot(stray.slot)
+        }
+        layers.removeAll(keepingCapacity: true)
+        for element in stack {
+            switch element {
+            case .layer(let layer): layers.append(layer)
+            case .slot(let name):
+                for insert in inserts where insert.slot == name { layers.append(insert.layer) }
             }
         }
         return layers
     }
 
-    /// Every value of this sprite that is clamped to `0...1` and must be finite, under the name a fault and a
-    /// scene file's path give it.
-    var unitValues: [(name: String, value: Float)] {
-        var values = [(name: "alpha", value: alpha)]
-        if case .desaturated(let amount, let dim) = mode {
-            values += [(name: "mode.desaturated.amount", value: amount), (name: "mode.desaturated.dim", value: dim)]
-        }
-        for (index, element) in stack.enumerated() {
-            if case .layer(let layer) = element {
-                values.append((name: "stack[\(index)].layer.intensity", value: layer.intensity))
+    /// A place in a sprite that holds a value clamped to `0...1`. A plain value: its name is a `String` built only
+    /// when asked for, which the frame path does only to throw.
+    enum UnitValue: Sendable, Hashable {
+        case alpha
+        case desaturatedAmount
+        case desaturatedDim
+        /// The intensity of the layer at this index of `stack`.
+        case layerIntensity(Int)
+        /// The intensity of the layer of the insert at this index of `inserts`.
+        case insertIntensity(Int)
+
+        /// The name a fault and a scene file's path give the value.
+        var name: String {
+            switch self {
+            case .alpha: "alpha"
+            case .desaturatedAmount: "mode.desaturated.amount"
+            case .desaturatedDim: "mode.desaturated.dim"
+            case .layerIntensity(let index): "stack[\(index)].layer.intensity"
+            case .insertIntensity(let index): "inserts[\(index)].layer.intensity"
             }
         }
-        for (index, insert) in inserts.enumerated() {
-            values.append((name: "inserts[\(index)].layer.intensity", value: insert.layer.intensity))
+    }
+
+    /// Calls `body` with every value of this sprite that is clamped to `0...1` and must be finite: alpha, the
+    /// mode's, the stack's layers, the inserts'. The one list of them; it allocates nothing.
+    func eachUnitValue<Failure: Error>(_ body: (UnitValue, Float) throws(Failure) -> Void) throws(Failure) {
+        try body(.alpha, alpha)
+        if case .desaturated(let amount, let dim) = mode {
+            try body(.desaturatedAmount, amount)
+            try body(.desaturatedDim, dim)
         }
+        for (index, element) in stack.enumerated() {
+            if case .layer(let layer) = element { try body(.layerIntensity(index), layer.intensity) }
+        }
+        for (index, insert) in inserts.enumerated() {
+            try body(.insertIntensity(index), insert.layer.intensity)
+        }
+    }
+
+    /// `eachUnitValue` as a list with every name built: for a scene file's validation, not for a frame.
+    var unitValues: [(name: String, value: Float)] {
+        var values = [(name: String, value: Float)]()
+        eachUnitValue { place, value in values.append((name: place.name, value: value)) }
         return values
     }
 
     /// The layers to draw, after every rule on the description: a finite rectangle, finite values, slots that
-    /// resolve.
+    /// resolve. A sprite that passes costs no name: one is built only for the value that is refused.
     func checkedLayers() throws(SpriteFault) -> [SpriteLayer] {
         guard rect.x.isFinite, rect.y.isFinite, (rect.x + rect.width).isFinite, (rect.y + rect.height).isFinite else {
             throw .rectNotFinite
         }
-        if let bad = unitValues.first(where: { !$0.value.isFinite }) {
-            throw .valueNotFinite(bad.name)
+        try eachUnitValue { (place, value) throws(SpriteFault) in
+            guard value.isFinite else { throw .valueNotFinite(place.name) }
         }
         return try resolvedLayers()
     }

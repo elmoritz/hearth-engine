@@ -346,6 +346,29 @@ import Testing
         }
     }
 
+    @Test func `E-BLEND-3 the first value that is not finite is the one named, in the order a scene file lists them`() {
+        // Every unit value of a sprite, under its name: alpha, the mode's, the stack's layers by element index, the inserts'.
+        let whole = Sprite(
+            rect: Self.rect, stack: [.slot("s"), .layer(Self.layer(.red, intensity: 0.25)), .layer(Self.layer(.green, .glow, intensity: 0.5))],
+            inserts: [Sprite.Insert(slot: "s", layer: Self.layer(.blue, intensity: 0.75))], alpha: 0.125, mode: .desaturated(amount: 0.375, dim: 0.625))
+        #expect(whole.unitValues.map(\.name) == ["alpha", "mode.desaturated.amount", "mode.desaturated.dim", "stack[1].layer.intensity", "stack[2].layer.intensity", "inserts[0].layer.intensity"])
+        #expect(whole.unitValues.map(\.value) == [0.125, 0.375, 0.625, 0.25, 0.5, 0.75])
+        #expect(Self.failure([whole]) == nil)
+        // A sprite without a mode or a layer has its alpha and nothing else.
+        #expect(Sprite(rect: Self.rect, stack: [.slot("s")]).unitValues.map(\.name) == ["alpha"])
+        // Poison every value from one on: the plan names that one.
+        let names = whole.unitValues.map(\.name)
+        for first in names.indices {
+            var sprite = whole
+            if first <= 0 { sprite.alpha = .nan }
+            sprite.mode = .desaturated(amount: first <= 1 ? .infinity : 0.375, dim: first <= 2 ? .nan : 0.625)
+            sprite.stack[1] = .layer(Self.layer(.red, intensity: first <= 3 ? .nan : 0.25))
+            sprite.stack[2] = .layer(Self.layer(.green, .glow, intensity: first <= 4 ? -.infinity : 0.5))
+            sprite.inserts[0].layer.intensity = .nan
+            #expect(Self.failure([sprite]) == .invalidSprite(index: 0, .valueNotFinite(names[first])))
+        }
+    }
+
     @Test func `E-BLEND-3 intensity clamps to the unit range and the smallest positive one still draws`() throws {
         func multipliers(_ intensity: Float, _ kind: SpriteLayer.Kind = .surface) throws -> [SIMD4<Float>] {
             try Self.plan([Sprite(rect: Self.rect, layers: [Self.layer(.red, kind, intensity: intensity)])]).draws.map(\.shading.multiplier)
@@ -405,6 +428,10 @@ import Testing
         #expect(Self.fault(unknown) == .unknownSlot("trim"))
         #expect(Self.failure([Sprite(rect: Self.rect, layers: []), unknown]) == .invalidSprite(index: 1, .unknownSlot("trim")))
         #expect(Self.fault(Sprite(rect: Self.rect, stack: [], inserts: [trim])) == .unknownSlot("trim"))
+        // A stack that declares no slot refuses its first insert, and without one is its layers.
+        let slotless: [Sprite.Element] = [.layer(Self.layer(.red)), .layer(Self.layer(.green))]
+        #expect(Self.fault(Sprite(rect: Self.rect, stack: slotless, inserts: [Sprite.Insert(slot: "b", layer: Self.layer(.red)), trim])) == .unknownSlot("b"))
+        #expect(Self.fault(Sprite(rect: Self.rect, stack: slotless)) == nil)
         // The first insert without a slot is the one named.
         let second = Sprite(rect: Self.rect, stack: [.slot("trim")], inserts: [trim, Sprite.Insert(slot: "a", layer: Self.layer(.red)), Sprite.Insert(slot: "b", layer: Self.layer(.red))])
         #expect(Self.fault(second) == .unknownSlot("a"))
