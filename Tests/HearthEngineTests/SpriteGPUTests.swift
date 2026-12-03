@@ -105,6 +105,41 @@ import Testing
         }
     }
 
+    @Test(.requiresGPU) func `E-BLEND-1 the overlay scene draws its sprites as the reference composite`() async throws {
+        let scene = try HarnessScene.overlay()
+        let page = try #require(scene.textures.first { $0.name == "overlay/sprite" }).image
+        for restrictions in ColorPipelineGPUTests.layouts {
+            let renderer = try await HarnessGPU.makeRenderer(restrictions: restrictions)
+            try scene.load(into: renderer)
+            for seconds in [0.0, 1, 2, 3.5] {
+                let frame = scene.frame(EngineTime(seconds: seconds))
+                #expect(frame.sprites.count == 3)
+                let image = try renderer.render(frame, target: scene.target)
+                // Nothing else of the scene reaches the sprites' corner (the moving bar passes below row 40): there
+                // the frame is its sprites over the ground.
+                let alone = FrameDescription(clearColor: frame.clearColor, sprites: frame.sprites)
+                let expected = try SpriteReference.render(alone, target: scene.target, textures: ["overlay/sprite": page])
+                #expect(frame.sprites.allSatisfy { $0.rect.x >= 200 && $0.rect.y + $0.rect.height <= 40 })
+                var worst = 0
+                for y in 0..<40 {
+                    for x in 200..<256 {
+                        let (drawn, wanted) = (try #require(image[x, y]), try #require(expected[x, y]))
+                        worst = max(worst, abs(Int(drawn.r) - Int(wanted.r)), abs(Int(drawn.g) - Int(wanted.g)), abs(Int(drawn.b) - Int(wanted.b)), abs(Int(drawn.a) - Int(wanted.a)))
+                    }
+                }
+                #expect(worst <= 1, "\(restrictions) \(seconds)")
+                // The silhouette is its flat colour where the sprite is opaque, the ground in its margin.
+                #expect(image[240, 16] == RGBA8(24, 32, 56) && image[233, 9] == frame.clearColor)
+            }
+        }
+        // The glow's intensity is a function of the injected time and nothing else.
+        func intensity(_ seconds: Double) -> Float? {
+            guard case .layer(let glow) = scene.frame(EngineTime(seconds: seconds)).sprites[0].stack[2] else { return nil }
+            return glow.intensity
+        }
+        #expect(intensity(0) == 0 && intensity(1) == 0.25 && intensity(2) == 0.5 && intensity(6) == 0.5)
+    }
+
     // MARK: E-BLEND-2
 
     @Test(.requiresGPU) func `E-BLEND-2 glow over a known background equals background plus light`() async throws {

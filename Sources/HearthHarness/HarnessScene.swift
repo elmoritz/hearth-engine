@@ -37,8 +37,9 @@ public struct HarnessScene: Sendable {
     }
 
     /// What is blended: the swatch chart as the ground truth of colour, then an alpha ramp, a soft-edged sprite
-    /// at half a pixel and magnified, a half-transparent bar that moves with time and a light (alpha 0, added),
-    /// all over mid-grey. The postcard stays opaque, so a test can still add an opaque quad to it.
+    /// at half a pixel and magnified, a half-transparent bar that moves with time, a light (alpha 0, added) and
+    /// three sprites (layers with a slot and a glow, a silhouette, a tinted, faded and desaturated one), all over
+    /// mid-grey. The postcard stays opaque, so a test can still add an opaque quad to it.
     public static func overlay() throws(EngineError) -> HarnessScene {
         let ramp = try TextureFixtures.premultiplied(try SyntheticCorpus.alphaRamp(width: 256, height: 8))
         let sprite = try TextureFixtures.premultiplied(try TextureFixtures.square(size: 16, margin: 3, color: .red))
@@ -58,6 +59,25 @@ public struct HarnessScene: Sendable {
                     x: slide - 8, y: 40, width: 16, height: 48, color: RGBA8(255, 255, 255, 128).premultiplied(),
                     blend: .premultipliedOver),
                 Quad(x: 160, y: 8, width: 32, height: 32, color: RGBA8(96, 80, 0, 0), blend: .premultipliedOver),
+            ], sprites: [
+                // A layered sprite: a trim inserted between the base and a glow whose intensity follows the time.
+                Sprite(
+                    rect: PixelRect(x: 208, y: 8, width: 16, height: 16),
+                    stack: [
+                        .layer(SpriteLayer(fill: .texture("overlay/sprite"))), .slot("trim"),
+                        .layer(SpriteLayer(fill: .color(RGBA8(96, 80, 0)), kind: .glow, intensity: Float(time.phase(period: 4)))),
+                    ],
+                    inserts: [
+                        Sprite.Insert(slot: "trim", layer: SpriteLayer(fill: .color(RGBA8(255, 255, 255, 128).premultiplied())))
+                    ]),
+                // The same sprite as a silhouette, and tinted and half faded.
+                Sprite(
+                    rect: PixelRect(x: 232, y: 8, width: 16, height: 16),
+                    layers: [SpriteLayer(fill: .texture("overlay/sprite"))], mode: .silhouette(RGBA8(24, 32, 56))),
+                Sprite(
+                    rect: PixelRect(x: 232, y: 24, width: 16, height: 16),
+                    layers: [SpriteLayer(fill: .texture("overlay/sprite"))], tint: RGBA8(200, 100, 50), alpha: 0.5,
+                    mode: .desaturated(amount: 1, dim: 0)),
             ])
         }
     }
