@@ -5,11 +5,12 @@ import Testing
 /// E-GATE-2: what the mutation step says when its unmutated run is red. Every test runs a copy of
 /// `scripts/mutate.py` in a git repository of its own, with a stand-in `swift` first on `PATH` that prints a
 /// fixture and exits as told, so the baseline in `run` is the code under test and no real build is started.
-/// The fixtures' wording is Swift Testing's, copied from a red run of this suite.
+/// The fixtures' wording is Swift Testing's, copied from a red run of this suite; the test and the file they
+/// name exist nowhere in it, so an expectation that fails here prints no real test's name into a log.
 @Suite struct MutationBaselineTests {
-    static let flaky = "E-TEX-11 100 replaces leave the footprint at baseline"
-    static let place = "TextureLifetimeTests.swift:212:9"
-    static let message = "Expectation failed: (footprint → 4096) == (baseline → 0)"
+    static let flaky = "a stand-in test that fails in no suite"
+    static let place = "NoSuchStandInTests.swift:212:9"
+    static let message = "Expectation failed: (measured → 4096) == (expected → 0)"
     static let head = "mutate: the unmutated tests do not pass; fix that first"
 
     // MARK: happy
@@ -164,6 +165,55 @@ import Testing
             result.output == """
                 \(Self.head)
                 mutate: the whole output could not be kept in \(kept.path): NotADirectoryError
+                mutate: 1 test failed:
+                  Test "\(Self.flaky)": 1 issue, first at \(Self.place): \(Self.message)
+                \(red.closing)
+
+                """)
+    }
+
+    @Test func `E-GATE-2 a run that died after a failure ends at its error line, not as an ordinary failure`() throws {
+        let died = [
+            RedRun.symbol + "Test run started.",
+            RedRun.issue(Self.flaky, place: Self.place, message: Self.message),
+            RedRun.symbol + "Test \"E-HAR-1 a passing test 0\" passed after 0.001 seconds.",
+            "error: Exited with unexpected signal code 11",
+            "",
+        ].joined(separator: "\n")
+        let repo = try MutationRepo("died", test: (1, died))
+        defer { repo.remove() }
+
+        let result = try repo.mutate([])
+
+        #expect(result.code == 1)
+        #expect(
+            result.output == """
+                \(Self.head)
+                mutate: the whole output was not kept; pass --baseline-out FILE to keep it
+                mutate: 1 test failed:
+                  Test "\(Self.flaky)": 1 issue, first at \(Self.place): \(Self.message)
+                mutate: the run did not end; its output ends: error: Exited with unexpected signal code 11
+
+                """)
+    }
+
+    @Test func `E-GATE-2 a suite's line and a detail line that quotes a failure name no test`() throws {
+        let failing = [
+            RedRun.issue(Self.flaky, place: Self.place, message: Self.message),
+            "\u{100135}  line → \"Test \"E-SORT-1 quoted in a detail\" recorded an issue at Quoted.swift:1:1: no\"",
+            RedRun.symbol + "Test \"\(Self.flaky)\" failed after 0.104 seconds with 1 issue.",
+            RedRun.symbol + "Suite \"Golden Test Suite\" failed after 0.200 seconds with 1 issue.",
+        ]
+        let red = RedRun(failing: failing, passed: 2, closing: "Test run with 3 tests in 1 suite failed after 0.300 seconds with 1 issue.")
+        let repo = try MutationRepo("anchored", test: (1, red.output))
+        defer { repo.remove() }
+
+        let result = try repo.mutate([])
+
+        #expect(
+            result.output == """
+                \(Self.head)
+                mutate: the whole output was not kept; pass --baseline-out FILE to keep it
                 mutate: 1 test failed:
                   Test "\(Self.flaky)": 1 issue, first at \(Self.place): \(Self.message)
                 \(red.closing)

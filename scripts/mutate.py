@@ -15,9 +15,9 @@ It edits the working tree and restores every file, also on an interrupt. It refu
 tracked changes, and nothing else may build in this checkout while it runs.
 
 Before the first mutant it builds and runs the tests unmutated. When that baseline is red (E-GATE-2)
-it prints one line per test that failed, with the test's first issue, and writes every baseline
-command with its whole output to --baseline-out; a build that fails prints its error lines. A green
-baseline writes nothing there.
+it prints one line per test that failed, with the test's first issue (the first eight tests, then a
+count of the rest), and writes every baseline command with its whole output to --baseline-out; a
+build that fails prints its error lines. A green baseline writes nothing there.
 
 Exit codes: 0 ran (survivors or not), 1 could not run (dirty tree, no package, the unmutated
 tests fail), 3 the tree was not restored (never seen; the file names are printed).
@@ -140,7 +140,9 @@ def plan(files, limit, root=ROOT):
 
 # Swift Testing: `Test "<name>" recorded an issue [with 1 argument value ...] at <file>:<line>:<col>: <message>`
 # and `Test "<name>" failed after <seconds> seconds with <n> issue(s).` The run's closing line starts `Test run`.
-NAMED = re.compile(r'Test (".*?"|\S+) (recorded an issue|failed after)\b(.*)$')
+# A line is one of these only from its start, after the one symbol Swift Testing may put first: a suite's line
+# (`Suite "Golden Test Suite" failed after ...`) and a detail line that quotes the phrase name no test.
+NAMED = re.compile(r'\s*(?:\S\s+)?Test (".*?"|\S+) (recorded an issue|failed after)\b(.*)$')
 LISTED = 8
 
 
@@ -148,7 +150,7 @@ def failed_tests(out):
     """[(name, issues, first issue)] for every test the output names as failed, in order of first appearance."""
     found = {}
     for line in out.splitlines():
-        m = NAMED.search(line)
+        m = NAMED.match(line)
         if not m:
             continue
         entry = found.setdefault(m.group(1), [0, ""])
@@ -160,8 +162,10 @@ def failed_tests(out):
 
 def baseline_report(stage, out, kept):
     """What a red baseline prints: the head line the gate's step line quotes, `kept` (where the whole output is),
-    then one line per failed test and the run's closing line. An output that names no test (a build failure, a
-    crash) gives its `error:` lines, and without those its last eight lines. At most 13 lines."""
+    then one line per failed test (the first eight, then a count of the rest) and the run's closing line. A run
+    that has no closing line died before its end: its last `error:` line, or else its last line, stands there
+    instead, so it does not read as an ordinary failure. An output that names no test (a build failure, a crash)
+    gives its `error:` lines, and without those its last eight lines. At most 13 lines."""
     lines = ["mutate: the unmutated tests do not %s; fix that first" % ("build" if stage == "build" else "pass"), kept]
     tests = failed_tests(out)
     if not tests:
@@ -176,6 +180,10 @@ def baseline_report(stage, out, kept):
     closing = [l for l in out.splitlines() if re.search(r"Test run with .* failed after", l)]
     if closing:
         lines.append(closing[-1][closing[-1].index("Test run with"):])
+    else:
+        said = [l.strip() for l in out.splitlines() if l.strip()]
+        errors = [l for l in said if re.search(r"\berror:", l)]
+        lines.append("mutate: the run did not end; its output ends: " + (errors or said)[-1][:240])
     return lines
 
 
@@ -279,7 +287,7 @@ def baseline_checks():
     passed = ['%sTest "p %d" passed after 0.001 seconds.' % (sym, i) for i in range(18)]
     end = "Test run with 19 tests in 2 suites failed after 0.500 seconds with 1 issue."
     # The HE-66 shape: the one issue is 20 lines from the end, so the old print (the last eight) named nothing.
-    red = "\n".join([sym + "Test run started.", issue("E-TEX-11 flaky")] + passed + [sym + end]) + "\n"
+    red = "\n".join([sym + "Test run started.", issue("a stand-in that fails")] + passed + [sym + end]) + "\n"
     old_print = "\n".join(red.splitlines()[-8:])
     report = baseline_report("test", red, "KEPT")
     nine = "\n".join([issue("t%d" % i) for i in range(9)] + [sym + end])
@@ -290,7 +298,7 @@ def baseline_checks():
         ("no test named in nothing", failed_tests("") == []),
         ("no test named in a green run", failed_tests(
             '%sTest "p" passed after 0.1 seconds.\n%sTest run with 1 test in 1 suite passed after 0.1 seconds.' % (sym, sym)) == []),
-        ("one issue names its test", failed_tests(red) == [('"E-TEX-11 flaky"', 1, "at T.swift:12:9: Expectation failed: a == b")]),
+        ("one issue names its test", failed_tests(red) == [('"a stand-in that fails"', 1, "at T.swift:12:9: Expectation failed: a == b")]),
         ("issues of one test are counted, the first is kept", failed_tests(
             issue("a", "A.swift:1:1", "one") + "\n" + issue("b") + "\n    " + issue("a", "A.swift:2:2", "two"))
          == [('"a"', 2, "at A.swift:1:1: one"), ('"b"', 1, "at T.swift:12:9: Expectation failed: a == b")]),
@@ -302,10 +310,10 @@ def baseline_checks():
         ("the closing line is not a test", failed_tests(sym + end) == []),
         ("a red run's report", report == [
             "mutate: the unmutated tests do not pass; fix that first", "KEPT", "mutate: 1 test failed:",
-            '  Test "E-TEX-11 flaky": 1 issue, first at T.swift:12:9: Expectation failed: a == b', end]),
+            '  Test "a stand-in that fails": 1 issue, first at T.swift:12:9: Expectation failed: a == b', end]),
         ("negative control: the failing line is 20 from the end and the old print lacks it",
-         "E-TEX-11 flaky" in red.splitlines()[-20] and "E-TEX-11 flaky" not in old_print
-         and any("E-TEX-11 flaky" in l for l in report)),
+         "a stand-in that fails" in red.splitlines()[-20] and "a stand-in that fails" not in old_print
+         and any("a stand-in that fails" in l for l in report)),
         ("eight tests are all listed", len(baseline_report("test", eight, "K")) == 12
          and not any("more" in l for l in baseline_report("test", eight, "K"))),
         ("the ninth is counted", baseline_report("test", nine, "K")[10:] == ['  Test "t7": 1 issue, first at T.swift:12:9: '
@@ -313,7 +321,21 @@ def baseline_checks():
          and len(baseline_report("test", nine, "K")) == 13),
         ("a long first issue is cut at 240", baseline_report("test", issue("w", what="x" * 400), "K")[3]
          == '  Test "w": 1 issue, first ' + ("at T.swift:12:9: " + "x" * 400)[:240]),
-        ("a run with no closing line ends at its tests", baseline_report("test", issue("w"), "K")[-1].startswith('  Test "w"')),
+        ("a run that died ends at its last error line", baseline_report(
+            "test", issue("w") + "\nerror: one\n  error: Exited with unexpected signal code 11  \nlast\n\n", "K")[2:]
+         == ["mutate: 1 test failed:", '  Test "w": 1 issue, first at T.swift:12:9: Expectation failed: a == b',
+             "mutate: the run did not end; its output ends: error: Exited with unexpected signal code 11"]),
+        ("a run that died with no error line ends at its last line", baseline_report("test", issue("w") + "\n" + "y" * 300 + "\n", "K")[-1]
+         == "mutate: the run did not end; its output ends: " + "y" * 240),
+        ("a closing line leaves an error line out", baseline_report("test", issue("w") + "\nerror: one\n" + end, "K")[4:] == [end]),
+        ("a suite's line names no test", failed_tests(sym + 'Suite "Golden Test Suite" failed after 0.2 seconds with 1 issue.') == []
+         and failed_tests('Suite "Unit Test Suite" recorded an issue at S.swift:1:1: no') == []),
+        ("a detail line that quotes the phrase names no test", failed_tests(
+            chr(0x100135) + '  line → "Test "x" recorded an issue at X.swift:1:1: no"\n'
+            + chr(0x100135) + '    said → Test "y" failed after 1 second') == []),
+        ("an indented line with its symbol and a line without one are tests", failed_tests(
+            "    " + issue("a") + '\nTest "b" failed after 1 second with 1 issue.')
+         == [('"a"', 1, "at T.swift:12:9: Expectation failed: a == b"), ('"b"', 0, "")]),
         ("a build failure prints its error lines once, eight at most", baseline_report("build", errors, "K")
          == ["mutate: the unmutated tests do not build; fix that first", "K"] + ["a.swift:%d:1: error: no" % i for i in range(8)]),
         ("no test and no error: the last eight lines", baseline_report("test", plain, "K")
