@@ -95,6 +95,9 @@
       "ArtifactData"
     ],
     "deny": [
+      "Edit(**/.claude/**)",
+      "Write(**/.claude/**)",
+      "Bash(git worktree add:*)",
       "Bash(git push:*)",
       "Bash(git push --force:*)",
       "Bash(git push -f:*)",
