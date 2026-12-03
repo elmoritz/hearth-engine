@@ -195,12 +195,48 @@ struct FramePlan {
     }
     var stats = Stats()
 
+    /// What became of every quad and every walked layer, written by the plan's own walk at the places that
+    /// decide it, so a frame report cannot re-derive the walk and disagree with it (E-RPT-3). Only a plan asked
+    /// to record holds one: the frame path builds none.
+    struct Trace: Equatable {
+        typealias Absence = DrawList.Absence
+        typealias Substitute = DrawList.Substitute
+
+        /// The rectangle of its page a draw samples, in texels: the whole page, a region or a cell.
+        struct Shown: Equatable {
+            var slot: Int
+            var x: Int
+            var y: Int
+            var width: Int
+            var height: Int
+            var pageWidth: Int
+            var pageHeight: Int
+        }
+
+        enum Outcome: Equatable {
+            case drawn(draw: Int, shown: Shown?, substitute: Substitute?)
+            case absent(Absence)
+        }
+
+        /// One per quad of the description, in its order.
+        var quads: [Outcome] = []
+        /// One list per entry of `FramePlan.sprites`, one outcome per layer `Sprite.eachLayer` visits.
+        var sprites: [[Outcome]] = []
+    }
+
+    /// The recording, for a plan built with `recording: true`.
+    private(set) var trace: Trace?
+    /// What the fill being planned turned into. Plain values, written whether or not a trace is kept: no branch
+    /// and no allocation on the frame path.
+    private var outcome = Trace.Outcome.absent(.noArea)
+
     init(
         frame: FrameDescription,
         target: RenderTarget,
         options: RenderOptions,
         maxTextureSide: Int = PixelImage.maximumDimension,
-        table: TextureTable
+        table: TextureTable,
+        recording: Bool = false
     ) throws(EngineError) {
         let sides = 1...Swift.min(maxTextureSide, PixelImage.maximumDimension)
         guard sides.contains(target.width), sides.contains(target.height) else {
@@ -214,6 +250,9 @@ struct FramePlan {
         output = options.controls.outputEncode ? ColorPipeline.output : .identity
         slotIndexed = options.controls.slotIndex
         used = SlotSet(count: table.slots.count)
+        if recording {
+            trace = Trace()
+        }
         // Room for every quad and every layer at once: planning allocates per frame, never per quad (E-BATCH-6).
         var capacity = frame.quads.count
         for sprite in frame.sprites {
@@ -234,9 +273,11 @@ struct FramePlan {
             blended = blended || quad.blend != .opaque
             guard rect.width > 0, rect.height > 0 else {
                 mark(quad.fill)
+                trace?.quads.append(.absent(.noArea))
                 continue
             }
             try append(quad.fill, rect, Style(blend: quad.blend, shading: .identity), options)
+            trace?.quads.append(outcome)
         }
         // Sprites after every quad, each one's layers bottom first, all through the one blend state: a glow is
         // the same pipeline writing alpha 0 (E-BLEND-2).
@@ -258,11 +299,16 @@ struct FramePlan {
             let visible = sprite.rect.width > 0 && sprite.rect.height > 0
             // The layers are walked in place, bottom first: no list of them is built (E-BATCH-6).
             var place = 0
+            trace?.sprites.append([])
             try sprite.eachLayer { (layer) throws(EngineError) in
-                defer { place += 1 }
+                defer {
+                    place += 1
+                    trace?.sprites[sprites.count].append(outcome)
+                }
                 // A sprite without area has no corners and draws nothing; what it names is still in use.
                 guard visible else {
                     mark(layer.fill)
+                    outcome = .absent(.noArea)
                     return
                 }
                 // The layer's pose and the instance's mirror move the corners of its quad and nothing else: the
@@ -275,6 +321,8 @@ struct FramePlan {
                 }
                 guard let shading = FramePlan.shading(of: layer, in: sprite) else {
                     mark(layer.fill)
+                    let presence = Sprite.unit(sprite.alpha) * Sprite.unit(layer.intensity)
+                    outcome = .absent(presence > 0 ? .glowUnderSilhouette : .faded)
                     return
                 }
                 var style = Style(blend: .premultipliedOver, shading: shading, transform: transform)
@@ -403,7 +451,7 @@ struct FramePlan {
             stats.regionLookups += 1
             guard let region = resident.info.regions[name] else {
                 guard options.missingTexture == .fallback else { throw .missingRegion(id, name) }
-                append(rect, color: RenderOptions.fallbackColor, style)
+                append(rect, color: RenderOptions.fallbackColor, style, substitute: .fallback)
                 return
             }
             append(rect, slot: slot, resident.info, try shown(of: region, style), sampling, style, options)
@@ -461,18 +509,22 @@ struct FramePlan {
             if !nonResident.contains(id) {
                 nonResident.append(id)
             }
+            outcome = .absent(.notResident)
             if case .placeholder(let color) = options.nonResident {
-                append(rect, color: color, style)
+                append(rect, color: color, style, substitute: .placeholder)
             }
             return nil
         case .unknown:
             guard options.missingTexture == .fallback else { throw .missingTexture(id) }
-            append(rect, color: RenderOptions.fallbackColor, style)
+            append(rect, color: RenderOptions.fallbackColor, style, substitute: .fallback)
             return nil
         }
     }
 
-    private mutating func append(_ rect: PixelRect, color: RGBA8, _ style: Style) {
+    private mutating func append(
+        _ rect: PixelRect, color: RGBA8, _ style: Style, substitute: Trace.Substitute? = nil
+    ) {
+        outcome = .drawn(draw: draws.count, shown: nil, substitute: substitute)
         draws.append(Draw(source: .color(color), blend: style.blend, shading: style.shading))
         appendQuad(
             left: rect.x, top: rect.y, right: rect.x + rect.width, bottom: rect.y + rect.height, uv: SIMD4(0, 0, 1, 1),
@@ -484,6 +536,10 @@ struct FramePlan {
         _ style: Style, _ options: RenderOptions
     ) {
         let geometry = FramePlan.geometry(rect, info, region, sampling, regionClamp: options.controls.regionClamp)
+        let shown = Trace.Shown(
+            slot: slot, x: region.x, y: region.y, width: region.width, height: region.height, pageWidth: info.width,
+            pageHeight: info.height)
+        outcome = .drawn(draw: draws.count, shown: shown, substitute: nil)
         draws.append(Draw(source: .texture(slot: slot, geometry.draw), blend: style.blend, shading: style.shading))
         appendQuad(
             left: geometry.left, top: geometry.top, right: geometry.right, bottom: geometry.bottom, uv: geometry.uv,

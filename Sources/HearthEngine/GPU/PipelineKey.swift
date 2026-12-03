@@ -8,6 +8,12 @@ struct PipelineKey: Sendable, Hashable, CustomStringConvertible {
         case textured
         /// The full-screen stage that turns the scene into the target's pixels.
         case final
+        /// The id pass's stages (E-RPT-8): a batch without a page, and one with. Never part of a frame; built
+        /// only for a renderer that asks for them.
+        case solidID
+        case texturedID
+
+        var isID: Bool { self == .solidID || self == .texturedID }
     }
 
     /// One colour attachment of the pipeline: its format, whether the pipeline writes it, and how.
@@ -44,8 +50,17 @@ struct PipelineKey: Sendable, Hashable, CustomStringConvertible {
         PipelineKey(stage: .final, blend: .opaque, layout: layout, targetFormat: targetFormat)
     }
 
-    /// Every pipeline a renderer with this layout and these target formats can use, each once.
-    static func precompiled(layout: PassLayout, targetFormats: [PixelFormat] = targetFormats) -> [PipelineKey] {
+    /// The id pass's key for a batch of `stage` (`.solid` or `.textured`). The pass has one `rgba8Unorm`
+    /// attachment and blending off whatever the layout and the target, so the key names neither.
+    static func ids(_ stage: Stage, layout: PassLayout) -> PipelineKey {
+        PipelineKey(stage: stage == .solid ? .solidID : .texturedID, blend: .opaque, layout: layout, targetFormat: nil)
+    }
+
+    /// Every pipeline a renderer with this layout and these target formats can use, each once. `idMap` adds the
+    /// id pass's two: the headless harness asks for them, the on-screen loop never does (E-PICK-8).
+    static func precompiled(
+        layout: PassLayout, targetFormats: [PixelFormat] = targetFormats, idMap: Bool = false
+    ) -> [PipelineKey] {
         var keys = [PipelineKey]()
         func add(_ key: PipelineKey) {
             if !keys.contains(key) { keys.append(key) }
@@ -58,6 +73,10 @@ struct PipelineKey: Sendable, Hashable, CustomStringConvertible {
             }
             add(final(layout: layout, targetFormat: format))
         }
+        if idMap {
+            add(ids(.solid, layout: layout))
+            add(ids(.textured, layout: layout))
+        }
         return keys
     }
 
@@ -67,6 +86,8 @@ struct PipelineKey: Sendable, Hashable, CustomStringConvertible {
     var attachments: [Attachment] {
         let scene = PassLayout.sceneFormat
         switch (layout, stage) {
+        case (_, .solidID), (_, .texturedID):
+            return [Attachment(format: .rgba8Unorm, writes: true, blend: .opaque)]
         case (.singlePass, .final):
             return [Attachment(format: targetFormat ?? .bgra8Unorm, writes: true, blend: .opaque),
                     Attachment(format: scene, writes: false, blend: .opaque)]
@@ -83,6 +104,8 @@ struct PipelineKey: Sendable, Hashable, CustomStringConvertible {
     /// The shader functions, by name in the target's metallib.
     var functions: (vertex: String, fragment: String) {
         switch (layout, stage) {
+        case (_, .solidID): ("quad_vertex", "quad_solid_id_fragment")
+        case (_, .texturedID): ("quad_vertex", "quad_textured_id_fragment")
         case (.singlePass, .solid): ("quad_vertex", "quad_solid_scene_fragment")
         case (.singlePass, .textured): ("quad_vertex", "quad_textured_scene_fragment")
         case (.singlePass, .final): ("final_vertex", "final_fetch_fragment")
@@ -93,6 +116,6 @@ struct PipelineKey: Sendable, Hashable, CustomStringConvertible {
     }
 
     var description: String {
-        "\(stage)/\(blend)/\(layout)/\(targetFormat.map { "\($0)" } ?? "scene")"
+        "\(stage)/\(blend)/\(layout)/\(targetFormat.map { "\($0)" } ?? (stage.isID ? "ids" : "scene"))"
     }
 }

@@ -113,8 +113,11 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   and a list of views (D24); a view is a name, a `RenderTarget` and a `FrameDescription`. Versions 1 to 5 name their
   layers and hold nothing else of them; their content is D16's (#25) and comes as a later version. The bytes are UTF-8
   JSON with one spelling (E-SER-3): keys sorted by UTF-8 bytes, two-space indent, a container that is empty or holds
-  only scalars on one line, `Float` as Swift's shortest round-trip decimal without a trailing `.0`. `SceneJSON` is
-  the engine's own writer and parser, not `JSONEncoder`: a number keeps its text and becomes a `Float` once,
+  only scalars on one line, `Float` as Swift's shortest round-trip decimal without a trailing `.0` (and a `Double`,
+  which no scene holds but a frame report does, likewise through `SceneJSON.double`, never narrowed). `SceneJSON`,
+  `SceneValue` and `SceneSpelling` (how a fill, a pose, a mode, a rectangle and a colour are spelled in version 5)
+  are `package`, so the harness's frame report shares the writer, the bounded parser and those spellings (HE-27).
+  `SceneJSON` is the engine's own writer and parser, not `JSONEncoder`: a number keeps its text and becomes a `Float` once,
   correctly rounded, so floats round-trip bit for bit (E-SER-1); the parser bounds nesting at 32 and never traps.
   Decoding reads `format`, then `version` (outside `supportedVersions` is `unsupportedSceneVersion`, whatever the
   body), then the body of that version; unknown, missing and duplicate keys are refused. Encode and decode check the
@@ -180,6 +183,19 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   cell's and no neighbour is sampled; a sheet whose width the columns do not divide or whose height the rows do
   not, or a trimmed one, is refused (`sheetNotDivisible`, `sheetRowsNotDivisible`, `sheetTrimmed`), and a colour
   has no cells.
+  A plan built with `recording: true` (HE-27) also holds a `Trace`: what became of every quad and of every layer
+  `eachLayer` visits (drawn as which draw, showing which rectangle of which slot, in place of what; or absent
+  because it has no area, faded, is a glow under a silhouette or is not resident), written at the places that
+  decide it. No frame path records: the outcome is a plain value the walk writes either way, and the arrays exist
+  only when asked for, so E-BATCH-6's allocation and lookup probes did not move.
+- **`DrawList.swift`** (HE-27, `package`): D17's draw list as a `Sendable`, `Hashable` value, read from a recorded
+  plan beside its description: `drawables` (quads in the order given, then sprites in draw order, each with what
+  the description says of it and its layers' outcomes), `draws` (the four corners that are rasterised, blend,
+  batch index, the page rectangle sampled or the colour) and `batches`. Textures are named by `TextureID`, never by
+  slot, and nothing of a device is in it, so it is the same value on any GPU and on none.
+  `DrawList(frame:target:options:textures:)` plans against the library's pinned table and records no use (a
+  description is not a use). `mapIDs` gives each draw its drawable's id in an id map: its place in `drawables`
+  plus 1. `IDColor` is how an id becomes a pixel (24 bits in rgb, alpha 255; 0 is nothing).
 - **`Textures/`**: `TextureContainer` and `KTX2Reader` (the container of D6: a strict KTX2 subset, parsed without
   touching texels; nothing else knows the byte format), `TextureRegistry` (internal, pure: entries, accounting, LRU
   by a counter, the published `TextureTable`) and `TextureLibrary` (the concurrency shell: one lock over the
@@ -205,9 +221,22 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   `requireGPU`, so a refusal is an `EngineError.gpuFailure`. The offscreen `submit` runs in an autorelease pool
   (`drained`), since its caller may be a thread without one; the on-screen encode runs inside the main run
   loop's turn, whose pool drains it.
+  `capture` (HE-27) encodes a frame as `submit` does and, in the same command buffer, the **id pass**: the frame's
+  own instance buffer drawn again, batch by batch, into an `rgba8Unorm` target cleared to 0, blending off, each
+  fragment writing its draw's id from a buffer of one `uint` per draw. The last writer is the topmost. An opaque
+  draw owns its whole quad; a blended one owns a pixel where `shade`'s alpha is at least half a framebuffer step
+  (0.5/255, below which the target's alpha byte stays 0), so a glow owns nothing and a fade too faint to show
+  hides nothing. Two stages, `solidID` and `texturedID` (a function that declares the texture array needs every
+  index bound, and a frame of colours has no page), built only when the warm-up is asked (`idMap`): the harness's
+  capturing renderer asks (12 pipelines in the single pass, 8 in two), nothing on screen does, and a capture on any
+  other renderer is refused by the frozen set. The id pass is the same in both pass layouts and counts nothing in
+  `GPUCounters`.
 - **`GPU/PageBackend`** is the texture half of the boundary; **`GPU/MetalPageBackend`** fills private pages from a
   shared staging buffer (one kept idle for reuse, released by `purge`) with one blit per level, on its own queue,
-  and refuses a side past a probed limit below 8192 (`textureTooLarge`). **`GPU/TexturePolicy`** (pure) audits
+  and refuses a side past a probed limit below 8192 (`textureTooLarge`). **`GPU/DescribedPages`** (HE-27) is a
+  second `PageBackend` with no Metal: pages are audited and accounted (the sum of their level bytes) and hold no
+  texture. `TextureLibrary.described(budget:)` is a library over it, which can feed a `DrawList` and nothing
+  else: the Metal back end refuses a page that is not its own. **`GPU/TexturePolicy`** (pure) audits
   every texture spec (purpose page, render target or scene attachment; usage, storage, sides, levels) and holds the
   provisional flag mapping; **`GPU/TextureDoor`** is the one place a texture is created (lint `texture-create`):
   pages, the offscreen target and the scene attachment, each audited, and logs what was made.
@@ -400,8 +429,13 @@ Inside `HearthHarness`:
 - `EngineError`: `noDevice`, `missingTexture`, `malformedAssetHeader`, `unsupportedFormat`, `invalidTargetSize`,
   `invalidQuad`, `opaqueAfterBlended`, `textureTooLarge`, `gpuFailure`, `malformedContainer`, `texturePageTooLarge`,
   `textureOverBudget`, `missingRegion`, `textureDescriptorRefused`, `unreadableAsset`, `unsupportedTextureEncoding`,
-  `invalidSceneFile(path:reason:)`, `unsupportedSceneVersion`, `invalidSprite(index:_:)`. Every throwing function
-  is `throws(EngineError)`.
+  `invalidSceneFile(path:reason:)`, `unsupportedSceneVersion`, `invalidSprite(index:_:)`,
+  `idMapOverflow(drawables:limit:)`. Every throwing function is `throws(EngineError)`.
+
+At `package` access, for the harness and not for a consumer (HE-27): `DrawList`, `IDColor`, `FrameCapture` and
+`OffscreenRenderer.capture(_:target:options:)` with `OffscreenRenderer.init(device:restrictions:textureBudget:idMap:)`,
+`TextureLibrary.described(budget:)` and `install(_:image:)`, `SceneJSON`, `SceneValue`, `SceneMembers`,
+`SceneSpelling`.
 
 `HearthHarness`:
 

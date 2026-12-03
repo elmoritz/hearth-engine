@@ -46,4 +46,12 @@ public enum HarnessGPU {
     ) async throws(EngineError) -> OffscreenRenderer {
         try await OffscreenRenderer(device: availability.device, restrictions: restrictions)
     }
+
+    /// A renderer that can also capture a frame's id map (`FrameReport`), its two id pipelines warmed with the
+    /// rest. The harness tool's; a test that only draws frames takes `makeRenderer`.
+    public static func makeCapturingRenderer(
+        _ availability: Availability = current, restrictions: GPURestrictions = .none
+    ) async throws(EngineError) -> OffscreenRenderer {
+        try await OffscreenRenderer(device: availability.device, restrictions: restrictions, idMap: true)
+    }
 }

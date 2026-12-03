@@ -148,6 +148,48 @@ fragment SceneOut quad_textured_scene_fragment(QuadVertexOut in [[stage_in]],
     return SceneOut{shade(sample_textured(in.uv, sources, nearest, filtered, instance), instance)};
 }
 
+// The id pass (frame reports and picking; never part of a frame, E-PICK-8): the frame's own instances drawn again
+// into an rgba8 target, each writing the id of its drawable, blending off, so the last writer is the topmost. An
+// opaque draw owns its whole quad, as it does in the frame. A blended draw owns a pixel where the frame's own
+// shading gives it coverage: `shade`'s alpha at half a framebuffer step or more, the point below which the
+// target's alpha byte stays 0. A glow, whose alpha `shade` drops, owns nothing. `ids` runs beside the instances.
+
+struct IDStage {
+    uint blended;
+};
+
+constant float id_coverage = 0.5 / 255.0;
+
+static float4 id_color(uint id) {
+    return float4(float(id & 0xFF), float((id >> 8) & 0xFF), float((id >> 16) & 0xFF), 255.0) / 255.0;
+}
+
+fragment float4 quad_solid_id_fragment(QuadVertexOut in [[stage_in]],
+                                       const device Instance *instances [[buffer(0)]],
+                                       const device uint *ids [[buffer(2)]],
+                                       constant IDStage &stage [[buffer(3)]]) {
+    const device Instance &instance = instances[in.instance];
+    if (stage.blended != 0 && shade(instance.color, instance).a < id_coverage) {
+        discard_fragment();
+    }
+    return id_color(ids[in.instance]);
+}
+
+fragment float4 quad_textured_id_fragment(QuadVertexOut in [[stage_in]],
+                                          array<texture2d<float>, TEXTURE_SET_CAPACITY> sources [[texture(0)]],
+                                          sampler nearest [[sampler(0)]],
+                                          sampler filtered [[sampler(1)]],
+                                          const device Instance *instances [[buffer(0)]],
+                                          const device uint *ids [[buffer(2)]],
+                                          constant IDStage &stage [[buffer(3)]]) {
+    const device Instance &instance = instances[in.instance];
+    if (stage.blended != 0
+        && shade(sample_textured(in.uv, sources, nearest, filtered, instance), instance).a < id_coverage) {
+        discard_fragment();
+    }
+    return id_color(ids[in.instance]);
+}
+
 // The final stage: one triangle covering the whole target, so every target pixel is written.
 
 struct FinalVertexOut {

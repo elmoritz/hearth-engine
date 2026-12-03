@@ -38,15 +38,20 @@ final class MetalBackend: GPUBackend {
                 // cov:allow - a committed command buffer cannot be made to fail from a test
                 throw .gpuFailure("command buffer: \(commands.error.map { "\($0)" } ?? "not completed")")
             }
-            let byteCount = target.width * target.height * 4
-            var bytes = [UInt8](UnsafeRawBufferPointer(start: readback.contents(), count: byteCount))
-            if target.format == .bgra8Unorm {
-                for offset in stride(from: 0, to: byteCount, by: 4) {
-                    bytes.swapAt(offset, offset + 2)
-                }
-            }
-            return try PixelImage(width: target.width, height: target.height, bytes: bytes)
+            return try MetalBackend.image(from: readback, target: target)
         }
+    }
+
+    /// The pixels a blit left in `readback`, as RGBA8, top row first.
+    fileprivate static func image(from readback: MTLBuffer, target: RenderTarget) throws(EngineError) -> PixelImage {
+        let byteCount = target.width * target.height * 4
+        var bytes = [UInt8](UnsafeRawBufferPointer(start: readback.contents(), count: byteCount))
+        if target.format == .bgra8Unorm {
+            for offset in stride(from: 0, to: byteCount, by: 4) {
+                bytes.swapAt(offset, offset + 2)
+            }
+        }
+        return try PixelImage(width: target.width, height: target.height, bytes: bytes)
     }
 
     let device: MTLDevice
@@ -120,6 +125,7 @@ final class MetalBackend: GPUBackend {
         device: MTLDevice,
         restrictions: GPURestrictions,
         targetFormats: [PixelFormat] = PipelineKey.targetFormats,
+        idMap: Bool = false,
         functions: @escaping FunctionTable = { $0.functions }
     ) async throws(EngineError) -> PipelineWarmup {
         let library = try requireGPU("shader library") { try device.makeDefaultLibrary(bundle: Bundle.module) }
@@ -137,7 +143,7 @@ final class MetalBackend: GPUBackend {
             }
         }
         let capabilities = GPUCapabilities(features: features, maxTextureSide: side).restricted(by: restrictions)
-        let keys = PipelineKey.precompiled(layout: capabilities.passLayout, targetFormats: targetFormats)
+        let keys = PipelineKey.precompiled(layout: capabilities.passLayout, targetFormats: targetFormats, idMap: idMap)
             .filter { pipelines[$0] == nil }
         do {
             try await withThrowingTaskGroup(of: (PipelineKey, MTLRenderPipelineState, Bool).self) { group in
@@ -232,12 +238,20 @@ final class MetalBackend: GPUBackend {
     }
 
     private func encode(_ plan: FramePlan, target: RenderTarget) throws(EngineError) -> any SubmittedFrame {
-        let device = self.device
         let queue = self.queue
         let texture = try door.make(TexturePolicy.target(target), label: "render target")
         let commands = try requireGPU("command buffer") { queue.makeCommandBuffer() }
         try encode(plan, into: texture, format: target.format, commands: commands, instances: instanceBuffer(for: plan))
+        let readback = try self.readback(of: texture, target: target, commands: commands)
+        commands.commit()
+        return Submitted(commands: commands, readback: readback, target: target, plan: plan)
+    }
 
+    /// Encodes the blit of `texture` into a fresh shared buffer and returns the buffer.
+    private func readback(
+        of texture: MTLTexture, target: RenderTarget, commands: MTLCommandBuffer
+    ) throws(EngineError) -> MTLBuffer {
+        let device = self.device
         let rowBytes = target.width * 4
         let byteCount = rowBytes * target.height
         let readback = try requireGPU("readback buffer") {
@@ -250,8 +264,89 @@ final class MetalBackend: GPUBackend {
             to: readback, destinationOffset: 0, destinationBytesPerRow: rowBytes,
             destinationBytesPerImage: byteCount)
         blit.endEncoding()
-        commands.commit()
-        return Submitted(commands: commands, readback: readback, target: target, plan: plan)
+        return readback
+    }
+
+    /// A frame and its id image, from one plan and one command buffer (E-RPT-8): the frame as `submit` encodes
+    /// it, then the id pass, in which draw `i` writes `ids[i]` (24 bits, `IDColor`) wherever it owns the pixel.
+    /// The id pass is the same in both pass layouts and leaves `counters` as the frame set them. Both id
+    /// pipelines are looked up before anything is encoded: a renderer that was not asked for the id stage
+    /// refuses here, by the frozen set (E-PSO-1). `ids` holds one id per draw of the plan.
+    func capture(
+        _ plan: FramePlan, ids: [UInt32], target: RenderTarget
+    ) throws(EngineError) -> (image: PixelImage, ids: PixelImage) {
+        guard ids.count == plan.draws.count else {
+            throw .gpuFailure("id buffer: \(ids.count) ids for \(plan.draws.count) draws")
+        }
+        return try drained { () throws(EngineError) in
+            let device = self.device
+            let queue = self.queue
+            let solid = try pipeline(.ids(.solid, layout: passLayout))
+            let textured = try pipeline(.ids(.textured, layout: passLayout))
+            let idTarget = RenderTarget(width: target.width, height: target.height, format: .rgba8Unorm)
+            let texture = try door.make(TexturePolicy.target(target), label: "render target")
+            let idTexture = try door.make(TexturePolicy.target(idTarget), label: "id target")
+            let commands = try requireGPU("command buffer") { queue.makeCommandBuffer() }
+            let instances = try instanceBuffer(for: plan)
+            try encode(plan, into: texture, format: target.format, commands: commands, instances: instances)
+
+            let pass = MTLRenderPassDescriptor()
+            pass.colorAttachments[0].texture = idTexture
+            pass.colorAttachments[0].loadAction = .clear
+            pass.colorAttachments[0].storeAction = .store
+            pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+            // Made before the encoder, so a refusal leaves no encoder open. A plan with draws has ids.
+            var idBuffer: MTLBuffer?
+            if instances != nil {
+                idBuffer = try requireGPU("id buffer") {
+                    ids.withUnsafeBytes { bytes in
+                        bytes.baseAddress.flatMap { device.makeBuffer(bytes: $0, length: bytes.count, options: .storageModeShared) }
+                    }
+                }
+            }
+            let encoder = try requireGPU("id encoder") { commands.makeRenderCommandEncoder(descriptor: pass) }
+            if let instances, let idBuffer {
+                encoder.setVertexBuffer(instances, offset: 0, index: 0)
+                encoder.setFragmentBuffer(instances, offset: 0, index: 0)
+                encoder.setFragmentBuffer(idBuffer, offset: 0, index: 2)
+                var targetSize = SIMD2<Float>(Float(target.width), Float(target.height))
+                encoder.setVertexBytes(&targetSize, length: MemoryLayout<SIMD2<Float>>.stride, index: 1)
+                encoder.setFragmentSamplerState(nearest, index: 0)
+                encoder.setFragmentSamplerState(filtered, index: 1)
+                for batch in plan.batches {
+                    encoder.setRenderPipelineState(batch.textures.isEmpty ? solid : textured)
+                    if !batch.textures.isEmpty {
+                        // Every index of the array bound: the batch's pages, then its first page again. The
+                        // frame's encode has already refused a slot that is not a Metal page.
+                        let pages = batch.textures.map { (plan.table.slots[$0]?.page as? MetalPage)?.texture }
+                        let rest = [MTLTexture?](repeating: pages[0], count: FramePlan.textureSetCapacity - pages.count)
+                        encoder.setFragmentTextures(pages + rest, range: 0..<FramePlan.textureSetCapacity)
+                    }
+                    var stage = ShaderIDStage(blended: batch.blend == .premultipliedOver ? 1 : 0)
+                    encoder.setFragmentBytes(&stage, length: MemoryLayout<ShaderIDStage>.stride, index: 3)
+                    let first = batch.draws.lowerBound
+                    encoder.setVertexBufferOffset(first * MemoryLayout<FramePlan.Instance>.stride, index: 0)
+                    encoder.setFragmentBufferOffset(first * MemoryLayout<FramePlan.Instance>.stride, index: 0)
+                    encoder.setFragmentBufferOffset(first * MemoryLayout<UInt32>.stride, index: 2)
+                    encoder.drawPrimitives(
+                        type: .triangle, vertexStart: 0, vertexCount: FramePlan.verticesPerInstance,
+                        instanceCount: batch.draws.count)
+                }
+            }
+            encoder.endEncoding()
+            let readback = try self.readback(of: texture, target: target, commands: commands)
+            let idReadback = try self.readback(of: idTexture, target: idTarget, commands: commands)
+            commands.commit()
+            commands.waitUntilCompleted()
+            guard commands.status == .completed else {
+                // cov:allow - a committed command buffer cannot be made to fail from a test
+                throw .gpuFailure("command buffer: \(commands.error.map { "\($0)" } ?? "not completed")")
+            }
+            return (
+                try MetalBackend.image(from: readback, target: target),
+                try MetalBackend.image(from: idReadback, target: idTarget)
+            )
+        }
     }
 
     /// Encodes one frame into `target` (an offscreen texture or a drawable's), in this device's pass layout: one
@@ -392,6 +487,11 @@ final class MetalBackend: GPUBackend {
         }
         return descriptor
     }
+}
+
+/// `IDStage` in `Quad.metal`'s layout.
+struct ShaderIDStage {
+    var blended: UInt32
 }
 
 /// `FinalStage` in `Quad.metal`'s layout.

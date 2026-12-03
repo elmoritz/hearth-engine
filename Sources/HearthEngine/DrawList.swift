@@ -1,0 +1,213 @@
+/// What a frame draws, in draw order: every quad and every sprite of a description with what became of each of
+/// its layers, every draw with the four corners that are rasterised, and the batches that draw them (D17's draw
+/// list; the intended half of a frame report, E-RPT-3).
+///
+/// It is the plan's own recording (`FramePlan.Trace`) read beside the description, so it cannot disagree with
+/// what is drawn. Textures are named by `TextureID`, never by slot, and nothing of a device is in it: the same
+/// value comes out on any GPU and on none.
+package struct DrawList: Sendable, Hashable {
+    /// Where a drawable comes from: its index in `FrameDescription.quads` or `.sprites`.
+    package enum Source: Sendable, Hashable {
+        case quad(Int)
+        case sprite(Int)
+    }
+
+    /// Why a layer left no draw.
+    package enum Absence: String, Sendable, Hashable, CaseIterable {
+        /// The quad or the sprite has no area.
+        case noArea
+        /// Alpha times intensity left nothing of the layer.
+        case faded
+        /// A glow under a silhouette: no coverage to fill.
+        case glowUnderSilhouette
+        /// The texture is known and not resident, and the options draw nothing for it.
+        case notResident
+    }
+
+    /// What was drawn in place of a texture.
+    package enum Substitute: String, Sendable, Hashable, CaseIterable {
+        /// The colour the options name for a texture that is not resident.
+        case placeholder
+        /// `RenderOptions.fallbackColor`, for a texture or region the table does not know.
+        case fallback
+    }
+
+    package enum Outcome: Sendable, Hashable {
+        /// The layer is draw `draw` of `draws`.
+        case drawn(draw: Int, substitute: Substitute?)
+        case absent(Absence)
+    }
+
+    /// The rectangle of a page a draw samples, in texels: the whole page, a region or a cell.
+    package struct Shown: Sendable, Hashable {
+        package var texture: TextureID
+        package var x: Int
+        package var y: Int
+        package var width: Int
+        package var height: Int
+        package var pageWidth: Int
+        package var pageHeight: Int
+    }
+
+    /// One layer of a drawable as the description holds it, and what became of it. A quad is one surface layer.
+    package struct Layer: Sendable, Hashable {
+        package var fill: Quad.Fill
+        package var kind: SpriteLayer.Kind
+        package var intensity: Float
+        package var pose: SpriteLayer.Pose
+        package var outcome: Outcome
+    }
+
+    package struct Drawable: Sendable, Hashable {
+        package var source: Source
+        package var order: SpriteOrder?
+        package var rect: PixelRect
+        package var canvas: CanvasSize?
+        package var mirrorAxis: Float?
+        package var tint: RGBA8
+        package var alpha: Float
+        package var mode: Sprite.FillMode
+        package var layers: [Layer]
+    }
+
+    package struct Point: Sendable, Hashable {
+        package var x: Float
+        package var y: Float
+    }
+
+    package struct Draw: Sendable, Hashable {
+        /// Top-left, top-right, bottom-left, bottom-right in target pixels: the `Float`s that are rasterised.
+        package var corners: [Point]
+        package var blend: Quad.Blend
+        /// The index of its batch in `batches`.
+        package var batch: Int
+        /// What it samples; nil for a colour.
+        package var shown: Shown?
+        /// Its colour when it samples nothing: the fill's, or the substitute's.
+        package var color: RGBA8?
+    }
+
+    package struct Batch: Sendable, Hashable {
+        package var draws: Range<Int>
+        package var blend: Quad.Blend
+        /// Whether it uses the textured stage.
+        package var textured: Bool
+        /// Its pages in the order first used.
+        package var textures: [TextureID]
+    }
+
+    /// Quads in the order given, then sprites in draw order.
+    package var drawables: [Drawable]
+    package var draws: [Draw]
+    package var batches: [Batch]
+
+    /// The draw list of `frame` against what `textures` holds now, with no device: a plan against the pinned
+    /// table, at the largest target any device takes. Describing a frame is not a use: the library's LRU order
+    /// and what `purge(.unused)` keeps are untouched. Throws what a render of the frame would throw before any
+    /// GPU call.
+    package init(
+        frame: FrameDescription, target: RenderTarget, options: RenderOptions = RenderOptions(), textures: TextureLibrary
+    ) throws(EngineError) {
+        let plan = try FramePlan(frame: frame, target: target, options: options, table: textures.pin(), recording: true)
+        self.init(plan: plan, frame: frame)
+    }
+
+    /// The list of a plan built with `recording: true` from `frame`.
+    init(plan: FramePlan, frame: FrameDescription) {
+        let trace = plan.trace ?? FramePlan.Trace()  // cov:allow - both callers build the plan recording
+        var batchOf = [Int](repeating: 0, count: plan.draws.count)
+        for (index, batch) in plan.batches.enumerated() {
+            for draw in batch.draws {
+                batchOf[draw] = index
+            }
+        }
+        var draws = plan.draws.indices.map { index -> Draw in
+            let place = plan.places[index]
+            var color: RGBA8?
+            if case .color(let value) = plan.draws[index].source {
+                color = value
+            }
+            return Draw(
+                corners: [place.topLeft, place.topRight, place.bottomLeft, place.bottomRight].map { Point(x: $0.x, y: $0.y) },
+                blend: plan.draws[index].blend, batch: batchOf[index], shown: nil, color: color)
+        }
+        func outcome(_ traced: FramePlan.Trace.Outcome) -> Outcome {
+            switch traced {
+            case .absent(let reason):
+                return .absent(reason)
+            case .drawn(let draw, let shown, let substitute):
+                if let shown {
+                    draws[draw].shown = Shown(
+                        texture: plan.table.ids[shown.slot], x: shown.x, y: shown.y, width: shown.width,
+                        height: shown.height, pageWidth: shown.pageWidth, pageHeight: shown.pageHeight)
+                }
+                return .drawn(draw: draw, substitute: substitute)
+            }
+        }
+        var drawables = [Drawable]()
+        for (index, (quad, traced)) in zip(frame.quads, trace.quads).enumerated() {
+            let layer = Layer(fill: quad.fill, kind: .surface, intensity: 1, pose: .rest, outcome: outcome(traced))
+            drawables.append(Drawable(
+                source: .quad(index), order: nil, rect: quad.rect, canvas: nil, mirrorAxis: nil, tint: .white, alpha: 1,
+                mode: .plain, layers: [layer]))
+        }
+        for (span, outcomes) in zip(plan.sprites, trace.sprites) {
+            let sprite = frame.sprites[span.sprite]
+            var layers = [Layer]()
+            var place = 0
+            sprite.eachLayer { layer in
+                layers.append(Layer(
+                    fill: layer.fill, kind: layer.kind, intensity: layer.intensity, pose: layer.pose,
+                    outcome: outcome(outcomes[place])))
+                place += 1
+            }
+            drawables.append(Drawable(
+                source: .sprite(span.sprite), order: sprite.order, rect: sprite.rect, canvas: sprite.canvas,
+                mirrorAxis: sprite.mirrorAxis, tint: sprite.tint, alpha: sprite.alpha, mode: sprite.mode, layers: layers))
+        }
+        self.drawables = drawables
+        self.draws = draws
+        batches = plan.batches.map { batch in
+            Batch(
+                draws: batch.draws, blend: batch.blend, textured: batch.stage == .textured,
+                textures: batch.textures.map { plan.table.ids[$0] })
+        }
+    }
+
+    /// The id of each draw's drawable in an id map: its drawable's place in `drawables` plus 1, since 0 is
+    /// "nothing here". One per draw, in draw order.
+    package var mapIDs: [UInt32] {
+        var ids = [UInt32](repeating: 0, count: draws.count)
+        for (index, drawable) in drawables.enumerated() {
+            for layer in drawable.layers {
+                if case .drawn(let draw, _) = layer.outcome {
+                    ids[draw] = UInt32(index + 1)
+                }
+            }
+        }
+        return ids
+    }
+}
+
+/// How a drawable's id is written into the id image: 24 bits in red (low), green and blue, alpha 255. 0 is a
+/// pixel nothing covers, which reads back as the cleared `(0, 0, 0, 0)`.
+package enum IDColor {
+    /// The largest id an id image holds.
+    package static let maximum = 0xFF_FFFF
+
+    /// The colour of `id`, or nil outside `1...maximum`.
+    package static func color(of id: Int) -> RGBA8? {
+        guard id >= 1, id <= maximum else { return nil }
+        return RGBA8(UInt8(id & 0xFF), UInt8((id >> 8) & 0xFF), UInt8((id >> 16) & 0xFF), 255)
+    }
+
+    /// The id a pixel of an id image holds; 0 for a cleared one.
+    package static func id(of color: RGBA8) -> Int {
+        Int(color.r) | Int(color.g) << 8 | Int(color.b) << 16
+    }
+
+    /// Refuses a frame with more drawables than ids, before any GPU call.
+    static func check(drawables: Int) throws(EngineError) {
+        guard drawables <= maximum else { throw .idMapOverflow(drawables: drawables, limit: maximum) }
+    }
+}

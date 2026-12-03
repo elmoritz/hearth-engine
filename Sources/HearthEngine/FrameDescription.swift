@@ -515,6 +515,12 @@ public struct RenderOptions: Sendable, Hashable {
         /// A sprite's id and part decide between equal depths (E-SORT-2). Off only in that test's control, where
         /// tied sprites keep the order they were submitted in.
         var orderTieBreak = true
+        /// In a capture, draw `i` writes the id of draw `i + idShift` (E-RPT-8). Not 0 only in the control of
+        /// "the id map names the drawable the image shows": every id stays in the legend, on the wrong pixels.
+        var idShift = 0
+        /// Added to every id a capture writes (E-RPT-8). Not 0 only in the control of "every id in the map has
+        /// a report entry".
+        var idOffset: UInt32 = 0
     }
 
     /// Applies to unknown textures and unknown regions.

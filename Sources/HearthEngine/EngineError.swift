@@ -92,9 +92,13 @@ public enum EngineError: Error, Sendable, Equatable, CustomStringConvertible {
     /// The sprite at this index of the frame cannot be drawn: a value that is not finite, or slots that do not
     /// resolve (E-BLEND-6).
     case invalidSprite(index: Int, SpriteFault)
+    /// A frame captured with its id map holds more drawables than the map has ids for (24 bits).
+    case idMapOverflow(drawables: Int, limit: Int)
 
     public var description: String {
         switch self {
+        case .idMapOverflow(let drawables, let limit):
+            "\(drawables) drawables; an id map holds \(limit)"
         case .noDevice:
             "no Metal device"
         case .missingTexture(let id):
