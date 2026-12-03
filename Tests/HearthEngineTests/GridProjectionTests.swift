@@ -515,6 +515,14 @@ import Testing
         #expect(grid.tileBounds(LatticePoint(i: 2, j: 3)) == WorldRect(minX: 64, minY: 96, maxX: 96, maxY: 128))
         #expect(grid.tileBounds(LatticePoint(i: 2, j: 3), padding: GridPadding(maxHeight: 2, left: 1, right: 2, top: 3, bottom: 4))
             == WorldRect(minX: 63, minY: 61, maxX: 98, maxY: 132))
+        // A height vector that leans: the box grows on the side it leans to, and on no other.
+        let right = try GridProjection(i: WorldVector(x: 32, y: 0), j: WorldVector(x: 0, y: 32), k: WorldVector(x: 5, y: 16))
+        #expect(right.tileBounds(LatticePoint(i: 0, j: 0), padding: GridPadding(maxHeight: 2)) == WorldRect(minX: 0, minY: 0, maxX: 42, maxY: 64))
+        let left = try GridProjection(i: WorldVector(x: 32, y: 0), j: WorldVector(x: 0, y: 32), k: WorldVector(x: -5, y: -16))
+        #expect(left.tileBounds(LatticePoint(i: 0, j: 0), padding: GridPadding(maxHeight: 2)) == WorldRect(minX: -10, minY: -32, maxX: 32, maxY: 32))
+        // Tiles that sink below the ground reach the other way.
+        #expect(grid.tileBounds(LatticePoint(i: 0, j: 0), padding: GridPadding(maxHeight: -1)) == WorldRect(minX: 0, minY: 0, maxX: 32, maxY: 48))
+        #expect(try rows(right, WorldRect(minX: 33, minY: 65, maxX: 40, maxY: 70), GridPadding(maxHeight: 2)) == square(0...1, 1...2))
         // The (48, 28) diamond: a point at the centre of tile (0, 0) touches the boxes of its four edge neighbours.
         let diamond = try CorpusProjection.diamond48x28.grid()
         #expect(diamond.tileBounds(LatticePoint(i: 0, j: 0)) == WorldRect(minX: -24, minY: 0, maxX: 24, maxY: 28))

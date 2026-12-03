@@ -126,10 +126,30 @@
    "unit": "binds",
    "value": 21.0
   },
+  "grid.range.tiles.diamond2to1": {
+   "kind": "count",
+   "unit": "tiles",
+   "value": 457.0
+  },
+  "grid.range.tiles.diamond48x28": {
+   "kind": "count",
+   "unit": "tiles",
+   "value": 725.0
+  },
+  "grid.range.tiles.orthogonal": {
+   "kind": "count",
+   "unit": "tiles",
+   "value": 434.0
+  },
   "loop.jump-frame-ratio": {
    "kind": "time",
    "unit": "ratio",
-   "value": 1.0394514800680328
+   "value": 1.0009296548749242
+  },
+  "plan.allocations_per_1000_grid_sprites": {
+   "kind": "count",
+   "unit": "allocations",
+   "value": 0.0
   },
   "plan.allocations_per_1000_quads": {
    "kind": "count",
