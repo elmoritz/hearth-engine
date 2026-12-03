@@ -1,0 +1,389 @@
+/// A point of the world a frame is drawn in, or a vector between two of them: target pixels, y down, in `Double`.
+public struct WorldPoint: Sendable, Hashable {
+    public var x: Double
+    public var y: Double
+
+    public init(x: Double, y: Double) {
+        self.x = x
+        self.y = y
+    }
+
+    public static let zero = WorldPoint(x: 0, y: 0)
+}
+
+/// A vector of the world: what one step along a grid axis moves a point by.
+public typealias WorldVector = WorldPoint
+
+/// A position on a grid: `i` and `j` along its two axes, in tiles, and `h` in height units above the ground.
+public struct GridPoint: Sendable, Hashable {
+    public var i: Double
+    public var j: Double
+    public var h: Double
+
+    public init(i: Double, j: Double, h: Double = 0) {
+        self.i = i
+        self.j = j
+        self.h = h
+    }
+}
+
+/// A point of the integer lattice: a tile, named by the lattice point its outline starts from, or a vertex.
+public struct LatticePoint: Sendable, Hashable {
+    public var i: Int
+    public var j: Int
+
+    public init(i: Int, j: Int) {
+        self.i = i
+        self.j = j
+    }
+
+    /// The tile at `column` and `row` of a staggered map: rows half a tile height apart, every odd row half a
+    /// tile to the right. A staggered map is the diamond lattice under another addressing, so it needs no
+    /// projection of its own. Exact for every `Int`: the arithmetic wraps and never traps.
+    public init(staggeredColumn column: Int, row: Int) {
+        // i + j is the row, i - j twice the column plus the row's parity.
+        i = column &+ (row >> 1) &+ (row & 1)
+        j = row &- i
+    }
+
+    /// The staggered address of this tile: the inverse of `init(staggeredColumn:row:)`.
+    public var staggered: (column: Int, row: Int) {
+        let row = i &+ j
+        return (i &- (row >> 1) &- (row & 1), row)
+    }
+}
+
+/// What is wrong with a grid value (`EngineError.invalidGrid`).
+public enum GridFault: Error, Sendable, Equatable, CustomStringConvertible {
+    /// A number is NaN or infinite. The text names it: `i.x`, `k.y`, `origin.x`, `rect.minX`, `padding.maxHeight`.
+    case valueNotFinite(String)
+    /// The axes `i` and `j` do not span the plane: one is zero, they are parallel, or their area is past a `Double`.
+    case axesParallel
+    /// The tile outline has fewer than three vertices.
+    case outlineTooShort(vertices: Int)
+
+    public var description: String {
+        switch self {
+        case .valueNotFinite(let what): "its \(what) is not finite"
+        case .axesParallel: "its axes i and j do not span the plane"
+        case .outlineTooShort(let vertices): "a tile outline of \(vertices) vertices is not a polygon"
+        }
+    }
+}
+
+/// A rectangle of the world, edges included: what a camera shows, or the box around a tile.
+public struct WorldRect: Sendable, Hashable {
+    public var minX: Double
+    public var minY: Double
+    public var maxX: Double
+    public var maxY: Double
+
+    public init(minX: Double, minY: Double, maxX: Double, maxY: Double) {
+        self.minX = minX
+        self.minY = minY
+        self.maxX = maxX
+        self.maxY = maxY
+    }
+
+    public init(x: Double, y: Double, width: Double, height: Double) {
+        self.init(minX: x, minY: y, maxX: x + width, maxY: y + height)
+    }
+
+    /// Whether the two rectangles share a point. Edges count: rectangles that only touch intersect.
+    public func intersects(_ other: WorldRect) -> Bool {
+        minX <= other.maxX && maxX >= other.minX && minY <= other.maxY && maxY >= other.minY
+    }
+}
+
+/// How far what stands on a tile reaches past the tile's outline (E-GRID-4): up to `maxHeight` height units
+/// along the projection's `k`, and a sprite's overhang in world units on each side.
+public struct GridPadding: Sendable, Hashable {
+    public var maxHeight: Double
+    public var left: Double
+    public var right: Double
+    public var top: Double
+    public var bottom: Double
+
+    public init(maxHeight: Double = 0, left: Double = 0, right: Double = 0, top: Double = 0, bottom: Double = 0) {
+        self.maxHeight = maxHeight
+        self.left = left
+        self.right = right
+        self.top = top
+        self.bottom = bottom
+    }
+
+    public static let none = GridPadding()
+}
+
+/// The extent of a map in tiles. Each end is clamped to `-limit...limit`: past 2^52 a `Double` no longer tells
+/// one tile from the next.
+public struct GridBounds: Sendable, Hashable {
+    public static let limit = 1 << 52
+
+    public let i: ClosedRange<Int>
+    public let j: ClosedRange<Int>
+
+    public init(i: ClosedRange<Int>, j: ClosedRange<Int>) {
+        self.i = i.clamped(to: -GridBounds.limit...GridBounds.limit)
+        self.j = j.clamped(to: -GridBounds.limit...GridBounds.limit)
+    }
+}
+
+/// A set of tiles as one run of `i` per row `j`: the tiles a camera shows (E-GRID-4). Rows ascend and none is empty.
+public struct GridRange: Sendable, Hashable {
+    public struct Row: Sendable, Hashable {
+        public var j: Int
+        public var i: ClosedRange<Int>
+
+        public init(j: Int, i: ClosedRange<Int>) {
+            self.j = j
+            self.i = i
+        }
+    }
+
+    public var rows: [Row]
+
+    public init(rows: [Row] = []) {
+        self.rows = rows
+    }
+
+    /// How many tiles the range holds.
+    public var count: Int {
+        rows.reduce(0) { $0 + $1.i.count }
+    }
+
+    public func contains(_ tile: LatticePoint) -> Bool {
+        rows.contains { $0.j == tile.j && $0.i.contains(tile.i) }
+    }
+}
+
+/// The grid a scene is laid out on (D12): what one step along each grid axis and one unit of height move a point
+/// by on screen, and the outline of a tile.
+///
+/// A pure value. It maps grid positions to world points and back, gives every tile its outline, says which
+/// tiles a camera shows and how far along the view direction a position is. Tile layers, the default depth key,
+/// picking and culling read it; a frame that has none never reaches any of it.
+///
+/// A projection that exists is usable: the initialiser refuses numbers that are not finite, axes that do not span
+/// the plane and an outline that is no polygon, so the inverse always exists. v1 covers parallelogram tiles: a
+/// diamond at any ratio (`diamond`), an orthogonal grid (`orthogonal`), any sheared lattice, and a staggered map
+/// through `LatticePoint(staggeredColumn:row:)`.
+public struct GridProjection: Sendable, Hashable {
+    /// The outline of a parallelogram tile: the unit cell of the lattice.
+    public static let parallelogram = [
+        LatticePoint(i: 0, j: 0), LatticePoint(i: 1, j: 0), LatticePoint(i: 1, j: 1), LatticePoint(i: 0, j: 1),
+    ]
+
+    /// What one tile along the first grid axis moves a point by.
+    public let i: WorldVector
+    /// What one tile along the second grid axis moves a point by.
+    public let j: WorldVector
+    /// What one unit of height moves a point by: up the screen in an isometric view, zero in a flat one.
+    public let k: WorldVector
+    /// Where grid (0, 0, 0) is.
+    public let origin: WorldPoint
+    /// The tile as a polygon in lattice coordinates, relative to the tile's own lattice point.
+    public let outline: [LatticePoint]
+
+    public init(
+        i: WorldVector, j: WorldVector, k: WorldVector = .zero, origin: WorldPoint = .zero,
+        outline: [LatticePoint] = GridProjection.parallelogram
+    ) throws(EngineError) {
+        let values = [
+            ("i.x", i.x), ("i.y", i.y), ("j.x", j.x), ("j.y", j.y), ("k.x", k.x), ("k.y", k.y), ("origin.x", origin.x),
+            ("origin.y", origin.y),
+        ]
+        for (name, value) in values where !value.isFinite {
+            throw .invalidGrid(.valueNotFinite(name))
+        }
+        let area = i.x * j.y - i.y * j.x
+        guard area != 0, area.isFinite else { throw .invalidGrid(.axesParallel) }
+        guard outline.count >= 3 else { throw .invalidGrid(.outlineTooShort(vertices: outline.count)) }
+        self.i = i
+        self.j = j
+        self.k = k
+        self.origin = origin
+        self.outline = outline
+    }
+
+    /// A diamond lattice: tiles `tileWidth` wide and `tileHeight` high on screen, `i` running down to the right
+    /// and `j` down to the left, one unit of height `step` straight up.
+    public static func diamond(
+        tileWidth: Double, tileHeight: Double, step: Double = 0, origin: WorldPoint = .zero
+    ) throws(EngineError) -> GridProjection {
+        try GridProjection(
+            i: WorldVector(x: tileWidth / 2, y: tileHeight / 2), j: WorldVector(x: -tileWidth / 2, y: tileHeight / 2),
+            k: WorldVector(x: 0, y: -step), origin: origin)
+    }
+
+    /// An orthogonal lattice of square cells: `i` to the right, `j` down, one unit of height `step` straight up.
+    public static func orthogonal(cell: Double, step: Double = 0, origin: WorldPoint = .zero) throws(EngineError) -> GridProjection {
+        try GridProjection(
+            i: WorldVector(x: cell, y: 0), j: WorldVector(x: 0, y: cell), k: WorldVector(x: 0, y: -step), origin: origin)
+    }
+
+    /// The area of one tile, signed: negative for a lattice that is mirrored.
+    private var area: Double { i.x * j.y - i.y * j.x }
+
+    // MARK: Positions
+
+    /// Where a grid position is in the world (E-GRID-1). Each coordinate is one sum of three products, and each
+    /// product and sum rounds monotonically: a greater `i` never gives a lesser coordinate along a rising axis.
+    public func worldPoint(of point: GridPoint) -> WorldPoint {
+        WorldPoint(
+            x: origin.x + (point.i * i.x + point.j * j.x + point.h * k.x),
+            y: origin.y + (point.i * i.y + point.j * j.y + point.h * k.y))
+    }
+
+    /// Where a lattice point is in the world: the one transform every tile vertex goes through (E-GRID-2).
+    public func worldPoint(of lattice: LatticePoint) -> WorldPoint {
+        worldPoint(of: GridPoint(i: Double(lattice.i), j: Double(lattice.j), h: 0))
+    }
+
+    /// The grid position that lies at `world` on the plane of height `height`: the exact inverse of
+    /// `worldPoint(of:)` on that plane (E-GRID-1).
+    public func gridPoint(at world: WorldPoint, height: Double = 0) -> GridPoint {
+        let x = world.x - origin.x - height * k.x
+        let y = world.y - origin.y - height * k.y
+        return GridPoint(i: (x * j.y - y * j.x) / area, j: (y * i.x - x * i.y) / area, h: height)
+    }
+
+    /// The vertices of `tile` in the world, in the outline's order. A vertex is the tile's lattice point plus
+    /// the outline's, added as integers and then projected, so two tiles that share a vertex compute it from the
+    /// same integers and get the same bits (E-GRID-2, D7). The sum wraps at the ends of `Int` and never traps.
+    public func tileOutline(_ tile: LatticePoint) -> [WorldPoint] {
+        outline.map { worldPoint(of: LatticePoint(i: tile.i &+ $0.i, j: tile.j &+ $0.j)) }
+    }
+
+    /// `rect` moved by where `point` is: the rectangle of a sprite placed at a grid position (E-GRID-3). The one
+    /// place a grid point becomes target pixels: the sum is taken in `Double` and narrowed once.
+    public func placed(_ rect: PixelRect, at point: GridPoint) -> PixelRect {
+        let world = worldPoint(of: point)
+        return PixelRect(
+            x: Float(Double(rect.x) + world.x), y: Float(Double(rect.y) + world.y), width: rect.width, height: rect.height)
+    }
+
+    // MARK: Depth
+
+    /// How far along the view direction a position is, the greater the nearer the viewer (E-GRID-5).
+    ///
+    /// The view direction is the grid direction that projects to nothing: with `k = a*i + b*j`, a step of
+    /// (-a, -b, 1) moves no point on screen. The viewer is on its +h side, so `depth = h - a*i - b*j`: on the
+    /// (48, 28) diamond with `k` 14 points up, `i / 2 + j / 2 + h`. A flat projection (`k` zero) gives `h`.
+    public func depth(of point: GridPoint) -> Double {
+        let a = (k.x * j.y - k.y * j.x) / area
+        let b = (k.y * i.x - k.x * i.y) / area
+        return point.h - a * point.i - b * point.j
+    }
+
+    // MARK: Culling
+
+    /// The box around `tile` and what stands on it: its outline, raised by up to `padding.maxHeight` and widened
+    /// by the overhang (E-GRID-4). It is the tile's lattice point in the world plus one extent every tile shares.
+    public func tileBounds(_ tile: LatticePoint, padding: GridPadding = .none) -> WorldRect {
+        bounds(at: worldPoint(of: tile), extent(padding))
+    }
+
+    private func bounds(at anchor: WorldPoint, _ extent: WorldRect) -> WorldRect {
+        WorldRect(
+            minX: anchor.x + extent.minX, minY: anchor.y + extent.minY, maxX: anchor.x + extent.maxX,
+            maxY: anchor.y + extent.maxY)
+    }
+
+    /// The padded box of a tile relative to its lattice point.
+    private func extent(_ padding: GridPadding) -> WorldRect {
+        var box = WorldRect(minX: .infinity, minY: .infinity, maxX: -.infinity, maxY: -.infinity)
+        for vertex in outline {
+            let x = Double(vertex.i) * i.x + Double(vertex.j) * j.x
+            let y = Double(vertex.i) * i.y + Double(vertex.j) * j.y
+            box = WorldRect(minX: min(box.minX, x), minY: min(box.minY, y), maxX: max(box.maxX, x), maxY: max(box.maxY, y))
+        }
+        let lift = WorldVector(x: padding.maxHeight * k.x, y: padding.maxHeight * k.y)
+        return WorldRect(
+            minX: min(box.minX, box.minX + lift.x) - padding.left, minY: min(box.minY, box.minY + lift.y) - padding.top,
+            maxX: max(box.maxX, box.maxX + lift.x) + padding.right, maxY: max(box.maxY, box.maxY + lift.y) + padding.bottom)
+    }
+
+    /// The tiles of `bounds` a camera showing `rect` has to draw: exactly those whose `tileBounds` with this
+    /// padding intersect the rectangle, edges included, so no tile is missing and none is extra (E-GRID-4).
+    ///
+    /// Each row's run is found on that predicate itself, by binary search: along a row a tile's box moves
+    /// monotonically with `i`, rounding included, so the tiles that intersect are one run. Only the rows to look
+    /// at come from the inverse (the rectangle's corners, widened by a row), which holds while the inverse is
+    /// good to a tile: any projection and coordinates whose products stay far inside a `Double`.
+    ///
+    /// Throws `invalidGrid(.valueNotFinite)` for a rectangle or a padding that is not finite.
+    public func visibleTiles(
+        in rect: WorldRect, padding: GridPadding = .none, within bounds: GridBounds
+    ) throws(EngineError) -> GridRange {
+        let values = [
+            ("rect.minX", rect.minX), ("rect.minY", rect.minY), ("rect.maxX", rect.maxX), ("rect.maxY", rect.maxY),
+            ("padding.maxHeight", padding.maxHeight), ("padding.left", padding.left), ("padding.right", padding.right),
+            ("padding.top", padding.top), ("padding.bottom", padding.bottom),
+        ]
+        for (name, value) in values where !value.isFinite {
+            throw .invalidGrid(.valueNotFinite(name))
+        }
+        let extent = extent(padding)
+        // A tile intersects when its lattice point lies in the rectangle grown by the extent; the rows of that
+        // rectangle's corners bound the rows to look at.
+        var low = Double.infinity
+        var high = -Double.infinity
+        for x in [rect.minX - extent.maxX, rect.maxX - extent.minX] {
+            for y in [rect.minY - extent.maxY, rect.maxY - extent.minY] {
+                let row = gridPoint(at: WorldPoint(x: x, y: y)).j
+                low = min(low, row)
+                high = max(high, row)
+            }
+        }
+        let first = GridProjection.clamped(low.rounded(.down) - 1, to: bounds.j)
+        let last = GridProjection.clamped(high.rounded(.up) + 1, to: bounds.j)
+        var rows = [GridRange.Row]()
+        guard first <= last else { return GridRange(rows: rows) }
+        for j in first...last {
+            func box(_ i: Int) -> WorldRect {
+                self.bounds(at: worldPoint(of: LatticePoint(i: i, j: j)), extent)
+            }
+            // Along the row x rises with i or falls with it, and so does y: each constraint is a prefix or a
+            // suffix of the row, and the run is what the four leave.
+            let risingX = self.i.x >= 0
+            let risingY = self.i.y >= 0
+            let starts = [
+                GridProjection.first(in: bounds.i) { risingX ? box($0).maxX >= rect.minX : box($0).minX <= rect.maxX },
+                GridProjection.first(in: bounds.i) { risingY ? box($0).maxY >= rect.minY : box($0).minY <= rect.maxY },
+            ]
+            let ends = [
+                GridProjection.first(in: bounds.i) { risingX ? box($0).minX > rect.maxX : box($0).maxX < rect.minX },
+                GridProjection.first(in: bounds.i) { risingY ? box($0).minY > rect.maxY : box($0).maxY < rect.minY },
+            ]
+            let start = max(starts[0], starts[1])
+            let end = min(ends[0], ends[1]) - 1
+            if start <= end {
+                rows.append(GridRange.Row(j: j, i: start...end))
+            }
+        }
+        return GridRange(rows: rows)
+    }
+
+    /// `value` as an `Int` of `range`: the nearest end for a value outside it, the lower end for NaN.
+    static func clamped(_ value: Double, to range: ClosedRange<Int>) -> Int {
+        if value >= Double(range.upperBound) { return range.upperBound }
+        return value > Double(range.lowerBound) ? Int(value) : range.lowerBound
+    }
+
+    /// The first index of `range` at which `predicate` holds, for a predicate that is false and then true along
+    /// it; one past the range when it holds nowhere.
+    static func first(in range: ClosedRange<Int>, where predicate: (Int) -> Bool) -> Int {
+        var low = range.lowerBound
+        var high = range.upperBound + 1
+        while low < high {
+            let middle = low + (high - low) / 2
+            if predicate(middle) {
+                high = middle
+            } else {
+                low = middle + 1
+            }
+        }
+        return low
+    }
+}

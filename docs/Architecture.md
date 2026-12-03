@@ -89,6 +89,22 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   tint, alpha, mode and order are its sprite's (E-RIG-3). The engine draws `rig.sprite` and knows no rig; no
   limit on the number of layers (a rig of more pages than the bound set holds is two draws). A layer's cell is
   `SpriteLayer.Pose.cell(column:count:row:rows:)`, one row by default.
+- **`GridProjection.swift`** (HE-22, D12): the grid as a pure value. `GridProjection` holds what one tile along
+  `i` and along `j` and one unit of height (`k`) move a point by, an `origin` and the tile `outline` as a polygon
+  in integer lattice coordinates; every stored value is a `let` and the initialiser refuses numbers that are not
+  finite, axes that do not span the plane and an outline of fewer than three vertices (`invalidGrid`, a
+  `GridFault`), so a projection that exists has an inverse. World points are `Double` (`WorldPoint`): the world is
+  the frame's own plane, target pixels, and a pan is the projection's `origin`. `worldPoint(of:)` and
+  `gridPoint(at:height:)` are the map and its exact inverse on a height plane (E-GRID-1). `tileOutline` adds a
+  tile's lattice point and the outline's as integers and puts the sum through the one transform, so the vertices
+  two tiles share have the same bits (E-GRID-2, D7 for any parallelogram). A staggered map is the diamond lattice
+  under another addressing (`LatticePoint(staggeredColumn:row:)`). `depth(of:)` is the coordinate along the view
+  direction, the grid direction that projects to nothing, with the viewer on the +h side: `h - a*i - b*j` for
+  `k = a*i + b*j` (E-GRID-5). `visibleTiles(in:padding:within:)` is the culling range: exactly the tiles of a
+  `GridBounds` whose `tileBounds` (outline, raised by `GridPadding.maxHeight`, widened by the overhang) intersect
+  a `WorldRect`, edges included, as one run of `i` per row (`GridRange`). The runs are found by binary search on
+  that predicate itself, which is monotone along a row under rounding; the inverse only bounds the rows
+  (E-GRID-4). The engine has no camera type: a camera is the world rectangle the screen shows.
 - **`PartMotion.swift`**: `PartMotion`, how a part moves, as pure maths from an `EngineTime` to a pose: `spin`
   (`speed * t`, the one product, so exact, E-XF-2), `sway` (`amplitude * sin(2π(t / period + phase))`, the time
   wrapped into the period first, E-XF-3) and `frames` (a flipbook's column, `EngineTime.frameIndex` at
@@ -445,6 +461,12 @@ Inside `HearthHarness`:
 - `PartMotion`: `.spin(degreesPerSecond:)`, `.sway(amplitudeDegrees:period:phase:)`, `.frames(count:period:)`;
   `angle(at:)`, `column(at:)`, `scaled(amplitude:)` and `pose(at:pivot:)`, which gives the `SpriteLayer.Pose` of a
   layer that moves this way at an `EngineTime`.
+- `GridProjection` (`i`, `j`, `k`, `origin`, `outline`; `init(i:j:k:origin:outline:)`, `diamond`, `orthogonal`,
+  `parallelogram`; `worldPoint(of:)` for a `GridPoint` and for a `LatticePoint`, `gridPoint(at:height:)`,
+  `tileOutline(_:)`, `placed(_:at:)`, `depth(of:)`, `tileBounds(_:padding:)`, `visibleTiles(in:padding:within:)`)
+  with `WorldPoint` (`WorldVector`), `GridPoint`, `LatticePoint` (`init(staggeredColumn:row:)`, `staggered`),
+  `WorldRect` (`intersects`), `GridPadding`, `GridBounds`, `GridRange` (`rows`, `count`, `contains`) and
+  `GridFault` (`valueNotFinite`, `axesParallel`, `outlineTooShort`).
 - `SRGB` (`linear(fromEncoded:)`, `encoded(fromLinear:)`, `linear(fromByte:)`, `byte(fromLinear:)`) and
   `RGBA8.premultiplied()`, which turns a straight colour into the form the engine composites.
 - `RenderTarget` (size and `PixelFormat`), `RenderOptions` (`missingTexture`: throw, the default, or draw the
@@ -469,7 +491,7 @@ Inside `HearthHarness`:
   `invalidQuad`, `opaqueAfterBlended`, `textureTooLarge`, `gpuFailure`, `malformedContainer`, `texturePageTooLarge`,
   `textureOverBudget`, `missingRegion`, `textureDescriptorRefused`, `unreadableAsset`, `unsupportedTextureEncoding`,
   `invalidSceneFile(path:reason:)`, `unsupportedSceneVersion`, `invalidSprite(index:_:)`,
-  `idMapOverflow(drawables:limit:)`. Every throwing function is `throws(EngineError)`.
+  `idMapOverflow(drawables:limit:)`, `invalidGrid(_:)`. Every throwing function is `throws(EngineError)`.
 
 At `package` access, for the harness and not for a consumer (HE-27): `DrawList`, `IDColor`, `FrameCapture` and
 `OffscreenRenderer.capture(_:target:options:)` with `OffscreenRenderer.init(device:restrictions:textureBudget:idMap:)`,

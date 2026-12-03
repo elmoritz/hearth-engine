@@ -94,9 +94,13 @@ public enum EngineError: Error, Sendable, Equatable, CustomStringConvertible {
     case invalidSprite(index: Int, SpriteFault)
     /// A frame captured with its id map holds more drawables than the map has ids for (24 bits).
     case idMapOverflow(drawables: Int, limit: Int)
+    /// A grid projection that cannot exist, or a camera or padding handed to one that is not finite (E-GRID-1, -4).
+    case invalidGrid(GridFault)
 
     public var description: String {
         switch self {
+        case .invalidGrid(let fault):
+            "invalid grid: \(fault)"
         case .idMapOverflow(let drawables, let limit):
             "\(drawables) drawables; an id map holds \(limit)"
         case .noDevice:

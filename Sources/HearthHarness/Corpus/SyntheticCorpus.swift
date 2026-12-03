@@ -25,6 +25,30 @@ public enum CorpusProjection: String, Sendable, CaseIterable {
         }
     }
 
+    /// What one tile along the first grid axis moves a point by, in pixels. The three vectors are integers, so
+    /// the corpus draws on the projection with integer arithmetic.
+    public var axisI: (x: Int, y: Int) {
+        self == .orthogonal ? (tileWidth, 0) : (tileWidth / 2, tileHeight / 2)
+    }
+
+    /// What one tile along the second grid axis moves a point by.
+    public var axisJ: (x: Int, y: Int) {
+        self == .orthogonal ? (0, tileHeight) : (-tileWidth / 2, tileHeight / 2)
+    }
+
+    /// What one unit of height moves a point by: half a tile height straight up. The catalogue fixes no height
+    /// vector for the test projections; this is the one every grid test uses (HE-22).
+    public var axisK: (x: Int, y: Int) {
+        (0, -tileHeight / 2)
+    }
+
+    /// The projection as the engine's value (D12), built from the same three vectors.
+    public func grid(origin: WorldPoint = .zero) throws(EngineError) -> GridProjection {
+        try GridProjection(
+            i: WorldVector(x: Double(axisI.x), y: Double(axisI.y)), j: WorldVector(x: Double(axisJ.x), y: Double(axisJ.y)),
+            k: WorldVector(x: Double(axisK.x), y: Double(axisK.y)), origin: origin)
+    }
+
     /// Whether the centre of pixel (`x`, `y`) lies inside the tile's footprint.
     public func covers(x: Int, y: Int) -> Bool {
         let w = tileWidth
