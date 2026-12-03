@@ -104,6 +104,14 @@ step. A receipt with a skip, a failure or no GPU is incomplete and is rejected, 
 of the ticket did not pass. An unapproved reference does not make a receipt incomplete: the step lists it as a
 warning (`summary.json`: `receipt.unapproved`), because a candidate lands and waits for the owner (below).
 
+The ids a ticket's run is held to are derived in that run, at its head (E-GATE-3, HE-83): the `trace` step reads
+the ticket's *Must pass* as it is now and the catalogue in the checkout, and keeps what it judged in
+`<run>/ids.txt` (`<id> local`, `device` or `unknown` per line), which is the list the `receipt` step requires. So
+a row the ticket's own branch adds counts and needs its test, an id named outside parentheses that is not a row
+fails both steps and is named, and an id in a parenthesised aside stays an aside. A ticket the tracker does not
+return fails the trace: the gate has no older list to fall back on. `.build/tickets/HE-N-ids.txt` is what the
+brief saw when it was written, for reading only.
+
 ## What the owner decides
 
 - **Reference images** (D22 rule 1). An agent never approves one. A ticket that adds or changes a stored reference

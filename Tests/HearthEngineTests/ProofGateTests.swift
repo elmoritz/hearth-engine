@@ -27,7 +27,9 @@ import Testing
         let end = try #require(gate.range(of: "\n\n\n", range: step.upperBound..<gate.endIndex))
         let body = gate[step.upperBound..<end.lowerBound]
         #expect(body.contains("receipt_command(binary, r.dir, r.head, r.tree, ids)"))
-        #expect(body.contains("\"HE-%s-ids.txt\" % r.ticket"))
+        // The ticket's ids are the ones the trace of the same run judged at the head (E-GATE-3, HE-83).
+        #expect(body.contains("ids, owed = receipt_ids(r.dir, r.ticket)"))
+        #expect(gate.contains("    return local_ids(path), None"))
         #expect(body.contains("receipt_note(code, out, bool(r.ticket))"))
         #expect(gate.contains("return (\"FAIL\" if ticket else \"warn\"), error, lines, unapproved"))
         // Its rows of the self-test, and the self-test itself.

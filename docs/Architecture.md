@@ -32,7 +32,9 @@ Numbered so a review can cite them. Each names where it comes from; an invariant
 7. **Proof has rules** (D22): references are human-approved, skipped is not passed, every golden test has a
    negative control, scenes carry checkable intent. Each is code since HE-28 (E-PROOF-1..4): the approval record
    is read and never written by the harness, every gate run writes a receipt, the trace fails a golden id
-   without a test named as its control, and `verify` holds a scene's report to its statements.
+   without a test named as its control, and `verify` holds a scene's report to its statements. The ids a ticket
+   is held to are derived in each gate run from the ticket and the catalogue at the head (E-GATE-3, HE-83), so
+   a row a branch adds is owed its test by that branch.
 8. **The engine never owns the host's state.** It reads the host's pause flag, lifecycle and interaction and
    reports `contentRate`; it never writes them (E-LIFE-3, `research/engine-pitfalls.md` 1.7). It renders on demand:
    nothing changing, no frame (D3, E-RATE-2).

@@ -13,12 +13,17 @@ fast (the implementer's loop, a minute or two):
   test        swift test --parallel, with coverage
   trace       catalogue ids against the results; with --ticket, every local id of the ticket must
               have passed with none skipped (the done-check; skipped is not passed, E-PROOF-2); a golden
-              id with tests and no test named as its negative control fails (E-PROOF-3)
+              id with tests and no test named as its negative control fails (E-PROOF-3). The ticket's
+              ids are derived in this step, from its Must pass as it is now and the catalogue at the
+              head, and kept in RUN_DIR/ids.txt (E-GATE-3): a row the ticket's branch adds is counted,
+              an id that is not a row fails, and a ticket that cannot be read fails the step. No list
+              written before the run is read
   receipt     the run's receipt, RUN_DIR/receipt.json, written by `hearth-harness verify` from the test
               step's results: commit, GPU, ids passed, skipped and failed, the stored references under
               Tests/ with their hashes and whether each is approved (E-PROOF-2, E-PROOF-1). With --ticket
-              the harness's done-check decides the step: an incomplete receipt, or a local id of the
-              ticket that did not pass, fails. An unapproved reference is listed as a warning: a
+              the harness's done-check decides the step: an incomplete receipt, or an id of
+              RUN_DIR/ids.txt other than a device id that did not pass, fails, and so does a run whose
+              trace left no such list. An unapproved reference is listed as a warning: a
               candidate lands and waits for the owner
 
 full (once per review round, started by the loop) adds:
@@ -214,22 +219,42 @@ def step_test(r):
     return False
 
 
-def step_trace(r):
+def ids_at_head(run_dir):
+    """The file in which a ticket's run keeps the ids its trace judged (E-GATE-3), one `<id> local|device|unknown`
+    per line. It is written by this run from the ticket and the catalogue at the head; no step reads a list
+    that was written before the run."""
+    return os.path.join(run_dir, "ids.txt")
+
+
+def trace_command(run_dir, ticket):
+    """The catalogue.py call of the trace step. With a ticket it is the done-check (E-GATE-3): `--ticket` makes
+    the trace take the ids from the ticket's Must pass as it is now and the catalogue in the checkout, so a row
+    the ticket's own branch adds is counted and an id that is no row fails; `--ids-out` keeps them for the
+    receipt step."""
     cmd = [sys.executable, "-I", os.path.join(ROOT, "scripts", "catalogue.py"), "trace",
-           "--xunit"] + xunit_files(os.path.join(r.dir, "test.xml"))
-    ids = os.path.join(ROOT, ".build", "tickets", "HE-%s-ids.txt" % r.ticket) if r.ticket else None
-    if ids and not os.path.isfile(ids):
-        sh([sys.executable, "-I", os.path.join(ROOT, "scripts", "catalogue.py"), "brief", str(r.ticket)], r.log("trace"))
-    if ids and os.path.isfile(ids):
-        cmd += ["--ids-file", ids]
-    elif r.ticket:
-        r.note("trace", "FAIL", "no ids for HE-%s (scripts/catalogue.py brief %s failed)" % (r.ticket, r.ticket))
-        return
-    code, out = sh(cmd, r.log("trace"))
+           "--xunit"] + xunit_files(os.path.join(run_dir, "test.xml"))
+    return cmd + (["--ticket", str(ticket), "--ids-out", ids_at_head(run_dir)] if ticket else [])
+
+
+def trace_note(code, out, ticket):
+    """(status, detail, lines) of the trace step from catalogue.py's exit code and output. 0 is green and 1 a
+    trace failure, each with the lines the trace printed. Anything else means there was no trace: for a ticket's
+    run its ids could not be had at the head (the ticket could not be read), and the step fails saying so, with
+    the script's last lines."""
     lines = [l[7:] for l in out.splitlines() if l.startswith("trace: ")]
     head = next((l for l in lines if "tests:" in l), "")
     rest = [l for l in lines if l != head]
-    r.note("trace", "ok" if code == 0 else "FAIL", head + ("" if not r.ticket else "; done-check HE-%s" % r.ticket), rest)
+    if code in (0, 1):
+        return ("ok" if code == 0 else "FAIL"), head + ("" if not ticket else "; done-check HE-%s" % ticket), rest
+    said = [l.strip() for l in out.splitlines() if l.strip() and not l.startswith("trace: ")][-4:]
+    why = "no ids for HE-%s at the head" % ticket if ticket else "the trace did not run"
+    return "FAIL", "%s (scripts/catalogue.py trace: exit %s)" % (why, code), rest + said
+
+
+def step_trace(r):
+    code, out = sh(trace_command(r.dir, r.ticket), r.log("trace"))
+    status, detail, lines = trace_note(code, out, r.ticket)
+    r.note("trace", status, detail, lines)
 
 
 def harness_binary():
@@ -241,13 +266,27 @@ def harness_binary():
 
 
 def local_ids(path):
-    """The local ids of a ticket's ids file (`<id> local` or `<id> device` per line): what its receipt must show passed."""
+    """What a receipt must show passed, from a list of ids (`<id> local`, `<id> device` or `<id> unknown` per
+    line): every id but the device ids. An unknown id (named by the ticket, no row at the head) is required too:
+    it cannot have passed, so the receipt's done-check rejects as the trace does (E-GATE-3)."""
     try:
         with open(path, encoding="utf-8") as f:
             rows = [l.split() for l in f.read().split("\n")]
     except OSError:
         return []
     return [p[0] for p in rows if p and not (len(p) > 1 and p[1] == "device")]
+
+
+def receipt_ids(run_dir, ticket):
+    """-> (the ids the receipt of this run must show passed, what is owed or None). A ticket's run requires the
+    ids its own trace judged at the head (E-GATE-3). When that trace left no list the ids are unknown, which is
+    not the same as none: the step then fails whatever the harness says. A run without a ticket requires none."""
+    if not ticket:
+        return [], None
+    path = ids_at_head(run_dir)
+    if not os.path.isfile(path):
+        return [], "no ids for HE-%s at the head: the trace of this run wrote none" % ticket
+    return local_ids(path), None
 
 
 def receipt_command(binary, run_dir, head, tree, ids):
@@ -284,18 +323,21 @@ def receipt_note(code, out, ticket):
 def step_receipt(r, binary):
     """E-PROOF-2: every run that ran the tests leaves RUN_DIR/receipt.json, written by the harness (`binary`,
     None when the build left none) from the test step's results; with --ticket the harness's done-check on it
-    decides the step."""
+    decides the step, over the ids the trace of this run judged at the head (E-GATE-3)."""
     t = time.time()
     if not binary:
         r.note("receipt", "FAIL", "the build left no hearth-harness to write the receipt with")
         return
     with open(os.path.join(r.dir, "results.json"), "w", encoding="utf-8") as f:
         json.dump({"tests": r.results.get("test", {})}, f, indent=1, sort_keys=True)
-    ids = local_ids(os.path.join(ROOT, ".build", "tickets", "HE-%s-ids.txt" % r.ticket)) if r.ticket else []
+    ids, owed = receipt_ids(r.dir, r.ticket)
     # The binary is built with coverage: its counters go to the run directory, not into the checkout.
     code, out = sh(receipt_command(binary, r.dir, r.head, r.tree, ids), r.log("receipt"),
                    env={"LLVM_PROFILE_FILE": os.path.join(r.dir, "receipt.profraw")}, timeout=600)
     status, detail, lines, unapproved = receipt_note(code, out, bool(r.ticket))
+    if owed:
+        # The receipt is written all the same (E-PROOF-2); what it was not asked cannot be read as passed.
+        status, detail = "FAIL", "%s; %s" % (owed, detail)
     r.summary["receipt"] = {"file": "receipt.json", "exit": code, "unapproved": unapproved}
     r.note("receipt", status, detail + ("; done-check HE-%s" % r.ticket if r.ticket else ""), lines, time.time() - t)
 
@@ -913,17 +955,95 @@ def self_test():
 
         class Noted:
             """A run that keeps what a step notes instead of printing it."""
-            def __init__(self, run_dir):
-                self.dir, self.ticket, self.results, self.summary, self.notes = run_dir, None, {}, {}, []
+            def __init__(self, run_dir, ticket=None):
+                self.dir, self.ticket, self.results, self.summary, self.notes = run_dir, ticket, {}, {}, []
+                self.head, self.tree = "abc123", "clean"
+                os.makedirs(run_dir)
 
             def note(self, *said):
                 self.notes.append(said)
+
+            def log(self, name):
+                return os.path.join(self.dir, name + ".log")
         bare = Noted(os.path.join(tmp, "bare"))
-        os.makedirs(bare.dir)
         step_receipt(bare, None)
         checks.append(("a build that left no harness fails the receipt step, and nothing is written or recorded for it",
                        bare.notes == [("receipt", "FAIL", "the build left no hearth-harness to write the receipt with")]
                        and os.listdir(bare.dir) == [] and bare.summary == {}))
+
+        # E-GATE-3: the ids of a ticket's run are the ones its own trace judged at the head.
+        judged = os.path.join(tmp, "judged")
+        os.makedirs(judged)
+        with open(ids_at_head(judged), "w") as f:
+            f.write("E-HAR-1 local\nD-PACE-1 device\nE-NEW-1 unknown\n")
+        empty = os.path.join(tmp, "empty")
+        os.makedirs(empty)
+        open(ids_at_head(empty), "w").close()
+        trace_83 = trace_command("/runs/r1", "83")
+        checks += [
+            ("the trace of a ticket's run derives the ids at the head and writes them into the run",
+             trace_83[1:4] == ["-I", os.path.join(ROOT, "scripts", "catalogue.py"), "trace"]
+             and after(trace_83, "--ticket") == "83" and after(trace_83, "--ids-out") == "/runs/r1/ids.txt"
+             and trace_83[4:7] == ["--xunit", "/runs/r1/test.xml", "/runs/r1/test-swift-testing.xml"]
+             and "--ids-file" not in trace_83 and ids_at_head("/runs/r1") == "/runs/r1/ids.txt"),
+            ("the trace of a run without a ticket names no ticket and writes no ids",
+             trace_command("/runs/r1", None) == trace_83[:7]),
+            ("a green trace is ok and a red one fails with its lines",
+             trace_note(0, "trace: 9 tests: 9 passed, 0 failed, 0 skipped; 4 catalogue ids have a test\n"
+                           "trace: all 2 local ids passed, none skipped\n", "83")
+             == ("ok", "9 tests: 9 passed, 0 failed, 0 skipped; 4 catalogue ids have a test; done-check HE-83",
+                 ["all 2 local ids passed, none skipped"])
+             and trace_note(1, "trace: FAIL E-NEW-1 is named in Must pass and is not a row of the catalogue at the head\n"
+                               "trace: 9 tests: 9 passed, 0 failed, 0 skipped; 4 catalogue ids have a test\nnoise\n", "83")
+             == ("FAIL", "9 tests: 9 passed, 0 failed, 0 skipped; 4 catalogue ids have a test; done-check HE-83",
+                 ["FAIL E-NEW-1 is named in Must pass and is not a row of the catalogue at the head"])
+             and trace_note(0, "trace: 9 tests: 9 passed, 0 failed, 0 skipped; 4 catalogue ids have a test\n", None)
+             == ("ok", "9 tests: 9 passed, 0 failed, 0 skipped; 4 catalogue ids have a test", [])),
+            ("a trace that could not read the ticket fails and says so",
+             trace_note(2, "catalogue: scripts/tickets show 83 --body failed: no network\n", "83")
+             == ("FAIL", "no ids for HE-83 at the head (scripts/catalogue.py trace: exit 2)",
+                 ["catalogue: scripts/tickets show 83 --body failed: no network"])
+             and trace_note(2, "catalogue: no catalogue\n", None)
+             == ("FAIL", "the trace did not run (scripts/catalogue.py trace: exit 2)", ["catalogue: no catalogue"])
+             and trace_note(127, "\n".join("l%d" % i for i in range(6)), "83")[2] == ["l2", "l3", "l4", "l5"]),
+            ("a ticket's receipt requires the local and the unknown ids the trace judged, not the device ids",
+             receipt_ids(judged, "83") == (["E-HAR-1", "E-NEW-1"], None)
+             and receipt_ids(empty, "83") == ([], None)),
+            ("a ticket's run whose trace left no ids is owed them, which is not the same as none",
+             receipt_ids(os.path.join(tmp, "bare"), "83")
+             == ([], "no ids for HE-83 at the head: the trace of this run wrote none")),
+            ("a run without a ticket requires no ids and needs no list",
+             receipt_ids(os.path.join(tmp, "bare"), None) == ([], None) and receipt_ids(judged, None) == ([], None)),
+        ]
+        # The receipt step itself, against a stand-in harness that accepts every receipt and records its arguments.
+        stand_in = os.path.join(tmp, "stand-in-harness")
+        with open(stand_in, "w") as f:
+            f.write('#!/bin/sh\necho "$@" > "$0.args"\necho \'{"error": null, "result": {"passed": 2, "unapproved": []}}\'\n')
+        os.chmod(stand_in, 0o755)
+
+        def receipt_of(name, ticket, ids):
+            run = Noted(os.path.join(tmp, name), ticket)
+            if ids is not None:
+                with open(ids_at_head(run.dir), "w") as f:
+                    f.write(ids)
+            step_receipt(run, stand_in)
+            with open(stand_in + ".args") as f:
+                return run.notes[0][:4], f.read().split(), run.summary.get("receipt"), os.path.isfile(os.path.join(run.dir, "results.json"))
+        accepted = "complete: 2 id(s) passed, none skipped"
+        recorded = {"file": "receipt.json", "exit": 0, "unapproved": []}
+        owed = receipt_of("owed", "7", None)
+        asked = receipt_of("asked", "7", "E-HAR-1 local\nD-PACE-1 device\nE-NEW-1 unknown\n")
+        plain = receipt_of("plain", None, None)
+        checks += [
+            ("a ticket's run whose trace left no ids fails the receipt step though the harness accepted the receipt",
+             owed[0] == ("receipt", "FAIL", "no ids for HE-7 at the head: the trace of this run wrote none; %s; done-check HE-7" % accepted, [])
+             and "--ids" not in owed[1] and owed[2:] == (recorded, True)),
+            ("the receipt step hands the harness the ids of the run's own list",
+             asked[0] == ("receipt", "ok", accepted + "; done-check HE-7", [])
+             and asked[1][-2:] == ["--ids", "E-HAR-1,E-NEW-1"] and asked[1][0] == "verify" and asked[2:] == (recorded, True)),
+            ("the receipt step of a run without a ticket asks for no ids and says no done-check",
+             plain[0] == ("receipt", "ok", accepted, []) and "--ids" not in plain[1] and plain[2:] == (recorded, True)),
+        ]
 
         def mk(exit_code, **kv):
             d = tempfile.mkdtemp(dir=tmp)
