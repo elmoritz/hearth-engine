@@ -70,6 +70,15 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   `Sprite.eachPlacementValue` is the one list of the numbers that must be finite, as `eachUnitValue` is for the
   clamped ones. Finite values can still place a corner past the largest `Float` (a pivot or an axis far out, times
   the canvas's scale): that is refused in the plan, where the map exists (`positionNotFinite`).
+- **`SpriteOrder.swift`** (HE-6): `SpriteOrder`, the total order key of a sprite without a box, (band, depth, id,
+  part), ascending, the greater on top (E-SORT-1). `Sprite.order` is optional: sprites without a key are drawn
+  first, in the order given, and a frame with no key sorts nothing; the keyed ones follow, by the key alone, each
+  sprite's layers together. `SpriteOrder.drawOrder(of:)` is that order as indices: pure, internal, and the seam
+  of the box sort (#24, D14), which replaces its body and keeps this key for unrelated pairs. Two sprites with one
+  key are refused (`duplicateOrder`, the later naming the earlier), and so is a depth that is not finite: the
+  order is total or the frame is not drawn (E-SORT-2, pitfall 2.6). A glow is a layer of its sprite, so it is
+  drawn before any nearer sprite's surface and additive layers respect depth with no further rule (E-SORT-5).
+  An asset sliced in depth is one sprite per slice with the asset's id, its own part and its own depth (E-RIG-4).
 - **`PartMotion.swift`**: `PartMotion`, how a part moves, as pure maths from an `EngineTime` to a pose: `spin`
   (`speed * t`, the one product, so exact, E-XF-2), `sway` (`amplitude * sin(2π(t / period + phase))`, the time
   wrapped into the period first, E-XF-3) and `frames` (a flipbook's column, `EngineTime.frameIndex` at
@@ -332,8 +341,10 @@ Inside `HearthHarness`:
   `.cell(column:count:)`). `alpha`, `intensity`, `amount` and `dim` clamp to `0...1`. `Sprite.canvas`
   (`CanvasSize?`) and `Sprite.mirrorAxis` (`Float?`, a canvas x) place the instance; `CanvasPoint` is a point of
   the canvas, in canvas pixels from the top-left, y down.
+  `Sprite.order` (`SpriteOrder?`: `band`, `depth`, `id`, `part`) places it among the others.
   `SpriteFault` (`rectNotFinite`, `valueNotFinite`, `duplicateSlot`, `unknownSlot`, `canvasNotPositive`,
-  `cellOutOfRange`, `sheetNotDivisible`, `sheetTrimmed`, `positionNotFinite`) says what `EngineError.invalidSprite` refused.
+  `cellOutOfRange`, `sheetNotDivisible`, `sheetTrimmed`, `positionNotFinite`, `duplicateOrder`) says what
+  `EngineError.invalidSprite` refused.
 - `PartMotion`: `.spin(degreesPerSecond:)`, `.sway(amplitudeDegrees:period:phase:)`, `.frames(count:period:)`;
   `angle(at:)`, `column(at:)`, `scaled(amplitude:)` and `pose(at:pivot:)`, which gives the `SpriteLayer.Pose` of a
   layer that moves this way at an `EngineTime`.

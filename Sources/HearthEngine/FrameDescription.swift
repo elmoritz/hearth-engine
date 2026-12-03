@@ -221,10 +221,14 @@ public struct Sprite: Sendable, Hashable {
     /// (or a pivot) so far out that a corner lands past the largest `Float` is refused
     /// (`SpriteFault.positionNotFinite`).
     public var mirrorAxis: Float?
+    /// Where the sprite is drawn among the others (E-SORT-1). `nil` is the order given: sprites without a key
+    /// are drawn first, in the order they appear in the frame, and the keyed ones after them, by the key alone.
+    /// A sprite's layers stay together whatever its place.
+    public var order: SpriteOrder?
 
     public init(
         rect: PixelRect, stack: [Element], inserts: [Insert] = [], tint: RGBA8 = .white, alpha: Float = 1,
-        mode: FillMode = .plain, canvas: CanvasSize? = nil, mirrorAxis: Float? = nil
+        mode: FillMode = .plain, canvas: CanvasSize? = nil, mirrorAxis: Float? = nil, order: SpriteOrder? = nil
     ) {
         self.rect = rect
         self.stack = stack
@@ -234,16 +238,17 @@ public struct Sprite: Sendable, Hashable {
         self.mode = mode
         self.canvas = canvas
         self.mirrorAxis = mirrorAxis
+        self.order = order
     }
 
     /// A sprite of layers only, bottom first.
     public init(
         rect: PixelRect, layers: [SpriteLayer], tint: RGBA8 = .white, alpha: Float = 1, mode: FillMode = .plain,
-        canvas: CanvasSize? = nil, mirrorAxis: Float? = nil
+        canvas: CanvasSize? = nil, mirrorAxis: Float? = nil, order: SpriteOrder? = nil
     ) {
         self.init(
             rect: rect, stack: layers.map { .layer($0) }, tint: tint, alpha: alpha, mode: mode, canvas: canvas,
-            mirrorAxis: mirrorAxis)
+            mirrorAxis: mirrorAxis, order: order)
     }
 
     /// The layers this sprite draws, bottom first: the declared ones with every insert at its slot. Pure. Throws
@@ -340,6 +345,7 @@ public struct Sprite: Sendable, Hashable {
         case canvasWidth
         case canvasHeight
         case mirrorAxis
+        case orderDepth
         /// A number of the pose of the layer at this index of `stack`.
         case layerPose(Int, PoseValue)
         /// A number of the pose of the layer of the insert at this index of `inserts`.
@@ -351,6 +357,7 @@ public struct Sprite: Sendable, Hashable {
             case .canvasWidth: "canvas.width"
             case .canvasHeight: "canvas.height"
             case .mirrorAxis: "mirrorAxis"
+            case .orderDepth: "order.depth"
             case .layerPose(let index, let value): "stack[\(index)].layer.pose.turned.\(value.rawValue)"
             case .insertPose(let index, let value): "inserts[\(index)].layer.pose.turned.\(value.rawValue)"
             }
@@ -367,6 +374,9 @@ public struct Sprite: Sendable, Hashable {
         }
         if let mirrorAxis {
             try body(.mirrorAxis, mirrorAxis)
+        }
+        if let order {
+            try body(.orderDepth, order.depth)
         }
         for (index, element) in stack.enumerated() {
             if case .layer(let layer) = element, case .turned(let degrees, let pivot) = layer.pose {
@@ -487,6 +497,9 @@ public struct RenderOptions: Sendable, Hashable {
         /// Each instance selects its page by its slot index (E-BATCH-4). Off only in that test's control, where
         /// every instance reads the first page of its batch.
         var slotIndex = true
+        /// A sprite's id and part decide between equal depths (E-SORT-2). Off only in that test's control, where
+        /// tied sprites keep the order they were submitted in.
+        var orderTieBreak = true
     }
 
     /// Applies to unknown textures and unknown regions.

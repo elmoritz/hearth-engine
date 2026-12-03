@@ -23,6 +23,9 @@ public enum SpriteFault: Error, Sendable, Equatable, CustomStringConvertible {
     /// is its place among the layers the sprite draws, bottom first, inserts at their slots. A sprite without
     /// area has no corners and is not refused for them.
     case positionNotFinite(layer: Int)
+    /// The sprite has the same order key as the sprite at this index of the frame, so nothing says which is
+    /// drawn on top (E-SORT-2). The error names the later of the two.
+    case duplicateOrder(of: Int)
 
     public var description: String {
         switch self {
@@ -35,6 +38,7 @@ public enum SpriteFault: Error, Sendable, Equatable, CustomStringConvertible {
         case .sheetNotDivisible(let width, let count): "a sheet \(width) texels wide does not divide into \(count) columns"
         case .sheetTrimmed: "a sheet cannot be a trimmed region"
         case .positionNotFinite(let layer): "layer \(layer) is drawn at a position that is not finite"
+        case .duplicateOrder(let other): "its order key is sprite \(other)'s"
         }
     }
 }

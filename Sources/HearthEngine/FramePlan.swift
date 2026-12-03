@@ -235,7 +235,15 @@ struct FramePlan {
         }
         // Sprites after every quad, each one's layers bottom first, all through the one blend state: a glow is
         // the same pipeline writing alpha 0 (E-BLEND-2).
-        for (index, sprite) in frame.sprites.enumerated() {
+        // A frame without a key sorts nothing and is drawn in the order given (E-SORT-1).
+        var order: [Int]?
+        if frame.sprites.contains(where: { $0.order != nil }) {
+            order = try SpriteOrder.drawOrder(of: frame.sprites, tieBreak: options.controls.orderTieBreak)
+        }
+        sprites.reserveCapacity(frame.sprites.count)
+        for position in frame.sprites.indices {
+            let index = order?[position] ?? position
+            let sprite = frame.sprites[index]
             let layers: [SpriteLayer]
             do throws(SpriteFault) {
                 layers = try sprite.checkedLayers()
