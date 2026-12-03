@@ -124,13 +124,18 @@ def plain_relative(path, suffix=".png"):
 
 
 def inside(root, path, top, what="image"):
-    """None when the file `path` exists below root/top once links are resolved, else the reason."""
+    """None when the file `path` exists below root/top once links are resolved and can be read, else the reason.
+
+    Every file this script hashes or copies passes here first, so one that is there and closed to this user is
+    a refusal with its name beside it, not a PermissionError from wherever it is opened (HE-81)."""
     full = os.path.join(root, path)
     if not os.path.isfile(full):
         return "no such %s in this checkout" % what
     home = os.path.realpath(os.path.join(root, top)) + os.sep
     if not os.path.realpath(full).startswith(home):
         return "leaves %s" % (top or "the repository")
+    if not os.access(full, os.R_OK):
+        return "cannot be read"
     return None
 
 
@@ -332,10 +337,6 @@ def load_view(root, path, sha):
         return {"opaque": True, "composites": []}
     if [c.get("background") if isinstance(c, dict) else None for c in listed] != list(BACKGROUNDS):
         raise Refused("its composites are not over %s and %s, in that order" % BACKGROUNDS)
-    # One file under two labels is one picture shown as two. Two files may hold the same bytes: a pixel of
-    # alpha 254 can round to one colour over both backgrounds, so the hashes are not held apart.
-    if isinstance(listed[0].get("file"), str) and listed[0].get("file") == listed[1].get("file"):
-        raise Refused("its two composites are one file (%s)" % one_line(listed[0]["file"]))
     files = []
     for c in listed:
         name = c.get("file")
@@ -346,6 +347,13 @@ def load_view(root, path, sha):
         if not same_hash(c.get("sha256"), sha256_file(os.path.join(root, rel))):
             raise Refused("composite %s: not the file the view was written with (sha256)" % one_line(name))
         files.append(os.path.join(root, rel))
+    # One file under two labels is one picture shown as two, whatever it is called: the same name twice, a
+    # link to the other composite, or its name in another case on a volume that folds case (HE-81). So the
+    # files are compared, not their names. Two files may hold the same bytes: a pixel of alpha 254 can round
+    # to one colour over both backgrounds, so the hashes are not held apart.
+    if os.path.samefile(files[0], files[1]):
+        names = dict.fromkeys(one_line(c["file"]) for c in listed)
+        raise Refused("its two composites are one file (%s)" % " and ".join(names))
     return {"opaque": False, "composites": files}
 
 
@@ -450,6 +458,9 @@ def stage(ticket, base, manifest, out_dir, root=ROOT):
                 old_view = load_view(root, e.get("old_view_path"), hashlib.sha256(old).hexdigest())
             except Refused as x:
                 raise Refused("manifest entry %d: old_view: %s" % (k, x))
+            # D22 rule 1: the owner decides on a changed reference with its diff in front of them (HE-81).
+            if "diff" not in e:
+                raise Refused("manifest entry %d: diff: a changed reference names no diff (D22 rule 1)" % k)
             put_view(old_view, OLD_VIEW_FIELDS, ("old", "old-light"), data=old)
         if "render" in e:
             put("render_url", "render", os.path.join(root, e["render"]))
@@ -482,6 +493,9 @@ def label_row(row, view, fields):
         return
     if light not in row:
         raise Refused("%s: no %s, and the image is shown as two composites" % (row["id"], light))
+    # One upload under both labels is one picture shown as two (HE-81). Two uploads may hold the same bytes.
+    if row[light] == row[first]:
+        raise Refused("%s: %s and %s are one URL" % (row["id"], first, light))
     for field, background in zip(fields, BACKGROUNDS):
         row[label_field(field)] = "over " + background
 
@@ -563,6 +577,11 @@ def main(args, root=ROOT):
                 raise Refused("--ticket: tickets start at 1")
             result = decide(load(a.rows), root, a.dry_run, a.ticket)
     except Refused as x:
+        print("references: %s" % x, file=sys.stderr)
+        return 2
+    except OSError as x:
+        # What `inside` could not foresee: a file that went away or was closed between the check and the read,
+        # an --out that cannot be made. A refusal with the system's words, so exit 1 stays the self-test's.
         print("references: %s" % x, file=sys.stderr)
         return 2
     print(json.dumps(result, indent=2, sort_keys=True, ensure_ascii=False))
