@@ -29,7 +29,8 @@ writes what was judged (`<id> local|device|unknown` per line), which the gate ke
 `--body FILE` reads the ticket's body from a file instead of asking the tracker (for tests). `--ids-file F`
 judges a list as it is given and knows nothing of the head: the gate does not use it.
 
-Exit codes: 0 ok, 1 a trace failure, 2 usage or a missing input.
+Exit codes: 0 ok, 1 a trace failure, 2 usage or a missing input (a ticket the tracker fails to return, or
+does not return in 120 seconds, is a missing input: the gate reads that as infrastructure, not as the code).
 """
 import argparse
 import glob
@@ -48,6 +49,8 @@ ID = re.compile(r"\b([EDBKCU])-([A-Z]+)-(\d+)\b")
 RANGE = re.compile(r"\b([EDBKCU]-[A-Z]+-)(\d+)\.\.(\d+)\b")
 SHORT = re.compile(r"\b([EDBKCU]-[A-Z]+-)(\d+)((?:\s*,\s*-\d+)+)")
 ROW = re.compile(r"^\|\s*((?:\*\*)?[EDBKCU]-[A-Z]+-\d+(?:\*\*)?)\s*\|(.*)\|\s*$")
+# How long the tracker may take to return a ticket's body. The gate's trace step waits longer than this.
+TICKET_SECONDS = 120
 
 
 def die(msg, code=2):
@@ -125,11 +128,18 @@ def body_section(body, heading):
     return "\n".join(out).strip()
 
 
-def ticket_body(n):
-    r = subprocess.run([os.path.join(ROOT, "scripts", "tickets"), "show", str(n), "--body"],
-                       capture_output=True, text=True)
+def ticket_body(n, command=None, seconds=TICKET_SECONDS):
+    """The ticket's body as the tracker has it now. A tracker that fails or gives no answer in `seconds` is
+    exit 2: there is no body, which is not the same as a body that names no id. `command` stands in for the
+    tracker call (for the self-test)."""
+    said = "scripts/tickets show %s --body" % n
+    try:
+        r = subprocess.run(command or [os.path.join(ROOT, "scripts", "tickets"), "show", str(n), "--body"],
+                           capture_output=True, text=True, timeout=seconds)
+    except subprocess.TimeoutExpired:
+        die("%s gave no answer in %gs" % (said, seconds))
     if r.returncode != 0:
-        die("scripts/tickets show %s --body failed: %s" % (n, r.stderr.strip()))
+        die("%s failed: %s" % (said, r.stderr.strip()))
     return r.stdout
 
 
@@ -479,6 +489,25 @@ def self_test():
              == (0, ["trace: 1 tests: 1 passed, 0 failed, 0 skipped; 1 catalogue ids have a test",
                      "trace: all 1 local ids passed, none skipped"])
              and read(at("ids.txt")) == "E-HAR-2 local\n"),
+        ]
+
+        def asked(command, seconds=TICKET_SECONDS):
+            """(the body, None) or (the exit code, what was said) of a tracker call that `command` stands in for."""
+            err = io.StringIO()
+            try:
+                with contextlib.redirect_stderr(err):
+                    return ticket_body(83, command, seconds), None
+            except SystemExit as x:
+                return x.code, err.getvalue()
+        checks += [
+            ("a tracker that answers gives the ticket's body",
+             asked(["sh", "-c", "printf '## Must pass\\n'"]) == ("## Must pass\n", None)),
+            ("a tracker that fails is exit 2 and says what it said",
+             asked(["sh", "-c", "echo no network >&2; exit 1"])
+             == (2, "catalogue: scripts/tickets show 83 --body failed: no network\n")),
+            ("a tracker that gives no answer in time is exit 2 and not waited for",
+             asked(["sleep", "30"], 0.2) == (2, "catalogue: scripts/tickets show 83 --body gave no answer in 0.2s\n")
+             and TICKET_SECONDS == 120),
         ]
     failed = [name for name, ok in checks if not ok]
     for name in failed:

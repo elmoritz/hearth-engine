@@ -280,8 +280,15 @@ import Testing
             return gate[start.upperBound..<end.lowerBound]
         }
         // The trace derives them and leaves them in the run; the receipt requires what that trace judged.
-        #expect(try body("step_trace").contains("sh(trace_command(r.dir, r.ticket), r.log(\"trace\"))"))
-        #expect(try body("step_trace").contains("trace_note(code, out, r.ticket)"))
+        #expect(try body("step_trace").contains("sh(trace_command(r.dir, r.ticket), r.log(\"trace\"), timeout=TRACE_SECONDS)"))
+        #expect(try body("step_trace").contains("trace_note(code, out, r.ticket, judged_count(ids_at_head(r.dir)))"))
+        // A ticket the tracker did not return is the infrastructure's: the step says so and the run exits 3.
+        #expect(try body("step_trace").contains("return \"infra\" if trace_infra(code, r.ticket) else None"))
+        #expect(try body("trace_infra").contains("return bool(ticket) and code not in (0, 1)"))
+        #expect(try body("steps").contains("infra = step_trace(r) == \"infra\"\n            if infra:\n                code = 3\n"))
+        #expect(try body("run").contains("code = exit_code(idle(r) if tier == \"idle\" else steps(r, tier, gpu), r.failed)"))
+        #expect(try body("exit_code").contains("return 1 if code == 0 and failed else code"))
+        #expect(gate.contains("\nTRACE_SECONDS = 300\n"))
         for name in ["step_trace", "trace_command", "step_receipt", "receipt_ids"] {
             #expect(try !body(name).contains("ids-file") && !body(name).contains(".build"), "\(name)")
         }
@@ -294,14 +301,32 @@ import Testing
                     "a green trace is ok and a red one fails with its lines",
                     "a ticket's receipt requires the local and the unknown ids the trace judged, not the device ids",
                     "a ticket's run whose trace left no ids fails the receipt step though the harness accepted the receipt",
+                    "a ticket's run whose trace left no ids is owed them, which is not the same as none",
                     "the receipt step hands the harness the ids of the run's own list",
-                    "a run without a ticket requires no ids and needs no list"] {
+                    "the receipt step of a run without a ticket asks for no ids and says no done-check",
+                    "a run without a ticket requires no ids and needs no list",
+                    "a ticket's run whose trace could not get the ticket ends with exit 3 and names the ids it has not got",
+                    "a ticket's trace cut off at the step's time limit ends the run with exit 3 as well",
+                    "a plain trace failure of a ticket's run ends the run with exit 1, and a green trace with 0",
+                    "a run without a ticket whose trace did not run ends with exit 1: nothing outside the checkout was asked",
+                    "a ticket's trace that judged no id says 0 ids, green or red",
+                    "the ids a trace judged are counted with the device and the unknown ones; no list is not an empty list",
+                    "only a ticket's trace that exits neither 0 nor 1 is the infrastructure's",
+                    "a full run goes on after its receipt only when the tests were green and the ticket was read",
+                    "a run's exit code is 3 when its steps said infrastructure, whatever failed, and 1 for a failed step"] {
             #expect(gate.contains("(\"\(row)\""), "\(row)")
         }
         let catalogue = try Repo.read("scripts/catalogue.py")
+        // The tracker call is bounded, shorter than the step that waits for it.
+        #expect(catalogue.contains("\nTICKET_SECONDS = 120\n"))
+        #expect(catalogue.contains("capture_output=True, text=True, timeout=seconds)"))
         for row in ["the ids a trace judged are written one per line with their kind",
                     "a trace of a ticket fails on an id that is no row and names it, with and without results",
-                    "an id in an aside is neither asked nor unknown"] {
+                    "a trace of a ticket whose ids are rows with passing tests passes and says so",
+                    "an id in an aside is neither asked nor unknown",
+                    "a tracker that answers gives the ticket's body",
+                    "a tracker that fails is exit 2 and says what it said",
+                    "a tracker that gives no answer in time is exit 2 and not waited for"] {
             #expect(catalogue.contains("(\"\(row)\""), "\(row)")
         }
         for script in ["gate", "catalogue.py"] {

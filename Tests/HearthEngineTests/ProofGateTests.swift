@@ -21,7 +21,11 @@ import Testing
         #expect(receipt.lowerBound < full.lowerBound)
         // What a red test step skips is the list the self-test pins, and the receipt is not in it.
         let skipped = try #require(gate.range(of: "for s in after_red_tests(tier):", range: full.upperBound..<gate.endIndex))
-        #expect(gate[skipped.upperBound...].hasPrefix("\n                        r.note(s, \"skip\", \"the test step failed\")"))
+        #expect(gate[skipped.upperBound...].hasPrefix("\n                        r.note(s, \"skip\", why)"))
+        // The reason is skip_reason's, and red tests are its first answer (HE-83: the other is an unread ticket).
+        let reason = try #require(gate.range(of: "why = skip_reason(green, infra)", range: full.upperBound..<skipped.lowerBound))
+        #expect(reason.lowerBound > receipt.upperBound)
+        #expect(gate.contains("    if not green:\n        return \"the test step failed\"\n"))
         // The receipt is the harness's, the ids are the ticket's, and a rejection fails a ticket's run.
         let step = try #require(gate.range(of: "def step_receipt(r, binary):"))
         let end = try #require(gate.range(of: "\n\n\n", range: step.upperBound..<gate.endIndex))
@@ -38,6 +42,7 @@ import Testing
                     "a receipt that could not be written fails with or without a ticket",
                     "a harness that printed no object fails and shows what it printed",
                     "a red test step of a full run skips exactly validation to perf: trace and receipt still run",
+                    "a full run goes on after its receipt only when the tests were green and the ticket was read",
                     "a build that left no harness fails the receipt step, and nothing is written or recorded for it",
                     "the receipt command never requires approval: a candidate lands and waits"] {
             #expect(gate.contains("(\"\(row)\""), "\(row)")

@@ -16,8 +16,10 @@ fast (the implementer's loop, a minute or two):
               id with tests and no test named as its negative control fails (E-PROOF-3). The ticket's
               ids are derived in this step, from its Must pass as it is now and the catalogue at the
               head, and kept in RUN_DIR/ids.txt (E-GATE-3): a row the ticket's branch adds is counted,
-              an id that is not a row fails, and a ticket that cannot be read fails the step. No list
-              written before the run is read
+              an id that is not a row fails, and a ticket that names no id is said to have had 0 ids
+              counted. No list written before the run is read. A ticket the tracker fails to return,
+              or a trace still running after 300 seconds, fails the step as infrastructure: the run
+              leaves its receipt, skips what a full run adds and ends with exit 3
   receipt     the run's receipt, RUN_DIR/receipt.json, written by `hearth-harness verify` from the test
               step's results: commit, GPU, ids passed, skipped and failed, the stored references under
               Tests/ with their hashes and whether each is approved (E-PROOF-2, E-PROOF-1). With --ticket
@@ -58,7 +60,8 @@ step, out.txt (what was printed), summary.json, exit.txt. The output is one line
 `gate: exit <n> ...`. Read that; open a log only for a step that failed.
 
 Exit codes: 0 green; 1 the code's fault; 2 another gate holds this checkout (wait, retry); 3
-infrastructure (no toolchain, or a full run with no Metal device: nothing here can prove a GPU test).
+infrastructure (no toolchain; a full run with no Metal device: nothing here can prove a GPU test; or a
+run with --ticket whose ticket the tracker did not return: nothing here knows which ids to hold it to).
 """
 import glob
 import json
@@ -77,6 +80,9 @@ DOCS_ONLY = re.compile(r"^(docs/(?!TestCatalogue\.md$|perf/)|\.claude/|[^/]+\.md
 STEPS_FAST = ["lint", "build", "test", "trace", "receipt"]
 STEPS_FULL = ["lint", "selftest", "build", "test", "trace", "receipt", "validation", "repeat", "tsan", "ios",
               "diffcov", "mutation", "perf"]
+# The trace step's limit. With --ticket it asks the tracker, which catalogue.py gives 120 seconds; the rest of a
+# trace is seconds. A trace cut off here is exit 124.
+TRACE_SECONDS = 300
 
 
 def sh(cmd, log=None, env=None, timeout=None, cwd=ROOT):
@@ -236,25 +242,50 @@ def trace_command(run_dir, ticket):
     return cmd + (["--ticket", str(ticket), "--ids-out", ids_at_head(run_dir)] if ticket else [])
 
 
-def trace_note(code, out, ticket):
+def judged_count(path):
+    """How many ids the list a trace wrote holds, device and unknown ids too; None when there is no list."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            return sum(1 for l in f.read().split("\n") if l.strip())
+    except OSError:
+        return None
+
+
+def trace_note(code, out, ticket, judged=None):
     """(status, detail, lines) of the trace step from catalogue.py's exit code and output. 0 is green and 1 a
-    trace failure, each with the lines the trace printed. Anything else means there was no trace: for a ticket's
-    run its ids could not be had at the head (the ticket could not be read), and the step fails saying so, with
-    the script's last lines."""
+    trace failure, each with the lines the trace printed. `judged` is how many ids the trace wrote for the
+    ticket: when it is 0 the done-check counted nothing, and the detail says so, because a Must pass heading
+    that is missing or misspelt reads the same as one that names no id. Any other exit code means there was no
+    trace: for a ticket's run its ids could not be had at the head (the ticket could not be read), and the step
+    fails saying so, with the script's last lines."""
     lines = [l[7:] for l in out.splitlines() if l.startswith("trace: ")]
     head = next((l for l in lines if "tests:" in l), "")
     rest = [l for l in lines if l != head]
     if code in (0, 1):
-        return ("ok" if code == 0 else "FAIL"), head + ("" if not ticket else "; done-check HE-%s" % ticket), rest
+        check = "" if not ticket else "; done-check HE-%s" % ticket
+        if ticket and judged == 0:
+            check += ": 0 ids, its Must pass names none"
+        return ("ok" if code == 0 else "FAIL"), head + check, rest
     said = [l.strip() for l in out.splitlines() if l.strip() and not l.startswith("trace: ")][-4:]
     why = "no ids for HE-%s at the head" % ticket if ticket else "the trace did not run"
     return "FAIL", "%s (scripts/catalogue.py trace: exit %s)" % (why, code), rest + said
 
 
+def trace_infra(code, ticket):
+    """Is this trace result the infrastructure's? Only a ticket's trace asks the tracker, and it exits 0 or 1
+    once it has the ticket. Any other code (2: the tracker failed or gave no answer; 124: the step's own time
+    limit) means the ticket could not be had, which says nothing about the code: the run ends with exit 3, so
+    the loop retries instead of sending a blocker to the implementer. Without a ticket nothing outside the
+    checkout is read, and a trace that did not run is the checkout's fault."""
+    return bool(ticket) and code not in (0, 1)
+
+
 def step_trace(r):
-    code, out = sh(trace_command(r.dir, r.ticket), r.log("trace"))
-    status, detail, lines = trace_note(code, out, r.ticket)
+    """-> "infra" when the ticket could not be read (trace_infra), else None."""
+    code, out = sh(trace_command(r.dir, r.ticket), r.log("trace"), timeout=TRACE_SECONDS)
+    status, detail, lines = trace_note(code, out, r.ticket, judged_count(ids_at_head(r.dir)))
     r.note("trace", status, detail, lines)
+    return "infra" if trace_infra(code, r.ticket) else None
 
 
 def harness_binary():
@@ -739,6 +770,21 @@ def after_red_tests(tier):
     return [s for s in after_build(tier) if s not in ("test", "trace", "receipt")]
 
 
+def skip_reason(green, infra):
+    """Why a full run does not go on after its receipt, or None when it does. Red tests come first: they are
+    the code's. A run whose ticket could not be read cannot be that ticket's proof, so it does not spend an
+    hour on the steps that would only make it one."""
+    if not green:
+        return "the test step failed"
+    return "the ticket could not be read" if infra else None
+
+
+def exit_code(code, failed):
+    """A run's exit code from what its steps returned (0, or 3 for infrastructure) and whether a step failed.
+    Infrastructure wins: a run that could not be judged is not the code's fault, whatever else failed in it."""
+    return 1 if code == 0 and failed else code
+
+
 def steps(r, tier, gpu):
     """The steps of a fast or full run, in order. -> 0, or 3 when the infrastructure cannot run them."""
     code = 0
@@ -758,16 +804,19 @@ def steps(r, tier, gpu):
             code = 3
         if built is True:
             green = step_test(r)
-            step_trace(r)
+            infra = step_trace(r) == "infra"
+            if infra:
+                code = 3
             # A run that ran the tests leaves its receipt, green or red (E-PROOF-2).
             step_receipt(r, harness_binary())
             if tier == "full":
-                if green:
+                why = skip_reason(green, infra)
+                if why is None:
                     for fn in (step_validation, step_repeat, step_tsan, step_ios, step_diffcov, step_mutation, step_perf):
                         fn(r)
                 else:
                     for s in after_red_tests(tier):
-                        r.note(s, "skip", "the test step failed")
+                        r.note(s, "skip", why)
         elif built is False:
             for s in after_build(tier):
                 r.note(s, "skip", "the build failed")
@@ -789,9 +838,7 @@ def run(tier, ticket, base, run_dir):
     print("gate: %s run at %s, head %s, tree %s" % (tier, os.path.relpath(r.dir, ROOT), head[:9], tree))
     sys.stdout.flush()
     try:
-        code = idle(r) if tier == "idle" else steps(r, tier, gpu)
-        if code == 0 and r.failed:
-            code = 1
+        code = exit_code(idle(r) if tier == "idle" else steps(r, tier, gpu), r.failed)
     finally:
         os.remove(lk)
     r.summary.update({"head": head, "tree": tree, "tier": tier, "ticket": ticket, "base": base, "gpu": gpu,
@@ -957,11 +1004,12 @@ def self_test():
             """A run that keeps what a step notes instead of printing it."""
             def __init__(self, run_dir, ticket=None):
                 self.dir, self.ticket, self.results, self.summary, self.notes = run_dir, ticket, {}, {}, []
-                self.head, self.tree = "abc123", "clean"
+                self.head, self.tree, self.failed = "abc123", "clean", False
                 os.makedirs(run_dir)
 
             def note(self, *said):
                 self.notes.append(said)
+                self.failed = self.failed or said[1] == "FAIL"
 
             def log(self, name):
                 return os.path.join(self.dir, name + ".log")
@@ -1014,6 +1062,60 @@ def self_test():
              == ([], "no ids for HE-83 at the head: the trace of this run wrote none")),
             ("a run without a ticket requires no ids and needs no list",
              receipt_ids(os.path.join(tmp, "bare"), None) == ([], None) and receipt_ids(judged, None) == ([], None)),
+        ]
+
+        # The trace step itself, against a stand-in for catalogue.py: a shell script that is handed the path of
+        # the run's ids file. -> (the step's note, what the step returned, the exit code of a run of that step).
+        def traced(name, ticket, script, seconds=TRACE_SECONDS):
+            run, own = Noted(os.path.join(tmp, name), ticket), globals()
+            real = own["trace_command"], own["TRACE_SECONDS"]
+            own["trace_command"] = lambda run_dir, _: ["sh", "-c", script, "sh", ids_at_head(run_dir)]
+            own["TRACE_SECONDS"] = seconds
+            try:
+                infra = step_trace(run)
+            finally:
+                own["trace_command"], own["TRACE_SECONDS"] = real
+            return run.notes[0][:3], infra, exit_code(3 if infra == "infra" else 0, run.failed)
+        counted = "trace: 1 tests: 1 passed, 0 failed, 0 skipped; 1 catalogue ids have a test"
+        said = counted[7:]
+        checks += [
+            ("a ticket's run whose trace could not get the ticket ends with exit 3 and names the ids it has not got",
+             traced("outage", "83", 'echo "catalogue: scripts/tickets show 83 --body failed: no network" >&2; exit 2')
+             == (("trace", "FAIL", "no ids for HE-83 at the head (scripts/catalogue.py trace: exit 2)"), "infra", 3)),
+            ("a ticket's trace cut off at the step's time limit ends the run with exit 3 as well",
+             traced("stalled", "83", "exec sleep 30", 0.2)
+             == (("trace", "FAIL", "no ids for HE-83 at the head (scripts/catalogue.py trace: exit 124)"), "infra", 3)
+             and TRACE_SECONDS == 300),
+            ("a plain trace failure of a ticket's run ends the run with exit 1, and a green trace with 0",
+             traced("red", "83", 'echo "E-HAR-1 local" > "$1"; echo "%s"; echo "trace: FAIL E-HAR-1 failed"; exit 1' % counted)
+             == (("trace", "FAIL", said + "; done-check HE-83"), None, 1)
+             and traced("green", "83", 'echo "E-HAR-1 local" > "$1"; echo "%s"' % counted)
+             == (("trace", "ok", said + "; done-check HE-83"), None, 0)),
+            ("a run without a ticket whose trace did not run ends with exit 1: nothing outside the checkout was asked",
+             traced("no-ticket", None, 'echo "catalogue: no catalogue" >&2; exit 2')
+             == (("trace", "FAIL", "the trace did not run (scripts/catalogue.py trace: exit 2)"), None, 1)
+             and traced("no-ticket-stalled", None, "exec sleep 30", 0.2)[1:] == (None, 1)),
+            ("a ticket's trace that judged no id says 0 ids, green or red",
+             traced("no-ids", "83", ': > "$1"; echo "%s"' % counted)
+             == (("trace", "ok", said + "; done-check HE-83: 0 ids, its Must pass names none"), None, 0)
+             and trace_note(1, counted + "\n", "83", 0)[:2]
+             == ("FAIL", said + "; done-check HE-83: 0 ids, its Must pass names none")
+             and trace_note(0, counted + "\n", "83", 1)[1] == said + "; done-check HE-83"
+             and trace_note(0, counted + "\n", "83", None)[1] == said + "; done-check HE-83"
+             and trace_note(0, counted + "\n", None, 0)[1] == said
+             and trace_note(2, "x\n", "83", 0)[1] == "no ids for HE-83 at the head (scripts/catalogue.py trace: exit 2)"),
+            ("the ids a trace judged are counted with the device and the unknown ones; no list is not an empty list",
+             judged_count(ids_at_head(judged)) == 3 and judged_count(ids_at_head(empty)) == 0
+             and judged_count(ids_at_head(os.path.join(tmp, "bare"))) is None),
+            ("only a ticket's trace that exits neither 0 nor 1 is the infrastructure's",
+             [trace_infra(c, "83") for c in (0, 1, 2, 124, 127)] == [False, False, True, True, True]
+             and [trace_infra(c, None) for c in (0, 1, 2, 124)] == [False] * 4),
+            ("a full run goes on after its receipt only when the tests were green and the ticket was read",
+             skip_reason(True, False) is None and skip_reason(True, True) == "the ticket could not be read"
+             and skip_reason(False, False) == "the test step failed" and skip_reason(False, True) == "the test step failed"),
+            ("a run's exit code is 3 when its steps said infrastructure, whatever failed, and 1 for a failed step",
+             [exit_code(c, f) for c, f in ((0, False), (0, True), (3, True), (3, False), (1, True), (1, False))]
+             == [0, 1, 3, 3, 1, 1]),
         ]
         # The receipt step itself, against a stand-in harness that accepts every receipt and records its arguments.
         stand_in = os.path.join(tmp, "stand-in-harness")

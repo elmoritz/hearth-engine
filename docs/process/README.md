@@ -108,8 +108,12 @@ The ids a ticket's run is held to are derived in that run, at its head (E-GATE-3
 the ticket's *Must pass* as it is now and the catalogue in the checkout, and keeps what it judged in
 `<run>/ids.txt` (`<id> local`, `device` or `unknown` per line), which is the list the `receipt` step requires. So
 a row the ticket's own branch adds counts and needs its test, an id named outside parentheses that is not a row
-fails both steps and is named, and an id in a parenthesised aside stays an aside. A ticket the tracker does not
-return fails the trace: the gate has no older list to fall back on. `.build/tickets/HE-N-ids.txt` is what the
+fails both steps and is named, and an id in a parenthesised aside stays an aside. A ticket whose *Must pass*
+names no id passes with `0 ids` in the step's line, so a missing or misspelt heading is seen. A ticket the tracker
+does not return (it fails, or the trace is still waiting after its time limit) fails the trace with `no ids for
+HE-N at the head`, and the run ends with exit `3`, infrastructure, not `1`: the gate has no older list to fall
+back on, and an outage is not the code's fault, so it is retried and never sent to the implementer as a finding.
+Such a run still leaves its receipt and skips what a full run adds. `.build/tickets/HE-N-ids.txt` is what the
 brief saw when it was written, for reading only.
 
 ## What the owner decides
