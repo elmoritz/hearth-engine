@@ -217,7 +217,9 @@ public struct Sprite: Sendable, Hashable {
     /// Mirrors the instance about the vertical line at this canvas x, the anchor's (E-XF-6): what is `d` canvas
     /// pixels left of the line is drawn `d` right of it, so the line stays where it is and the sprite leaves its
     /// rectangle unless the line is the canvas's middle. It applies to every layer after its pose: a glow flips
-    /// with its surface, and a part that turns counter-clockwise turns clockwise. `nil` is not mirrored.
+    /// with its surface, and a part that turns counter-clockwise turns clockwise. `nil` is not mirrored. An axis
+    /// (or a pivot) so far out that a corner lands past the largest `Float` is refused
+    /// (`SpriteFault.positionNotFinite`).
     public var mirrorAxis: Float?
 
     public init(

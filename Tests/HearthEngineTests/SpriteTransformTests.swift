@@ -240,6 +240,90 @@ import Testing
         }
     }
 
+    // MARK: positions past what a Float holds
+
+    static let origin = PixelRect(x: 0, y: 0, width: 16, height: 16)
+    static let largest = Float.greatestFiniteMagnitude
+    /// 2^127: twice it is the first magnitude that narrows to infinity. The value below it, doubled, is the largest
+    /// `Float` there is.
+    static let half = Float(sign: .plus, exponent: 127, significand: 1)
+    static let quarter = Float(sign: .plus, exponent: 126, significand: 1)
+
+    static func unplaced(_ layer: Int, sprite: Int = 0) -> EngineError {
+        .invalidSprite(index: sprite, .positionNotFinite(layer: layer))
+    }
+
+    @Test func `E-XF-1 a pivot that puts a corner past the largest Float is refused`() throws {
+        let canvas = CanvasSize(width: 8, height: 8)
+        // A half turn about canvas (p, 0) shown at 2x draws x at 4p - x: the largest p that still draws puts the
+        // corners at the largest Float, and the next Float up puts them past it.
+        let last = Self.sprite(Self.turned(180, Self.quarter.nextDown, 0), rect: Self.origin, canvas: canvas)
+        #expect(try Self.corners(of: last) == [SIMD2(Self.largest, 0), SIMD2(Self.largest, 0), SIMD2(Self.largest, -16), SIMD2(Self.largest, -16)])
+        let first = Self.sprite(Self.turned(180, Self.quarter, 0), rect: Self.origin, canvas: canvas)
+        #expect(Self.failure([last, first]) == Self.unplaced(0, sprite: 1))
+        #expect(Self.failure([Self.sprite(Self.turned(180, 3e38, 0), rect: Self.origin, canvas: canvas)]) == Self.unplaced(0))
+        // The other way, and the same pivot at rest or turned by nothing, which moves no corner.
+        let lastLeft = Self.sprite(Self.turned(180, -Self.quarter.nextDown, 0), rect: Self.origin, canvas: canvas)
+        #expect(try Self.corners(of: lastLeft).map(\.x) == [-Self.largest, -Self.largest, -Self.largest, -Self.largest])
+        #expect(Self.failure([Self.sprite(Self.turned(180, -Self.quarter, 0), rect: Self.origin, canvas: canvas)]) == Self.unplaced(0))
+        #expect(Self.failure([Self.sprite(Self.turned(360, Self.largest, Self.largest), rect: Self.origin, canvas: canvas)]) == nil)
+        // In y, at one canvas pixel per target pixel: y is drawn at 2p - y.
+        let lastDown = Self.sprite(Self.turned(180, 0, Self.half.nextDown), rect: Self.origin)
+        #expect(try Self.corners(of: lastDown) == [SIMD2(0, Self.largest), SIMD2(-16, Self.largest), SIMD2(0, Self.largest), SIMD2(-16, Self.largest)])
+        #expect(Self.failure([Self.sprite(Self.turned(180, 0, Self.half), rect: Self.origin)]) == Self.unplaced(0))
+        #expect(Self.failure([Self.sprite(Self.turned(180, 0, -Self.half), rect: Self.origin)]) == Self.unplaced(0))
+        // The layer named is its place among the layers drawn, bottom first, inserts at their slots.
+        let bad = Self.layer(Self.turned(180, Self.half, 0))
+        let stacked = Sprite(rect: Self.origin, layers: [Self.layer(.rest), bad, bad])
+        #expect(Self.failure([stacked]) == Self.unplaced(1))
+        let inserted = Sprite(
+            rect: Self.origin, stack: [.layer(Self.layer(.rest)), .slot("s"), .layer(Self.layer(.rest))],
+            inserts: [Sprite.Insert(slot: "s", layer: Self.layer(.rest)), Sprite.Insert(slot: "s", layer: bad)])
+        #expect(Self.failure([inserted]) == Self.unplaced(2))
+        #expect(SpriteFault.positionNotFinite(layer: 2).description == "layer 2 is drawn at a position that is not finite")
+    }
+
+    @Test func `E-XF-1 a layer is refused for where it would be drawn whether or not it draws`() throws {
+        let pose = Self.turned(180, Self.half, 0)
+        // Nothing left of the layer, of the sprite, or a texture that is not resident: the same refusal.
+        let absent = Sprite(rect: Self.origin, layers: [SpriteLayer(fill: .color(.red), intensity: 0, pose: pose)])
+        #expect(Self.failure([absent]) == Self.unplaced(0))
+        let faded = Sprite(rect: Self.origin, layers: [Self.layer(pose)], alpha: 0)
+        #expect(Self.failure([faded]) == Self.unplaced(0))
+        let pending = Sprite(rect: Self.origin, layers: [Self.layer(pose, fill: .texture("pending"))])
+        #expect(Self.failure([pending], table: Self.table) == Self.unplaced(0))
+        // A sprite without area has no corners: it draws nothing and is not refused for them.
+        let flat = Sprite(rect: PixelRect(x: 0, y: 0, width: 0, height: 16), layers: [Self.layer(pose)], mirrorAxis: Self.half)
+        #expect(try Self.plan([flat]).draws.isEmpty)
+        // A value of the description is named before a position.
+        var unreal = absent
+        unreal.alpha = .nan
+        #expect(Self.failure([unreal]) == .invalidSprite(index: 0, .valueNotFinite("alpha")))
+    }
+
+    @Test func `E-XF-1 each corner alone past the largest Float refuses the layer`() {
+        // A square of side S = 2^126 at the origin, turned 45 degrees about its top-left corner and mirrored about
+        // canvas x = a: x is drawn at 2a - (x cos + y sin). Each case sends one corner past 4S = 2^128 and keeps
+        // the other three inside.
+        let side = Self.quarter
+        let rect = PixelRect(x: 0, y: 0, width: side, height: side)
+        let corners = [SIMD2<Float>(0, 0), SIMD2(side, 0), SIMD2(0, side), SIMD2(side, side)]
+        let cases: [(degrees: Float, axis: Float, corner: Int)] = [
+            (45, 2 * side, 0), (-45, -1.75 * side, 1), (-45, 1.75 * side, 2), (45, -1.5 * side, 3),
+        ]
+        for (degrees, axis, corner) in cases {
+            let sprite = Self.sprite(Self.turned(degrees, 0, 0), rect: rect, mirrorAxis: axis)
+            let map = SpriteTransform(pose: Self.turned(degrees, 0, 0), in: sprite)
+            let finite = corners.map { map.apply($0).x.isFinite && map.apply($0).y.isFinite }
+            #expect(finite == (0..<4).map { $0 != corner }, "\(degrees) \(axis)")
+            #expect(!map.isFinite(over: rect))
+            #expect(Self.failure([sprite]) == Self.unplaced(0), "\(degrees) \(axis)")
+            // The same turn with the axis a quarter of the way back keeps all four.
+            let near = Self.sprite(Self.turned(degrees, 0, 0), rect: rect, mirrorAxis: axis / 2)
+            #expect(Self.failure([near]) == nil && SpriteTransform(pose: Self.turned(degrees, 0, 0), in: near).isFinite(over: rect))
+        }
+    }
+
     // MARK: E-XF-4
 
     static let strip = TextureRegion(name: "strip", x: 32, y: 8, width: 64, height: 8)
@@ -360,6 +444,29 @@ import Testing
             #expect(Self.failure([Self.sprite(.rest), Self.sprite(.rest, mirrorAxis: bad)]) == .invalidSprite(index: 1, .valueNotFinite("mirrorAxis")))
         }
         #expect(Self.failure([Self.sprite(.rest, mirrorAxis: 0), Self.sprite(.rest, mirrorAxis: -1e6)]) == nil)
+    }
+
+    @Test func `E-XF-6 a mirror axis that puts a corner past the largest Float is refused`() throws {
+        // About canvas x = a, x is drawn at 2a - x. The largest axis that still draws puts the corners at the
+        // largest Float; the next Float up, 2^127, puts them past it.
+        let last = Self.sprite(.rest, rect: Self.origin, mirrorAxis: Self.half.nextDown)
+        #expect(try Self.corners(of: last) == [SIMD2(Self.largest, 0), SIMD2(Self.largest, 0), SIMD2(Self.largest, 16), SIMD2(Self.largest, 16)])
+        let first = Self.sprite(.rest, rect: Self.origin, mirrorAxis: Self.half)
+        #expect(Self.failure([last, first]) == Self.unplaced(0, sprite: 1))
+        #expect(Self.failure([Self.sprite(.rest, rect: Self.origin, mirrorAxis: 3e38)]) == Self.unplaced(0))
+        // Left of the canvas the same.
+        let lastLeft = Self.sprite(.rest, rect: Self.origin, mirrorAxis: -Self.half.nextDown)
+        #expect(try Self.corners(of: lastLeft).map(\.x) == [-Self.largest, -Self.largest, -Self.largest, -Self.largest])
+        #expect(Self.failure([Self.sprite(.rest, rect: Self.origin, mirrorAxis: -Self.half)]) == Self.unplaced(0))
+        // The axis is in canvas pixels: shown at 2x, half the axis is as far.
+        let canvas = CanvasSize(width: 8, height: 8)
+        #expect(Self.failure([Self.sprite(.rest, rect: Self.origin, canvas: canvas, mirrorAxis: Self.quarter.nextDown)]) == nil)
+        #expect(Self.failure([Self.sprite(.rest, rect: Self.origin, canvas: canvas, mirrorAxis: Self.quarter)]) == Self.unplaced(0))
+        // A wide rectangle with only its left or only its right corners past the range.
+        let wide = PixelRect(x: 0, y: 0, width: Self.half, height: 16)
+        #expect(Self.failure([Self.sprite(.rest, rect: wide, mirrorAxis: Self.half)]) == Self.unplaced(0))
+        #expect(Self.failure([Self.sprite(.rest, rect: wide, mirrorAxis: -Self.quarter)]) == Self.unplaced(0))
+        #expect(Self.failure([Self.sprite(.rest, rect: wide, mirrorAxis: Self.quarter)]) == nil)
     }
 
     @Test func `E-XF-6 the axis at the canvas edges, a scaled canvas and a mirrored turn`() throws {

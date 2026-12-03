@@ -68,19 +68,23 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   top-left, y down) or `.cell(column:count:)`. A cell cannot be turned: the pose is one enum. `checkedLayers` also
   refuses a pose, canvas or axis that is not finite, a canvas without area and a cell outside its sheet;
   `Sprite.eachPlacementValue` is the one list of the numbers that must be finite, as `eachUnitValue` is for the
-  clamped ones.
+  clamped ones. Finite values can still place a corner past the largest `Float` (a pivot or an axis far out, times
+  the canvas's scale): that is refused in the plan, where the map exists (`positionNotFinite`).
 - **`PartMotion.swift`**: `PartMotion`, how a part moves, as pure maths from an `EngineTime` to a pose: `spin`
   (`speed * t`, the one product, so exact, E-XF-2), `sway` (`amplitude * sin(2π(t / period + phase))`, the time
   wrapped into the period first, E-XF-3) and `frames` (a flipbook's column, `EngineTime.frameIndex` at
   `count / period` columns per second, E-XF-4). `scaled(amplitude:)` multiplies a sway's amplitude and keeps its
   period and phase (E-XF-7). `pose(at:pivot:)` wraps the angle to one turn in `Double` before it becomes a `Float`.
-  A motion never gives a value that is not finite: where there is nothing to compute the part stands still. The
+  A motion never gives a value that is not finite: where there is nothing to compute the part stands still. A
+  flipbook without a sheet (a count below 1) gives a cell of no sheet, a pose the renderer refuses. The
   engine holds no motion and no time (invariant 2): the caller evaluates one and writes the pose into the frame.
 - **`SpriteTransform.swift`** (internal, pure): the affine map from a layer's rest position in target pixels to
   where it is drawn, in `Double`: the layer's turn on the canvas, then the instance's mirror, with the canvas scaled
   into the rectangle. The one place a pose and a mirror axis become positions. With one scale on both axes a turn is
   rigid (E-XF-8); a rectangle of another aspect than its canvas stretches the instance, turned parts included.
   Quarter turns use exact sines and cosines, so a turn of 0 or of a whole turn is the rest pose bit for bit.
+  Its terms are finite `Double`s for any sprite that passed `checkedLayers`; a position is narrowed to `Float`
+  unchecked, and `isFinite(over:)` says whether the four corners of a rectangle survive that.
 - **`ColorPipeline.swift`**: `SRGB` (the exact piecewise transfer functions, clamped, a table for bytes),
   `RGBA8.premultiplied()` and, internal, `ColorPipeline` and `OutputTransfer`: where D1 lives outside the page
   mapping. An `RGBA8` the engine draws or reads back is sRGB-encoded and premultiplied in linear light
@@ -128,7 +132,10 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   silhouette, is absent: no draw, its texture not resolved. A missing or non-resident texture of a layer draws
   what the options say, shaded like the layer. A layer's pose and its sprite's mirror move the four corners of its
   quad through `SpriteTransform` and change nothing else: the uv stay with their corners, and the level of detail,
-  the clamp and the shading are the rest pose's (rotation does not change the scale). A layer in `.cell` draws
+  the clamp and the shading are the rest pose's (rotation does not change the scale). A layer whose transform puts
+  a corner of the sprite's rectangle at a position that is not finite is refused (`positionNotFinite`, with the
+  layer's place among those drawn), whether or not the layer draws, so the refusal does not wait for a texture or
+  a fade; a sprite without area has no corners and is skipped as before. A layer in `.cell` draws
   `FramePlan.column`: that column of its texture or region as a region of its own, so the clamp is the cell's and
   no neighbour is sampled; a sheet whose width the columns do not divide, or a trimmed one, is refused
   (`sheetNotDivisible`, `sheetTrimmed`), and a colour has no cells.
@@ -301,7 +308,7 @@ Inside `HearthHarness`:
   (`CanvasSize?`) and `Sprite.mirrorAxis` (`Float?`, a canvas x) place the instance; `CanvasPoint` is a point of
   the canvas, in canvas pixels from the top-left, y down.
   `SpriteFault` (`rectNotFinite`, `valueNotFinite`, `duplicateSlot`, `unknownSlot`, `canvasNotPositive`,
-  `cellOutOfRange`, `sheetNotDivisible`, `sheetTrimmed`) says what `EngineError.invalidSprite` refused.
+  `cellOutOfRange`, `sheetNotDivisible`, `sheetTrimmed`, `positionNotFinite`) says what `EngineError.invalidSprite` refused.
 - `PartMotion`: `.spin(degreesPerSecond:)`, `.sway(amplitudeDegrees:period:phase:)`, `.frames(count:period:)`;
   `angle(at:)`, `column(at:)`, `scaled(amplitude:)` and `pose(at:pivot:)`, which gives the `SpriteLayer.Pose` of a
   layer that moves this way at an `EngineTime`.
@@ -367,8 +374,10 @@ Inside `HearthHarness`:
   order given: depth order across sprites is the sort's (#24), and a sprite's layers stay contiguous (E-SORT-7).
   Where a layer is drawn is `SpriteTransform` and nowhere else: whatever must follow a sprite's parts (a rig's
   mirror, a hit shape, an emitter in canvas coordinates) maps its points through it, and a new kind of placement is
-  a term of that map. The transform is applied on the CPU, per corner, so batching (#6) needs nothing per instance
-  for it.
+  a term of that map. Today the transform is applied on the CPU, per corner, and a draw carries nothing for it.
+  That holds for batching (#6) only while vertices stay expanded on the CPU: E-BATCH-1 asks for one instanced draw
+  per blend group, and an instanced quad then carries the layer's affine (its rectangle composed with
+  `SpriteTransform`, six numbers) in place of a rectangle, with `isFinite(over:)` still asked on the CPU.
 - **Time**: on screen, time enters through `FrameContext.clock`, from the link's target timestamps; offscreen,
   through `HarnessScene.frame`. `render` takes no time while the engine has no animated value of its own. Part
   motion (HE-5) keeps it that way: `PartMotion` is evaluated by whoever builds the frame, at the frame's time, and

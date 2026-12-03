@@ -18,6 +18,11 @@ public enum SpriteFault: Error, Sendable, Equatable, CustomStringConvertible {
     case sheetNotDivisible(width: Int, count: Int)
     /// A layer's sheet is a trimmed region: its columns are columns of a canvas the page does not hold.
     case sheetTrimmed
+    /// A layer would be drawn with a corner at a position that is not finite: every value is finite, but the
+    /// pivot, the canvas's scale and the mirror axis together put the corner past the largest `Float`. `layer`
+    /// is its place among the layers the sprite draws, bottom first, inserts at their slots. A sprite without
+    /// area has no corners and is not refused for them.
+    case positionNotFinite(layer: Int)
 
     public var description: String {
         switch self {
@@ -29,6 +34,7 @@ public enum SpriteFault: Error, Sendable, Equatable, CustomStringConvertible {
         case .cellOutOfRange(let column, let count): "column \(column) is not one of a sheet of \(count)"
         case .sheetNotDivisible(let width, let count): "a sheet \(width) texels wide does not divide into \(count) columns"
         case .sheetTrimmed: "a sheet cannot be a trimmed region"
+        case .positionNotFinite(let layer): "layer \(layer) is drawn at a position that is not finite"
         }
     }
 }

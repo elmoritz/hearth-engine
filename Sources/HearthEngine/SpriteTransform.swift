@@ -37,7 +37,8 @@ struct SpriteTransform: Equatable {
     }
 
     /// The map of a layer in `pose` of `sprite`. The sprite has passed `Sprite.checkedLayers` and its rectangle
-    /// has an area, so every number is finite and no scale is 0.
+    /// has an area, so the six terms are finite `Double`s and no scale is 0. That says nothing of where a point
+    /// lands as a `Float`: a pivot or an axis far enough out puts it past the largest one (`isFinite(over:)`).
     init(pose: SpriteLayer.Pose, in sprite: Sprite) {
         let rect = sprite.rect
         let scaleX = Double(rect.width) / Double(sprite.canvas?.width ?? rect.width)
@@ -66,10 +67,26 @@ struct SpriteTransform: Equatable {
         }
     }
 
-    /// Where the point (`x`, `y`) of the rest position is drawn.
+    /// Where the point (`x`, `y`) of the rest position is drawn. The narrowing to `Float` is not checked here: a
+    /// result past the largest `Float` is infinite.
     func apply(_ point: SIMD2<Float>) -> SIMD2<Float> {
         let x = Double(point.x)
         let y = Double(point.y)
         return SIMD2(Float(xx * x + xy * y + tx), Float(yx * x + yy * y + ty))
+    }
+
+    /// Whether all four corners of `rect`, a finite rectangle, are drawn at finite positions. The frame plan asks
+    /// this of every layer before it writes a vertex, so no position that is not finite reaches a draw. The map is
+    /// affine and narrowing keeps order, so every point inside the rectangle is then finite too.
+    func isFinite(over rect: PixelRect) -> Bool {
+        let right = rect.x + rect.width
+        let bottom = rect.y + rect.height
+        return isFinite(at: rect.x, rect.y) && isFinite(at: right, rect.y) && isFinite(at: rect.x, bottom)
+            && isFinite(at: right, bottom)
+    }
+
+    private func isFinite(at x: Float, _ y: Float) -> Bool {
+        let drawn = apply(SIMD2(x, y))
+        return drawn.x.isFinite && drawn.y.isFinite
     }
 }

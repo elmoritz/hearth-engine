@@ -3,8 +3,8 @@ import Foundation
 /// A validated frame, ready for any GPU back end: what to clear with, the vertices and one draw per visible quad,
 /// opaque draws first.
 ///
-/// Building a plan is pure, so every refusal (target size, format, a quad that is not finite, a missing texture
-/// or region) is decided on the CPU, before a Metal call exists that validation could object to. A plan reads one
+/// Building a plan is pure, so every refusal (target size, format, a quad that is not finite, a sprite's layer
+/// drawn where no `Float` reaches, a missing texture or region) is decided on the CPU, before a Metal call exists that validation could object to. A plan reads one
 /// pinned `TextureTable` and nothing else, and resolves each `TextureID` once to a slot (no string lookup in the
 /// back end).
 struct FramePlan {
@@ -149,12 +149,17 @@ struct FramePlan {
                 throw .invalidSprite(index: index, error)
             }
             guard sprite.rect.width > 0, sprite.rect.height > 0 else { continue }
-            for layer in layers {
-                guard let shading = FramePlan.shading(of: layer, in: sprite) else { continue }
+            for (position, layer) in layers.enumerated() {
                 // The layer's pose and the instance's mirror move the corners of its quad and nothing else: the
-                // level of detail, the clamp and the shading are the rest pose's (E-XF-1, -6, -8).
-                var style = Style(
-                    blend: .premultipliedOver, shading: shading, transform: SpriteTransform(pose: layer.pose, in: sprite))
+                // level of detail, the clamp and the shading are the rest pose's (E-XF-1, -6, -8). Where they move
+                // them is a rule on the description, like a finite rectangle: asked of a layer whether or not it
+                // draws, so a frame is not refused only once a texture has arrived or a fade has begun.
+                let transform = SpriteTransform(pose: layer.pose, in: sprite)
+                guard transform.isFinite(over: sprite.rect) else {
+                    throw .invalidSprite(index: index, .positionNotFinite(layer: position))
+                }
+                guard let shading = FramePlan.shading(of: layer, in: sprite) else { continue }
+                var style = Style(blend: .premultipliedOver, shading: shading, transform: transform)
                 if case .cell(let column, let count) = layer.pose {
                     style.cell = Cell(column: column, count: count, sprite: index)
                 }
