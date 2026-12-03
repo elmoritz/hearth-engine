@@ -61,7 +61,6 @@ struct ScreenRig {
         }
     }
 
-    /// Draws calls of the last frame: its quads plus the final stage.
     /// Quads the last frame drew (one draw call holds them since HE-6, so the tests count instances).
     var instances: Int { submitter.backend.counters.instances }
 }

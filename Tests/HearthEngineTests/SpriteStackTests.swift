@@ -135,7 +135,9 @@ import Testing
         let quads = [Quad(x: 0, y: 0, width: 16, height: 16, color: .magenta), Quad(x: 1, y: 1, width: 1, height: 1, color: cyan, blend: Self.over)]
         let plan = try Self.plan(sprites, quads: quads)
         #expect(Self.colors(plan) == [.magenta, cyan, .red, .green, .blue, .white, .black])
-        #expect(plan.firstVertices == [0, 6, 12, 18, 24, 30, 36])
+        // One place per draw, in the draws' order: a draw's vertices are where its index says.
+        let corners: [SIMD2<Float>] = [SIMD2(0, 0), SIMD2(1, 1), SIMD2(0, 0), SIMD2(0, 0), SIMD2(0, 0), SIMD2(4, 4), SIMD2(4, 4)]
+        #expect(plan.places.map(\.topLeft) == corners)
         #expect(plan.draws.map(\.blend) == [.opaque, Self.over, Self.over, Self.over, Self.over, Self.over, Self.over])
         // Every layer covers the sprite's rectangle.
         try #require(plan.vertices.count == 7 * 24)
@@ -252,7 +254,7 @@ import Testing
                 }
             }
             #expect(Self.colors(plan) == expected)
-            #expect(plan.firstVertices == expected.indices.map { $0 * 6 })
+            #expect(plan.places.count == expected.count)
             #expect(plan.vertices.count == expected.count * 24)
             drawn += expected.count
         }

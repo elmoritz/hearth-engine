@@ -57,7 +57,8 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   values with no GPU object and no closure. A `Sprite` (HE-4) is one of them: a rectangle, a stack of
   `SpriteLayer`s and named slots (bottom first), the layers inserted into those slots, and what applies to the
   whole instance (tint, alpha, fill mode). `Sprite.eachLayer` is the one walk that puts every insert at
-  its slot (`resolvedLayers()` is its list form); a slot nothing is inserted into is nothing (E-BLEND-6).
+  its slot (`resolvedLayers()` is its list form); a slot nothing is inserted into is nothing (E-BLEND-6). A plan
+  goes over a sprite twice, `check()` and then `eachLayer`, and neither allocates.
   `Sprite.check()` holds the rules on the
   description (finite rectangle and values, slots declared once, no insert without its slot), each a `SpriteFault`.
   It runs for every sprite of every frame, so a sprite that passes builds no name and no array (`Sprite.eachUnitValue` walks the
@@ -432,14 +433,18 @@ Inside `HearthHarness`:
   (D15).
 - **Batching**: the capacity of the bound set is `FramePlan.textureSetCapacity` and `TEXTURE_SET_CAPACITY` in
   the shader, changed together (a test reads the array's length from the pipeline's reflection); D-BATCH-1's
-  sweep lowers the limit per render through `RenderOptions.Controls.batchTextures`. A per-instance value is a
+  sweep lowers the limit per render through `RenderOptions.Controls.batchTextures`. Every fragment loads its
+  128-byte instance from the instance buffer and indexes the texture array, a cost per covered pixel that K = 1
+  pays as well: the sweep on the floor device measures that fill-rate cost (GPU time at full-screen overdraw
+  against a build without the per-fragment load) alongside K. A per-instance value is a
   field of `FramePlan.Instance` and of the shader's struct, at the same offset (a test holds them together);
   `mask` and `reserved` are the room D24 left for a mask slot and a per-instance colour (#14, #42).
 - **Sprites**: what a layer outputs is `FramePlan.shading(of:in:)` on the CPU and `shade` in the shader, and
   nowhere else. A new per-instance effect is a field of `Shading` and a line of `shade` whose identity value leaves
   the source untouched; a new layer kind is a `SpriteLayer.Kind` (and a spelling in the scene file). Tweens (#10)
-  write `alpha`, `tint` and `intensity`; overshoot is clamped, not refused. Sprites draw after the quads in the
-  order given: depth order across sprites is the sort's (#24), and a sprite's layers stay contiguous (E-SORT-7).
+  write `alpha`, `tint` and `intensity`; overshoot is clamped, not refused. Sprites draw after the quads: those
+  without a `SpriteOrder` first, in the order given, then the keyed ones by their key (E-SORT-1); the order of
+  boxed sprites is the box sort's (#24), and a sprite's layers stay contiguous (E-SORT-7).
   Where a layer is drawn is `SpriteTransform` and nowhere else: whatever must follow a sprite's parts (a rig's
   mirror, a hit shape, an emitter in canvas coordinates) maps its points through it, and a new kind of placement is
   a term of that map. The transform is applied on the CPU, per corner, and an instance carries the four corners
