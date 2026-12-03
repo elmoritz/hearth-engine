@@ -1,3 +1,25 @@
+/// What is wrong with a sprite (`EngineError.invalidSprite`).
+public enum SpriteFault: Error, Sendable, Equatable, CustomStringConvertible {
+    /// The rectangle is not finite.
+    case rectNotFinite
+    /// A value is NaN or infinite. The text names it: `alpha`, `mode.amount`, `mode.dim`, `stack[2].intensity`,
+    /// `inserts[0].intensity`.
+    case valueNotFinite(String)
+    /// The stack declares this slot more than once.
+    case duplicateSlot(String)
+    /// An insert names a slot the stack does not declare.
+    case unknownSlot(String)
+
+    public var description: String {
+        switch self {
+        case .rectNotFinite: "its rectangle is not finite"
+        case .valueNotFinite(let what): "its \(what) is not finite"
+        case .duplicateSlot(let name): "slot '\(name)' is declared twice"
+        case .unknownSlot(let name): "an insert names slot '\(name)', which the stack does not declare"
+        }
+    }
+}
+
 /// Every way the engine refuses a request. The engine throws one of these and never crashes (E-HAR-4).
 public enum EngineError: Error, Sendable, Equatable, CustomStringConvertible {
     /// No Metal device: a hosted runner, or a caller that passed `nil`.
@@ -38,6 +60,9 @@ public enum EngineError: Error, Sendable, Equatable, CustomStringConvertible {
     case unreadableAsset(String)
     /// A page encoding this device cannot sample (ASTC where the device lacks it), probed by creating a page.
     case unsupportedTextureEncoding(TextureEncoding)
+    /// The sprite at this index of the frame cannot be drawn: a value that is not finite, or slots that do not
+    /// resolve (E-BLEND-6).
+    case invalidSprite(index: Int, SpriteFault)
 
     public var description: String {
         switch self {
@@ -77,6 +102,8 @@ public enum EngineError: Error, Sendable, Equatable, CustomStringConvertible {
             "unreadable asset: \(what)"
         case .unsupportedTextureEncoding(let encoding):
             "unsupported texture encoding \(encoding)"
+        case .invalidSprite(let index, let fault):
+            "sprite \(index): \(fault)"
         }
     }
 }

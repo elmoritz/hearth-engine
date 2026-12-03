@@ -90,16 +90,129 @@ public struct Quad: Sendable, Hashable {
     }
 }
 
+/// One layer of a sprite: a fill over the sprite's rectangle.
+///
+/// Every layer meets what is under it through the one premultiplied blend state (`one`, `oneMinusSourceAlpha`,
+/// E-BLEND-2). What differs is what the layer outputs: a surface its premultiplied colour and coverage, a glow its
+/// light with alpha 0, which under that state is pure addition.
+public struct SpriteLayer: Sendable, Hashable {
+    public enum Kind: Sendable, Hashable, CaseIterable {
+        /// Outputs (rgb, a): covers what is under it by its alpha.
+        case surface
+        /// Outputs (light, 0): added to what is under it. The order among glows does not matter.
+        case glow
+    }
+
+    public var fill: Quad.Fill
+    public var kind: Kind
+    /// How much of the layer there is: 0 is the layer absent, 1 the layer, a half its linear half (E-BLEND-3).
+    /// Clamped to `0...1`; a value that is not finite is refused (`SpriteFault.valueNotFinite`).
+    public var intensity: Float
+
+    public init(fill: Quad.Fill, kind: Kind = .surface, intensity: Float = 1) {
+        self.fill = fill
+        self.kind = kind
+        self.intensity = intensity
+    }
+}
+
+/// A stack of layers over one rectangle, drawn bottom to top in declared order (E-BLEND-1).
+///
+/// `rect` is the canvas every layer shares: a trimmed region draws into the part of it its trim describes, as in a
+/// `Quad`. A `.slot` in the stack is a named place between two declared layers; `inserts` puts extra layers
+/// there (E-BLEND-6). A slot nothing is inserted into draws nothing, so a sprite with a slot and one without render
+/// the same bytes.
+///
+/// `tint`, `alpha` and `mode` apply to every layer of this instance. Colours follow the engine's one convention
+/// (sRGB-encoded, premultiplied in linear light), and everything is computed in linear light: a layer's output
+/// is first what its kind says, then what `mode` makes of it, then multiplied on all four channels by the tint,
+/// `alpha` and the layer's `intensity`.
+public struct Sprite: Sendable, Hashable {
+    public enum Element: Sendable, Hashable {
+        case layer(SpriteLayer)
+        /// A named place for inserted layers. A name appears once in a stack.
+        case slot(String)
+    }
+
+    /// An extra layer for a named slot. Several inserts into one slot draw in the order given.
+    public struct Insert: Sendable, Hashable {
+        public var slot: String
+        public var layer: SpriteLayer
+
+        public init(slot: String, layer: SpriteLayer) {
+            self.slot = slot
+            self.layer = layer
+        }
+    }
+
+    /// What the instance does to the colour of its layers (E-BLEND-7). Coverage is never changed.
+    public enum FillMode: Sendable, Hashable {
+        /// The layers as they are.
+        case plain
+        /// Every surface layer's colour replaced by this one, its alpha kept: output `colour * layer alpha`, so
+        /// an opaque colour keeps the sprite's alpha exactly. A glow has no coverage and draws nothing.
+        case silhouette(RGBA8)
+        /// `amount` moves each layer's colour toward its luminance in linear light (Rec. 709 weights): 0 is the
+        /// colour, 1 the luminance. `dim` then scales the light by `1 - dim` and keeps alpha. Both are clamped
+        /// to `0...1`; a value that is not finite is refused.
+        case desaturated(amount: Float, dim: Float)
+    }
+
+    public var rect: PixelRect
+    /// Layers and slots, bottom first.
+    public var stack: [Element]
+    public var inserts: [Insert]
+    /// Multiplies every layer; `.white` is the identity (E-BLEND-5).
+    public var tint: RGBA8
+    /// The instance's opacity, clamped to `0...1`: 0 draws nothing. A value that is not finite is refused.
+    public var alpha: Float
+    public var mode: FillMode
+
+    public init(
+        rect: PixelRect, stack: [Element], inserts: [Insert] = [], tint: RGBA8 = .white, alpha: Float = 1,
+        mode: FillMode = .plain
+    ) {
+        self.rect = rect
+        self.stack = stack
+        self.inserts = inserts
+        self.tint = tint
+        self.alpha = alpha
+        self.mode = mode
+    }
+
+    /// A sprite of layers only, bottom first.
+    public init(
+        rect: PixelRect, layers: [SpriteLayer], tint: RGBA8 = .white, alpha: Float = 1, mode: FillMode = .plain
+    ) {
+        self.init(rect: rect, stack: layers.map { .layer($0) }, tint: tint, alpha: alpha, mode: mode)
+    }
+
+    /// The layers this sprite draws, bottom first: the declared ones with every insert at its slot.
+    func resolvedLayers() throws(SpriteFault) -> [SpriteLayer] {
+        stack.compactMap { element in
+            if case .layer(let layer) = element { layer } else { nil }
+        }
+    }
+
+    /// A value from outside in `0...1`. The caller has refused what is not finite.
+    static func unit(_ value: Float) -> Float {
+        value
+    }
+}
+
 /// Everything one frame draws: an immutable value with no closures and no GPU objects (invariant 2), so it can
 /// cross threads and be serialised (E-API-2). Quads are drawn in order: every opaque quad before every blended one
-/// (E-PASS-3); a later opaque quad overwrites an earlier one.
+/// (E-PASS-3); a later opaque quad overwrites an earlier one. Sprites are drawn after every quad, in order, each
+/// one's layers bottom first.
 public struct FrameDescription: Sendable, Hashable {
     public var clearColor: RGBA8
     public var quads: [Quad]
+    public var sprites: [Sprite]
 
-    public init(clearColor: RGBA8 = .clear, quads: [Quad] = []) {
+    public init(clearColor: RGBA8 = .clear, quads: [Quad] = [], sprites: [Sprite] = []) {
         self.clearColor = clearColor
         self.quads = quads
+        self.sprites = sprites
     }
 }
 

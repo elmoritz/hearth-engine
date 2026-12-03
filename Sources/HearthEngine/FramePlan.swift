@@ -28,11 +28,29 @@ struct FramePlan {
         var multiplyAlpha: Bool
     }
 
+    /// What a draw does to its source's colour before it is blended, in linear light (E-BLEND-2, -3, -5, -7):
+    /// per-draw data today, per instance once quads are batched (#6). The shader's `shade` reads it in this
+    /// order: a glow drops its alpha; a silhouette becomes `flat * alpha`, anything else moves toward its
+    /// luminance by `desaturate`; the result is multiplied by `multiplier` on all four channels.
+    struct Shading: Equatable {
+        /// Tint, instance alpha and layer intensity (and dim, on rgb) as one premultiplied factor.
+        var multiplier: SIMD4<Float>
+        /// The silhouette's colour as the scene holds it.
+        var flat: SIMD4<Float>
+        var desaturate: Float
+        var silhouette: Bool
+        var glow: Bool
+
+        /// A quad's shading: the source as it is. Multiplying by 1 and mixing by 0 are exact.
+        static let identity = Shading(multiplier: .one, flat: .zero, desaturate: 0, silhouette: false, glow: false)
+    }
+
     struct Draw: Equatable {
         /// Index of the first of this quad's six vertices.
         var firstVertex: Int
         var source: Source
         var blend: Quad.Blend
+        var shading = Shading.identity
     }
 
     /// Floats per vertex: position x, y in target pixels, then texture u, v.
