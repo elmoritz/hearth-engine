@@ -20,7 +20,8 @@ public struct StoredReference: Sendable, Equatable {
 ///
 /// The files a failed comparison leaves (`<stem>.actual.png`, `<stem>.expected.png`) are straight alpha and a
 /// composite (`<stem>.over-RRGGBB.png`) is opaque: neither is the image, and no function here takes or gives a
-/// name that ends like one of them.
+/// name that ends like one of them. Nor one that ends `.at-base`, the stem of a base view: the views of `x` at
+/// the base and of a reference `x.at-base` would be the same files.
 public struct ReferenceStore: Sendable, Equatable {
     /// The view folder by convention, relative to the repository: outside `Tests/`, a build product.
     public static let viewFolder = ".build/reference-views"
@@ -48,7 +49,8 @@ public struct ReferenceStore: Sendable, Equatable {
     /// A file of that name is replaced. The view is written first: when the stored file cannot be written, what is
     /// left is a build product, and never a reference under `Tests/` without its view.
     ///
-    /// Throws `evidenceName`, writing nothing, for a name that ends like a comparison's or a view's file, and
+    /// Throws `evidenceName`, writing nothing, for a name that ends like a comparison's or a view's file
+    /// (`isEvidenceName`: `.actual`, `.expected`, `.over-RRGGBB`, `.at-base`), and
     /// `artifactWriteFailed` when a folder cannot be written.
     public func record(_ image: PixelImage, name: String) throws(GoldenError) -> StoredReference {
         let stem = try Self.stem(name)
@@ -85,7 +87,8 @@ public struct ReferenceStore: Sendable, Equatable {
     /// names as `old_view`. The bytes are read through `PNGDecoder`, so `ReferenceView.write` accepts them: they
     /// are the encoding of the image it shows.
     ///
-    /// Throws `unreadableReference`, writing nothing, for bytes the harness did not write.
+    /// Throws `unreadableReference`, writing nothing, for bytes the harness did not write, and `evidenceName` for
+    /// a name `record` refuses.
     public func writeBaseView(of stored: some DataProtocol, name: String) throws(GoldenError) -> ReferenceViewFiles {
         let stem = try Self.stem(name)
         let image = try Self.image(stored, file: "\(stem).png")
@@ -100,15 +103,17 @@ public struct ReferenceStore: Sendable, Equatable {
     }
 
     /// Whether a file stem ends like something a comparison or a view leaves for a person: its last part, after
-    /// any `.png`, is `actual`, `expected` or `over-` and six hex digits. Case is not held apart: the file system
-    /// of the development host does not hold it apart either.
+    /// any `.png`, is `actual`, `expected`, `at-base` or `over-` and six hex digits. `<stem>.at-base` is the stem
+    /// `writeBaseView` gives the view of the image at the base: a reference of that name would have its view
+    /// written over that one. Case is not held apart: the file system of the development host does not hold it
+    /// apart either.
     static func isEvidenceName(_ stem: String) -> Bool {
         var parts = stem.lowercased().split(separator: ".")
         while parts.last == "png" {
             parts.removeLast()
         }
         guard let last = parts.last else { return false }
-        if last == "actual" || last == "expected" {
+        if last == "actual" || last == "expected" || last == "at-base" {
             return true
         }
         let digits = last.dropFirst(5)

@@ -10,7 +10,8 @@ public enum GoldenError: Error, Sendable, Equatable {
     /// image handed with them. Both are SHA-256 hashes, lowercase hex: of those bytes, and of the encoding.
     case referenceMismatch(stored: String, encoded: String)
     /// A name handed to `ReferenceStore` that ends like a file a comparison or a view leaves (`.actual`,
-    /// `.expected`, `.over-RRGGBB`): those are pictures for a person, never a reference. The text is the file stem.
+    /// `.expected`, `.over-RRGGBB`): those are pictures for a person, never a reference. Or that ends `.at-base`,
+    /// the stem of the view of an image at the base. The text is the file stem.
     case evidenceName(String)
     /// A stored reference that could not be read from disk. The text is the path and the system's reason.
     case referenceReadFailed(String)

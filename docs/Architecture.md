@@ -199,7 +199,8 @@ Inside `HearthHarness`:
   SHA-256 and the view; `read` gives the image back; `writeBaseView` writes, from the bytes a changed reference had
   at the base, the view a manifest names as `old_view` (`<stem>.at-base.view.json`). All three refuse a name that
   ends like evidence (`.actual`, `.expected`, `.over-RRGGBB`, with or without `.png`, in any case): the files a
-  comparison leaves are straight alpha and not the image. Recording approves nothing (D22 rule 1). `PNGDecoder` is
+  comparison leaves are straight alpha and not the image. They refuse a name ending `.at-base` the same way: its
+  view would be the files of another reference's base view. Recording approves nothing (D22 rule 1). `PNGDecoder` is
   the reader of what `PNGEncoder` writes and of nothing else: it inflates nothing, every refusal is a `PNGFault`,
   and it returns an image exactly when the bytes are that image's encoding, so whatever it reads
   `ReferenceView.write` accepts.
