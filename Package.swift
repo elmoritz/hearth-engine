@@ -21,7 +21,7 @@ let package = Package(
         // D22: the headless harness as a command; `HarnessTool.run` in HearthHarness holds everything it does.
         .executableTarget(name: "hearth-harness", dependencies: ["HearthHarness"], swiftSettings: strict),
         .testTarget(
-            name: "HearthEngineTests", dependencies: ["HearthEngine", "HearthHarness"],
+            name: "HearthEngineTests", dependencies: ["HearthEngine", "HearthHarness", "hearth-harness"],
             // E-SER-2: a scene file of every version this build reads.
             resources: [.copy("Fixtures")], swiftSettings: strict),
     ]

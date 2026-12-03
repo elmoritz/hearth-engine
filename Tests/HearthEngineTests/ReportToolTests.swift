@@ -3,6 +3,7 @@ import Testing
 
 @testable import HearthEngine
 @testable import HearthHarness
+@testable import hearth_harness
 
 /// The harness tool, in process: each command's answer, exit code and files (E-RPT-9), and the rows of the other
 /// report ids that go through it.
@@ -226,6 +227,23 @@ import Testing
         let unwritable = try await Self.run(["render", "--catalogue", "bars", "--out", blocked.path], gpu: HarnessGPU.current)
         #expect(unwritable.code == 2 && unwritable.errorCode == "writeFailed" && unwritable.message.hasPrefix("cannot write blocked: "))
         #expect(try Data(contentsOf: blocked) == Data("x".utf8))
+    }
+
+    @Test func `E-RPT-9 the command prints what the tool returns and exits with its code`() async throws {
+        let (_, report, _) = try Self.rendered(Self.stack, in: "command")
+        let cases: [([String], Int32)] = [
+            (["verify", "--from", report.path], 0), (["pick", "--from", report.path, "--at", "99,0"], 1), (["verify"], 2), ([], 2),
+            (["render", "--catalogue", "bars", "--out", "x"], 3),
+        ]
+        for (arguments, code) in cases {
+            // A process's first argument is its own name; the rest is the tool's.
+            let answer = await HarnessCommand.run(["hearth-harness"] + arguments, gpu: ReportFixtures.noGPU)
+            #expect(answer == (await HarnessTool.run(arguments, gpu: ReportFixtures.noGPU)) && answer.exitCode == code, "\(arguments)")
+        }
+        // Nothing at all, not even a name, is no command.
+        #expect(await HarnessCommand.run([], gpu: ReportFixtures.noGPU).exitCode == 2)
+        let named = try SceneJSON.parse([UInt8](await HarnessCommand.run(["verify", "pick"], gpu: ReportFixtures.noGPU).output))
+        #expect(Ran.object(named)["command"] == .string("pick"))
     }
 
     @Test func `E-RPT-9 files are written all or none`() throws {

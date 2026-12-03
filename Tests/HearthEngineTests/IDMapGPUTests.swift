@@ -63,6 +63,40 @@ import Testing
         }
     }
 
+    @Test(.requiresGPU) func `E-RPT-8 the id pass samples the level and the filter the frame samples`() async throws {
+        for restrictions in [GPURestrictions.none, .floor] {
+            let renderer = try await HarnessGPU.makeCapturingRenderer(restrictions: restrictions)
+            let all = TextureRegion(name: "all", x: 0, y: 0, width: 8, height: 8)
+            // Two pages of two levels: one covered only at level 1, the other only at level 0.
+            let deep = try TextureFixtures.flatLevels(width: 8, height: 8, levels: 2, regions: [all]) { $0 == 1 ? .white : .clear }
+            let shallow = try TextureFixtures.flatLevels(width: 8, height: 8, levels: 2, regions: [all]) { $0 == 0 ? .white : .clear }
+            _ = try await renderer.textures.load("deep", from: .bytes(deep))
+            _ = try await renderer.textures.load("shallow", from: .bytes(shallow))
+            // Drawn at half size, each sampling is of level 1: `deep` is there and `shallow` is not. At full
+            // size it is the other way round.
+            for (index, sampling) in [Sampling.nearest, .linear].enumerated() {
+                let y = Float(index * 8)
+                let frame = FrameDescription(clearColor: .clear, quads: [
+                    Quad(x: 0, y: y, width: 4, height: 4, texture: "deep", region: "all", sampling: sampling, blend: .premultipliedOver),
+                    Quad(x: 8, y: y, width: 4, height: 4, texture: "shallow", region: "all", sampling: sampling, blend: .premultipliedOver),
+                    Quad(x: 16, y: y, width: 8, height: 8, texture: "deep", region: "all", sampling: sampling, blend: .premultipliedOver),
+                    Quad(x: 24, y: y, width: 8, height: 8, texture: "shallow", region: "all", sampling: sampling, blend: .premultipliedOver),
+                ])
+                let capture = try renderer.capture(frame, target: RenderTarget(width: 32, height: 16))
+                let ids = Self.ids(capture.idImage)
+                for row in 0..<16 {
+                    for x in 0..<32 {
+                        let inside = row >= Int(y) && row < Int(y) + (x < 16 ? 4 : 8)
+                        let expected = !inside ? 0 : x < 4 ? 1 : (24..<32).contains(x) ? 4 : 0
+                        #expect(ids[row * 32 + x] == expected, "\(sampling) (\(x), \(row))")
+                        // The map and the frame agree pixel for pixel: owned exactly where the alpha byte is set.
+                        #expect((capture.image[x, row]?.a ?? 0 > 0) == (expected != 0), "\(sampling) (\(x), \(row))")
+                    }
+                }
+            }
+        }
+    }
+
     @Test(.requiresGPU) func `E-RPT-8 the id map names the topmost drawable`() async throws {
         let renderer = try await HarnessGPU.makeCapturingRenderer()
         func sprite(_ x: Float, _ color: RGBA8) -> Sprite {

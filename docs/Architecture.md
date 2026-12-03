@@ -49,7 +49,7 @@ One package (`Package.swift`: Swift 6 language mode and warnings as errors on ev
 |---|---|---|---|
 | `HearthEngine` | `Sources/HearthEngine` | The engine: values, errors, the frame plan, the GPU boundary, shaders, the frame loop | Metal, QuartzCore, Foundation, os |
 | `HearthHarness` | `Sources/HearthHarness` | What tests, the D22 harness tool and later the viewer and the benchmark app are built on: device probe, receipts, golden comparison, synthetic corpus, scene catalogue, the frame report and the tool's commands | `HearthEngine`, Metal, Foundation, CryptoKit |
-| `hearth-harness` | `Sources/hearth-harness` | The D22 harness as a command: `main.swift` hands its arguments to `HarnessTool.run`, prints what it returns and exits with its code. No logic | `HearthHarness`, Foundation |
+| `hearth-harness` | `Sources/hearth-harness` | The D22 harness as a command: `HarnessCommand` hands the process's arguments to `HarnessTool.run`, prints what it returns and exits with its code. No logic of its own; the test target depends on it so that the entry is compiled and reached by a test | `HearthHarness`, Foundation |
 | `HearthEngineTests` | `Tests/HearthEngineTests` | The E and B suites that run on the Mac; `Fixtures/` holds a scene file of every version the engine reads (E-SER-2) and the version-1 file whose rendering is pinned (E-SER-4) | both |
 
 The engine imports nothing of the harness. Inside `HearthEngine`:
