@@ -192,12 +192,18 @@ import Testing
                 let image = try renderer.render(Self.frame(order.map { Self.gridLights[$0] }, clear: .black), target: Self.target)
                 #expect(image == first, "\(restrictions) \(order)")
             }
-            // Any lights, over any background: each order within 1/255 of the sum.
+            // Any lights, over any background: each order within 1/255 of the sum, and of every other order.
             let expected = try Self.reference(Self.frame(Self.anyLights))
+            var images = [PixelImage]()
             for order in orders {
                 let image = try renderer.render(Self.frame(order.map { Self.anyLights[$0] }), target: Self.target)
                 #expect(try Self.passes(image, expected), "\(restrictions) \(order)")
+                for (earlier, other) in images.enumerated() {
+                    #expect(try Self.passes(image, other), "\(restrictions) \(order) against \(orders[earlier])")
+                }
+                images.append(image)
             }
+            #expect(images.count == 24)
             // Glows commute with each other, not with a surface between them: the stack below and above one keeps its place.
             let around = [Self.gridLights[0], Self.color(Self.glass), Self.gridLights[1]]
             let frame = Self.frame(around)
