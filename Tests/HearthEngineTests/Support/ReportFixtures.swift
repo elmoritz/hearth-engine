@@ -1,7 +1,101 @@
 import Foundation
-import HearthHarness
 
 @testable import HearthEngine
+@testable import HearthHarness
+
+extension ReportFixtures {
+    /// A machine without a Metal device, as the harness sees one.
+    static let noGPU = HarnessGPU.probe(environment: [HarnessGPU.noGPUVariable: "1"])
+
+    /// The intended half of `frame` against `library`, with no device.
+    static func report(
+        _ frame: FrameDescription, options: RenderOptions = RenderOptions(), target: RenderTarget = target,
+        time: Double? = nil, _ library: TextureLibrary
+    ) throws -> FrameReport {
+        let list = try DrawList(frame: frame, target: target, options: options, textures: library)
+        // A frame with a substitute or a NaN is still described; its scene hash is of what can be written.
+        let scene = FrameReport.Scene(name: "fixture", view: "main", source: .catalogue, time: time, target: target, sha256: "0")
+        return FrameReport(scene: scene, intended: IntendedReport(list, target: target))
+    }
+
+    /// The frame of a catalogue scene as the tool holds it: described with no device, drawn with one.
+    static func catalogue(_ name: String, time: Double, gpu: HarnessGPU.Availability = noGPU) async throws -> HarnessTool.Frame {
+        let arguments = try ToolArguments(["report", "--catalogue", name, "--time", "\(time)"])
+        return try await HarnessTool.frame(try HarnessTool.scene(arguments), gpu, needsGPU: false, stem: name)
+    }
+
+    /// An id image drawn on the CPU: every surface quad of every drawable, in draw order, the later on top.
+    static func idImage(_ intended: IntendedReport, target: RenderTarget = target) throws -> PixelImage {
+        var image = try PixelImage(width: target.width, height: target.height, filledWith: .clear)
+        for drawable in intended.drawables {
+            let quads = drawable.layers.compactMap { $0.kind == .glow ? nil : $0.draw?.quad }
+            guard let color = IDColor.color(of: drawable.mapId) else { continue }
+            for quad in quads {
+                // Only the pixels the quad's box can reach: the suite draws thousands of these.
+                let xs = quad.map(\.x)
+                let ys = quad.map(\.y)
+                let columns = ObservedReport.clipped(xs.min() ?? 0, xs.max() ?? 0, limit: target.width)
+                for y in ObservedReport.clipped(ys.min() ?? 0, ys.max() ?? 0, limit: target.height) {
+                    for x in columns where QuadGeometry.contains(quad, x: Float(x) + 0.5, y: Float(y) + 0.5) {
+                        image.set(x: x, y: y, to: color)
+                    }
+                }
+            }
+        }
+        return image
+    }
+
+    /// `report` with an observed half measured from a CPU-drawn id image and a flat picture.
+    static func observed(_ report: FrameReport) throws -> FrameReport {
+        var measured = report
+        let target = report.scene.target
+        measured.observed = try ObservedReport.measure(
+            scene: report.scene, intended: report.intended, idImage: try idImage(report.intended, target: target),
+            image: try PixelImage(width: target.width, height: target.height, filledWith: clear), gpu: "cpu",
+            counters: ObservedReport.Counters(GPUCounters()), files: files("fixture"))
+        return measured
+    }
+
+    /// The two file entries of a measurement nobody stores: named, and hashed as nothing.
+    static func files(_ stem: String) -> (image: ObservedReport.File, idMap: ObservedReport.File) {
+        (ObservedReport.File(file: "\(stem).png", sha256: "0"), ObservedReport.File(file: "\(stem).ids.png", sha256: "0"))
+    }
+
+    /// `json` with the value at `path` replaced by what `change` makes of it; nil removes a member. A path
+    /// element is a key, or an index into an array.
+    static func edit(_ json: SceneJSON, _ path: ArraySlice<String>, _ change: (SceneJSON?) -> SceneJSON?) -> SceneJSON {
+        guard let head = path.first else { return change(json) ?? .null }
+        switch json {
+        case .object(var members):
+            if path.count == 1 {
+                members[head] = change(members[head])
+            } else if let member = members[head] {
+                members[head] = edit(member, path.dropFirst(), change)
+            }
+            return .object(members)
+        case .array(var elements):
+            if let index = Int(head), elements.indices.contains(index) {
+                elements[index] = edit(elements[index], path.dropFirst(), change)
+            }
+            return .array(elements)
+        default:
+            return json
+        }
+    }
+
+    /// The bytes of a document with one value changed.
+    static func edited(_ document: Data, _ path: String, _ change: (SceneJSON?) -> SceneJSON?) throws -> Data {
+        let json = try SceneJSON.parse([UInt8](document))
+        return Data(edit(json, ArraySlice(path.split(separator: "/").map(String.init)), change).written())
+    }
+
+    /// A fresh directory for one test.
+    static func directory(_ name: String) throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("hearth-report-\(name)-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+}
 
 /// The textures and the seeded frames of the draw-list and frame-report tests (E-RPT).
 enum ReportFixtures {

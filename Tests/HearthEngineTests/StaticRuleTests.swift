@@ -21,8 +21,9 @@ import Testing
         let manifest = try Repo.read("Package.swift")
         let targets = manifest.components(separatedBy: ".target(").count - 1
             + manifest.components(separatedBy: ".testTarget(").count - 1
+            + manifest.components(separatedBy: ".executableTarget(").count - 1
         let settings = manifest.components(separatedBy: "swiftSettings: strict)").count - 1
-        #expect(targets == 3)
+        #expect(targets == 4)
         #expect(settings == targets)
     }
 

@@ -14,7 +14,12 @@ let package = Package(
     dependencies: [],
     targets: [
         .target(name: "HearthEngine", resources: [.process("Shaders")], swiftSettings: strict),
-        .target(name: "HearthHarness", dependencies: ["HearthEngine"], swiftSettings: strict),
+        .target(
+            name: "HearthHarness", dependencies: ["HearthEngine"],
+            // E-RPT-1: the published schema of the frame report, the one copy.
+            resources: [.copy("Report/frame-report-1.schema.json")], swiftSettings: strict),
+        // D22: the headless harness as a command; `HarnessTool.run` in HearthHarness holds everything it does.
+        .executableTarget(name: "hearth-harness", dependencies: ["HearthHarness"], swiftSettings: strict),
         .testTarget(
             name: "HearthEngineTests", dependencies: ["HearthEngine", "HearthHarness"],
             // E-SER-2: a scene file of every version this build reads.

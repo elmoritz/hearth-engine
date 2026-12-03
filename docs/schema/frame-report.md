@@ -1,0 +1,88 @@
+# The frame report
+
+`hearth.frame-report`, version 1 (D22, E-RPT-1). The schema is
+[`Sources/HearthHarness/Report/frame-report-1.schema.json`](../../Sources/HearthHarness/Report/frame-report-1.schema.json),
+a resource of the `HearthHarness` target and the one copy: `ReportSchema.data()` returns it and
+`ReportSchema.validate` holds a document to it. This page says what the fields mean; the schema says what is
+allowed.
+
+A report is a function of a scene and a time. It holds no date, commit, host name or path (those are the
+receipt's), every list has a stated order, and the bytes are the scene file's JSON spelling: keys sorted by their
+UTF-8 bytes, two-space indent, shortest round-trip numbers. Two runs of one scene at one time give the same
+bytes: the intended half anywhere, the observed half on one GPU (E-RPT-2).
+
+It is evidence a test reads. It is not a second source of truth and nothing a person approves: the PNG stays that.
+
+## `scene`
+
+`name`, `view`, `source` (`catalogue` or `file`), `time` (seconds as a `Double`; `null` for a scene file, which
+holds one frame and no time), `target` and `sha256`: the hash of the frame as a scene file of one view,
+canonically encoded.
+
+## `intended`: what the frame is meant to draw
+
+Needs no GPU. One entry of `drawables` per quad and per sprite of the description, in draw order (quads, then
+sprites without an order key in the order given, then keyed sprites by their key):
+
+| Field | Meaning |
+|---|---|
+| `id` | `quad:<index>` or `sprite:<index>`: the place in the description, stable when the draw order changes. The consumer's own id arrives with picking (#26) |
+| `mapId` | Its id in the id map: its place in draw order plus 1. 0 is "nothing here". The legend is complete by construction: every drawable has one, visible or not |
+| `order` | The sort key (`band`, `depth`, `id`, `part`), or `null` |
+| `rect`, `canvas`, `mirrorAxis`, `tint`, `alpha`, `mode` | As the description holds them |
+| `grid`, `sortBox` | `null` in version 1: the engine has no grid position, height or sort box yet (#22, #23, #24). The ticket that adds one adds a report version |
+| `bounds` | The box of the corners of its draws, in target pixels; `null` without a draw |
+| `culled`, `culledReason` | Whether it leaves nothing on the target, and why: `noArea`, `nothingDrawn`, `offTarget`. The engine culls nothing yet; this is what the description and the geometry say |
+| `layers` | One per layer the sprite walks, bottom first, inserts at their slots; a quad is one surface layer |
+
+A layer has `kind`, `intensity`, `fill` and `pose` (its animation state: `rest`, `turned` with degrees and pivot,
+or `cell` with column, count, row and rows), spelled as a scene file of version 5 spells them, and what became of
+it: `state` is `drawn` with a `draw`, or `absent` with a `reason` (`noArea`, `faded`, `glowUnderSilhouette`,
+`notResident`). `substitute` (`placeholder`, `fallback`) says a colour was drawn in place of a texture. A `draw`
+has its `index` in the frame's draw order, its `batch`, its `quad` (the four corners that are rasterised:
+top-left, top-right, bottom-left, bottom-right), its `blend`, and either `texture` (the name, the rectangle of the
+page it samples in texels, and the page's size) or `color`.
+
+`batches` lists the instanced draws (`first`, `count`, `blend`, `stage`, `textures` in the order first used) and
+`sceneDraws` their number: the draw calls the scene costs, the final stage not counted.
+
+## `observed`: what the frame drew
+
+`null` where there was no device. Otherwise measured on the CPU from the id map and the image of one frame:
+
+- `gpu`, and `image` and `idMap`: the files written beside the report, by name, with their SHA-256.
+- `counters`: render passes, draws, instances, pipeline binds and texture binds of the frame.
+- `drawables`, one per intended drawable, in its order: `visiblePixels` and their `bounds` (whole pixels, both
+  ends included; `null` when nothing of it is visible), `footprintPixels`, `hidden` and `hiddenBy`.
+- `probes`, `regions` and `difference`, when they were asked for.
+
+**The id map** holds per pixel the `mapId` of the topmost drawable. An opaque draw owns its whole quad. A blended
+draw owns a pixel where the frame's own shading gives it an alpha of at least half a framebuffer step (0.5/255):
+below that the target's alpha byte does not change. So a half-transparent sprite in front of another owns the
+pixel, a glow owns none, and a fade too faint to show hides nothing.
+
+**`hidden`** is measured over the drawable's footprint: the pixel centres on the target inside the quads of its
+drawn layers that are not glows. It is the fraction of those where the id map names a later drawable, and
+`hiddenBy` says which, the most pixels first. For a sprite with transparent texels inside its quad this is an
+upper bound: a transparent corner under a later sprite counts as hidden. `null` without a footprint.
+
+**Agreement** (E-RPT-4): a drawable's observed `bounds` lie inside its intended `bounds` rounded outward to whole
+pixels. `FrameReport.disagreements()` lists those that do not, and `verify` fails on any.
+
+A **probe** is one pixel of the framebuffer exactly as read back (premultiplied, sRGB-encoded) and the drawable
+the id map names there. A **region** reports the least and greatest value and the mean of each channel over a
+rectangle clipped to the target. A **difference** holds the near-exact numbers, FLIP's mean and 99th percentile,
+and the worst regions: the 8-connected groups of pixels over the tier's typical delta, ranked by largest
+difference, then size, then top-left, at most 8, with the number left out.
+
+## The summary and the tool's output
+
+The schema's definition `summary` is a report in at most 64 KB whatever the scene (E-RPT-7): counts, and lists
+(bands, textures, batches, most hidden) of at most 16 entries that say how many they left out; a name is cut at
+64 scalars and marked. `toolOutput` is the one object every `hearth-harness` command prints: `command`, `ok`,
+`error` (`null`, or `code` and `message`), `outputs` and `result` (E-RPT-9).
+
+## Versions
+
+The reader reads `format`, then `version`, then the body of that version; a version outside
+`FrameReport.supportedVersions` is refused whatever the body. A new field is a new version, as in a scene file.

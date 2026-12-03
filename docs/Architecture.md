@@ -48,7 +48,8 @@ One package (`Package.swift`: Swift 6 language mode and warnings as errors on ev
 | Target | Path | Owns | May import |
 |---|---|---|---|
 | `HearthEngine` | `Sources/HearthEngine` | The engine: values, errors, the frame plan, the GPU boundary, shaders, the frame loop | Metal, QuartzCore, Foundation, os |
-| `HearthHarness` | `Sources/HearthHarness` | What tests, and later the viewer, the benchmark app and the D22 harness tool, are built on: device probe, receipts, golden comparison, synthetic corpus, scene catalogue | `HearthEngine`, Metal, Foundation, CryptoKit |
+| `HearthHarness` | `Sources/HearthHarness` | What tests, the D22 harness tool and later the viewer and the benchmark app are built on: device probe, receipts, golden comparison, synthetic corpus, scene catalogue, the frame report and the tool's commands | `HearthEngine`, Metal, Foundation, CryptoKit |
+| `hearth-harness` | `Sources/hearth-harness` | The D22 harness as a command: `main.swift` hands its arguments to `HarnessTool.run`, prints what it returns and exits with its code. No logic | `HearthHarness`, Foundation |
 | `HearthEngineTests` | `Tests/HearthEngineTests` | The E and B suites that run on the Mac; `Fixtures/` holds a scene file of every version the engine reads (E-SER-2) and the version-1 file whose rendering is pinned (E-SER-4) | both |
 
 The engine imports nothing of the harness. Inside `HearthEngine`:
@@ -369,6 +370,37 @@ Inside `HearthHarness`:
   between them, and a rig of two sheets. A scene carries its `budget` (`HarnessScene.Budget`: draws, texture
   binds, pipeline binds; `holds(_:)` checks a frame's `GPUCounters`), which is what the scene costs today
   (E-BATCH-2).
+- **`Report/`** (HE-27): the frame report of D22, `hearth.frame-report` version 1, described in
+  `docs/schema/frame-report.md`. `FrameReport` is a `scene` (name, view, source, time as a `Double`, target, the
+  hash of the frame as a scene file), an `IntendedReport` and an optional `ObservedReport`. The intended half is the
+  engine's `DrawList` with each drawable named (`quad:3`, `sprite:5`), numbered for the id map (`mapId`, its place
+  in draw order plus 1, so the legend is complete by construction), bounded and marked culled (no area, nothing
+  drawn, off the target: the engine culls nothing yet). `grid` and `sortBox` are written `null` until the engine
+  has them. `ObservedReport.measure` is pure CPU over an id image and a readback: visible pixels and their box per
+  drawable, its footprint (pixel centres inside the quads of its drawn layers that are not glows) and the fraction
+  of it where the map names a later drawable, with who (`hidden`, an upper bound for a sprite with transparent
+  texels in its quad). `probe` and `region` read the framebuffer as it is; `ImageDifference` holds the near-exact
+  numbers, FLIP and the worst regions (8-connected groups over the tier's typical delta, at most 8).
+  `FrameReportCodec` writes and reads it through the engine's `SceneJSON` and `SceneSpelling`, so the bytes are
+  canonical and a reader refusal names its path (`HarnessError.invalidReport`); the reader takes the format, then
+  the version, then the body, refuses unknown, missing and duplicate keys, and holds the rules the shape cannot
+  (`mapId`s in order, one observed entry per drawable). `intendedBytes()` is the report without its observed half:
+  the thing that is byte-identical on any device and on none (E-RPT-2). `ReportSchema` is the published schema (a
+  resource of the target, the one copy) and a validator for the JSON Schema keywords it uses; a keyword it does
+  not implement is an error. `ReportQuery` answers by id, point (a quad is hit where the rasteriser covers it) and
+  region; `ReportSummary` is a report in at most 64 KB by construction: every list capped at 16 with an `omitted`
+  count, every string cut at 64 scalars. `HarnessError` is the typed error of all of it, each case with a `code`
+  and an exit code.
+- **`Tool/`** (HE-27): `HarnessTool.run(_:gpu:)`, the six commands of D22 (`render`, `report`, `pick`, `probe`,
+  `diff`, `verify`) as one function from arguments to an exit code and one canonical JSON object
+  (`ReportSchema.Definition.toolOutput`). Exit 0 done, 1 what was asked failed, 2 a usage error or input that
+  cannot be read, 3 a GPU is needed and there is none. A scene is a view of a scene file (rendered as written, no
+  time; textures from `--textures DIR` as `<name>.ktx2`, then from the catalogue's textures by name) or a
+  catalogue scene at a time. Without a device it describes the frame through `TextureLibrary.described` and gives
+  the intended half; with one it captures through a renderer of its own. A reference image is read only through
+  `ReferenceStore.read`, so evidence of a comparison is never taken for one and E-PROOF-1's approval check has one
+  place to join (#28); any other PNG through `PNGDecoder`. `render` writes its three files or none. It reads no
+  clock and writes no date, host or path. `ToolArguments` is its command line.
 - **`SplitMix64`**: the seeded generator of every property test. **`PixelImage.sha256`**: size and pixels.
 
 ## Public surface
@@ -450,6 +482,11 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   `PixelImage.unpremultiplied()`, the straight-alpha view of a readback; `ReferenceView` (`write`, `schema`) with
   `ReferenceViewFiles` and `ReviewBackground`, `RGBA8.composited(over:)`, `PixelImage.composited(over:)` and
   `PixelImage.isOpaque`, the view of a stored reference for its review.
+- The frame report: `FrameReport` (`scene`, `intended`, `observed`; `encoded()`, `init(data:)`, `intendedBytes()`,
+  `disagreements()`, `entry(id:)`, `entries(atX:y:)`, `entries(in:)`, `observation(id:)`), `IntendedReport`,
+  `ObservedReport` (`measure`, `files`, `probe`, `region`), `IDMap`, `PixelBox`, `QuadGeometry`, `ImageDifference`
+  with `DifferenceTier`, `ReportSummary`, `ReportSchema` (`data()`, `validate(_:as:)`), `HarnessError`.
+- The harness tool: `HarnessTool.run(_:gpu:)` and `HarnessResult`; `HarnessGPU.makeCapturingRenderer`.
 - `SyntheticCorpus`, `CorpusProjection`, `CorpusEntry`, `HarnessScene`, `SplitMix64`, `PixelImage.sha256`.
 - `KTX2File`, `ASTCBlock`, `MipChain`, `TextureFixtures`, `Footprint`.
 
@@ -500,6 +537,12 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   frame plan; both pass layouts get them at once.
 - **The compositing space**: `ColorPipeline` and `TexturePolicy.sampling`. D1-B is reproducible today for a
   measurement with linear-flagged pages and `RenderOptions.Controls.outputEncode` off (#49).
+- **The frame report**: a field is a version. What the engine does not have yet is `null` in version 1 (`grid`,
+  `sortBox`) or absent (a consumer's id and hit shape, #26; tween state, #10; a culling decision, #25): the ticket
+  that adds the value adds `FrameReport.version` 2, a schema file beside the first, and a reader that still reads
+  version 1. Intent statements and the receipt file (#28) join at `verify`; picking (#26) queries `DrawList` and
+  uses the id image as its oracle; the Simulator's draw-list comparison (E-SIM-1) compares `intendedBytes()`. A
+  new harness command is a case of `ToolArguments.Command` and of `HarnessTool.perform`.
 - **Serialisation**: a field of `FrameDescription` or `Quad` is a field of the scene file. Adding one, or the tile
   layers' content, is a new version: `SceneFile.version` and `supportedVersions` grow, `SceneFileCodec` decodes each
   supported version, and a `Fixtures/scene-v<N>.json` is added and never edited, so every earlier file keeps
