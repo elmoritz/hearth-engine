@@ -134,10 +134,11 @@ public struct SpriteLayer: Sendable, Hashable {
         /// The turn happens on the canvas, which is then scaled into the sprite's rectangle: with one scale on
         /// both axes a part keeps its silhouette at every angle (E-XF-8). Values that are not finite are refused.
         case turned(degrees: Float, pivot: CanvasPoint)
-        /// One column of a fill that is a sheet of `count` equal columns, drawn over the whole rectangle: a
-        /// flipbook's frame, never rotated (E-XF-4). `column` is in `0..<count`. Sampling stays inside the cell.
-        /// A colour has no cells and draws as it is.
-        case cell(column: Int, count: Int)
+        /// One cell of a fill that is a sheet of `count` equal columns and `rows` equal rows, drawn over the whole
+        /// rectangle: a flipbook's frame, never rotated (E-XF-4), and with rows a character sheet's frame and
+        /// facing (E-RIG-1). `column` is in `0..<count` and `row` in `0..<rows`; a strip has one row. Sampling
+        /// stays inside the cell. A colour has no cells and draws as it is.
+        case cell(column: Int, count: Int, row: Int = 0, rows: Int = 1)
     }
 
     public var fill: Quad.Fill
@@ -433,8 +434,9 @@ public struct Sprite: Sendable, Hashable {
         }
         try checkSlots()
         try eachLayer { (layer) throws(SpriteFault) in
-            if case .cell(let column, let count) = layer.pose {
+            if case .cell(let column, let count, let row, let rows) = layer.pose {
                 guard column >= 0, column < count else { throw .cellOutOfRange(column: column, count: count) }
+                guard row >= 0, row < rows else { throw .rowOutOfRange(row: row, rows: rows) }
             }
         }
     }

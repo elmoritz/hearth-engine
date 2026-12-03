@@ -79,7 +79,10 @@ import Testing
     /// holds spelled as it was. A frame of version 1 or 2 gains its empty list of sprites after its quads; a
     /// sprite of version 3 gains what version 4 says of it: no canvas, no mirror axis, every layer at rest.
     static func asCurrent(_ text: String, from version: Int) -> String {
-        text.replacingOccurrences(of: "\"version\": \(version),", with: "\"version\": \(SceneFile.version),")
+        // A sprite of version 3 or 4 also gains what version 5 says of it: no order key, between its mode and
+        // its rectangle, and a cell of version 4 its one row.
+        var afterMode = false
+        return text.replacingOccurrences(of: "\"version\": \(version),", with: "\"version\": \(SceneFile.version),")
             .split(separator: "\n", omittingEmptySubsequences: false)
             .map { line -> String in
                 if version < 3 {
@@ -87,11 +90,19 @@ import Testing
                 }
                 let indent = String(line.prefix { $0 == " " })
                 let content = line.dropFirst(indent.count)
+                if content.hasPrefix("\"mode\": ") {
+                    afterMode = true
+                    return version == 3 ? "\(indent)\"mirrorAxis\": null,\n\(line)" : String(line)
+                }
+                if afterMode, content.hasPrefix("\"rect\": ") {
+                    afterMode = false
+                    return "\(indent)\"order\": null,\n\(line)"
+                }
+                if version == 4 {
+                    return content.hasPrefix("\"cell\": {\"column\"") ? line.dropLast() + ", \"row\": 0, \"rows\": 1}" : String(line)
+                }
                 if content.hasPrefix("\"alpha\": ") {
                     return "\(line)\n\(indent)\"canvas\": null,"
-                }
-                if content.hasPrefix("\"mode\": ") {
-                    return "\(indent)\"mirrorAxis\": null,\n\(line)"
                 }
                 if content.hasPrefix("\"kind\": ") {
                     return "\(line),\n\(indent)\"pose\": {\n\(indent)  \"rest\": {}\n\(indent)}"
@@ -534,7 +545,7 @@ import Testing
             #expect(try Self.encode(decoded) == bytes)
         }
         #expect(String(decoding: try Self.encode(SceneFile()), as: UTF8.self)
-            == "{\n  \"format\": \"hearth-scene\",\n  \"layers\": [],\n  \"version\": 4,\n  \"views\": []\n}\n")
+            == "{\n  \"format\": \"hearth-scene\",\n  \"layers\": [],\n  \"version\": 5,\n  \"views\": []\n}\n")
     }
 
     @Test func `E-SER-1 1000 seeded corruptions throw a typed error or decode`() throws {
@@ -674,8 +685,13 @@ import Testing
         let bytes = try Self.fixture(version: 4)
         let scene = try Self.decode(bytes)
         #expect(scene == Self.fixtureSceneV4)
-        #expect(String(decoding: try Self.encode(scene), as: UTF8.self) == String(decoding: bytes, as: UTF8.self))
-        #expect(try Self.encode(Self.fixtureSceneV4) == bytes)
+        // Written back as the current version, with everything version 4 holds spelled the same way.
+        let current = Self.asCurrent(String(decoding: bytes, as: UTF8.self), from: 4)
+        #expect(String(decoding: try Self.encode(scene), as: UTF8.self) == current)
+        #expect(String(decoding: try Self.encode(Self.fixtureSceneV4), as: UTF8.self) == current)
+        #expect(try Self.decode(current) == scene)
+        // A sprite of version 4 has no order key, and its cells are columns of one row.
+        #expect(scene.views.allSatisfy { $0.frame.sprites.allSatisfy { $0.order == nil } })
         let sprites = try #require(scene.view(named: "main")).frame.sprites
         #expect(sprites[0].canvas == CanvasSize(width: 8, height: 6) && sprites[0].mirrorAxis == 2.5)
         #expect(sprites[0].stack[0] == .layer(SpriteLayer(fill: .color(.red), pose: .turned(degrees: 30, pivot: CanvasPoint(x: 1.5, y: 2)))))
@@ -688,6 +704,120 @@ import Testing
         plain.views[0].frame.sprites[0].stack[0] = Self.fixtureSceneV3.views[0].frame.sprites[0].stack[0]
         plain.views[0].frame.sprites[0].stack[2] = Self.fixtureSceneV3.views[0].frame.sprites[0].stack[2]
         #expect(plain == Self.fixtureSceneV3 && scene != Self.fixtureSceneV3)
+    }
+
+    /// The version 5 fixture: version 4's scene with an order key on two sprites and a cell in a grid of rows.
+    static let fixtureSceneV5: SceneFile = {
+        var scene = fixtureSceneV4
+        scene.views[0].frame.sprites[0].order = SpriteOrder(band: 10, depth: 2.5, id: 7, part: 1)
+        scene.views[0].frame.sprites[0].stack[2] = .layer(
+            SpriteLayer(fill: .region("sheet", "cell0", .linear), kind: .glow, intensity: 0.5, pose: .cell(column: 1, count: 2, row: 3, rows: 4)))
+        scene.views[0].frame.sprites[2].order = SpriteOrder(band: -1, depth: -0.125, id: -9_000_000_000, part: 0)
+        return scene
+    }()
+
+    @Test func `E-SER-2 the version 5 fixture decodes and versions 1 to 4 read as they did`() throws {
+        let bytes = try Self.fixture(version: 5)
+        let scene = try Self.decode(bytes)
+        #expect(scene == Self.fixtureSceneV5)
+        #expect(String(decoding: try Self.encode(scene), as: UTF8.self) == String(decoding: bytes, as: UTF8.self))
+        #expect(try Self.encode(Self.fixtureSceneV5) == bytes)
+        let sprites = try #require(scene.view(named: "main")).frame.sprites
+        #expect(sprites.map(\.order) == [SpriteOrder(band: 10, depth: 2.5, id: 7, part: 1), nil, SpriteOrder(band: -1, depth: -0.125, id: -9_000_000_000, part: 0)])
+        guard case .layer(let glow) = sprites[0].stack[2] else {
+            Issue.record("the third element is not a layer")
+            return
+        }
+        #expect(glow.pose == .cell(column: 1, count: 2, row: 3, rows: 4))
+        // It differs from version 4's scene in what version 5 added and in nothing else.
+        var plain = scene
+        plain.views[0].frame.sprites[0].order = nil
+        plain.views[0].frame.sprites[2].order = nil
+        plain.views[0].frame.sprites[0].stack[2] = Self.fixtureSceneV4.views[0].frame.sprites[0].stack[2]
+        #expect(plain == Self.fixtureSceneV4 && scene != Self.fixtureSceneV4)
+        // Versions 1 to 4 decode to the scenes they always did.
+        #expect(try Self.decode(try Self.fixture(version: 4)) == Self.fixtureSceneV4)
+        #expect(try Self.decode(try Self.fixture(version: 3)) == Self.fixtureSceneV3)
+        #expect(try Self.decode(try Self.fixture(version: 2)) == Self.fixtureSceneV2)
+    }
+
+    @Test func `E-SER-1 a sprite's order and a cell's row round-trip byte for byte`() throws {
+        var random = SplitMix64(seed: 0x5E50_0005)
+        for _ in 0..<1000 {
+            var scene = Self.poseBaseScene
+            let depth = Self.randomFloat(&random)
+            let key = SpriteOrder(
+                band: Int.random(in: -3...10_000, using: &random), depth: depth, id: Int(truncatingIfNeeded: random.next()),
+                part: Int.random(in: 0...16, using: &random))
+            scene.views[0].frame.sprites[0].order = Bool.random(using: &random) ? key : nil
+            // A cell is written as it is, in its grid or not: the refusal is the renderer's.
+            let cell = SpriteLayer.Pose.cell(
+                column: Int.random(in: -3...20, using: &random), count: Int.random(in: -3...20, using: &random),
+                row: Int.random(in: -3...20, using: &random), rows: Int.random(in: -3...20, using: &random))
+            scene.views[0].frame.sprites[0].inserts[0].layer.pose = cell
+            let bytes = try Self.encode(scene)
+            let decoded = try Self.decode(bytes)
+            #expect(decoded == scene)
+            #expect(try Self.encode(decoded) == bytes)
+            #expect(decoded.views[0].frame.sprites[0].order?.depth.bitPattern == scene.views[0].frame.sprites[0].order?.depth.bitPattern)
+        }
+        // The ends of Int, and a depth of negative zero, are kept.
+        var ends = Self.poseBaseScene
+        ends.views[0].frame.sprites[0].order = SpriteOrder(band: .min, depth: -0.0, id: .max, part: .min)
+        let decoded = try Self.decode(try Self.encode(ends))
+        #expect(decoded.views[0].frame.sprites[0].order == SpriteOrder(band: .min, depth: 0, id: .max, part: .min))
+        #expect(decoded.views[0].frame.sprites[0].order?.depth.sign == .minus)
+        #expect(String(decoding: try Self.encode(ends), as: UTF8.self).contains("\"order\": {\"band\": -9223372036854775808, \"depth\": -0, \"id\": 9223372036854775807, \"part\": -9223372036854775808}"))
+        // A depth that is not finite cannot be written, and the path names it.
+        ends.views[0].frame.sprites[0].order?.depth = .nan
+        #expect(Self.path(of: Self.encodeFailure(ends)) == "views[0].frame.sprites[0].order.depth")
+    }
+
+    static let orderBase = poseBase.replacingOccurrences(of: "\"version\": 4", with: "\"version\": 5")
+        .replacingOccurrences(of: "\"mode\": {\"plain\": {}}, ", with: "\"mode\": {\"plain\": {}}, \"order\": {\"band\": 2, \"depth\": 1.5, \"id\": 3, \"part\": 4}, ")
+        .replacingOccurrences(of: "{\"column\": 1, \"count\": 2}", with: "{\"column\": 1, \"count\": 2, \"row\": 0, \"rows\": 3}")
+
+    @Test func `E-SER-2 an order with a missing, unknown or non-integer key is refused`() throws {
+        let sprite = "views[0].frame.sprites[0]"
+        var expected = Self.poseBaseScene
+        expected.views[0].frame.sprites[0].order = SpriteOrder(band: 2, depth: 1.5, id: 3, part: 4)
+        expected.views[0].frame.sprites[0].inserts[0].layer.pose = .cell(column: 1, count: 2, row: 0, rows: 3)
+        #expect(try Self.decode(Self.orderBase) == expected)
+        let orderText = "{\"band\": 2, \"depth\": 1.5, \"id\": 3, \"part\": 4}"
+        func with(_ order: String) -> EngineError? {
+            Self.failure(Self.orderBase.replacingOccurrences(of: orderText, with: order))
+        }
+        #expect(with("null") == nil)
+        let pairs = [("band", "2"), ("depth", "1.5"), ("id", "3"), ("part", "4")]
+        for (key, _) in pairs {
+            let missing = "{" + pairs.filter { $0.0 != key }.map { "\"\($0.0)\": \($0.1)" }.joined(separator: ", ") + "}"
+            #expect(with(missing) == .invalidSceneFile(path: "\(sprite).order.\(key)", reason: "missing"), "\(key)")
+        }
+        #expect(with("{\"band\": 2, \"depth\": 1.5, \"id\": 3, \"part\": 4, \"box\": 1}") == .invalidSceneFile(path: "\(sprite).order.box", reason: "unknown key"))
+        // Band, id and part are integers, read exactly; the depth is any finite number.
+        for (key, value) in [("band", "2"), ("id", "3"), ("part", "4")] {
+            for spelled in ["1.0", "1e2", "\"1\"", "null", "9223372036854775808", "true"] {
+                let text = orderText.replacingOccurrences(of: "\"\(key)\": \(value)", with: "\"\(key)\": \(spelled)")
+                #expect(Self.path(of: with(text)) == "\(sprite).order.\(key)", "\(key) \(spelled)")
+            }
+        }
+        for spelled in ["\"deep\"", "null", "1e99", "[1]"] {
+            #expect(Self.path(of: with(orderText.replacingOccurrences(of: "1.5", with: spelled))) == "\(sprite).order.depth", "\(spelled)")
+        }
+        #expect(Self.path(of: with("7")) == "\(sprite).order" && Self.path(of: with("[]")) == "\(sprite).order")
+        // Version 5 always says it, if only that there is none; version 4 never does.
+        #expect(Self.failure(Self.orderBase.replacingOccurrences(of: "\"order\": \(orderText), ", with: "")) == .invalidSceneFile(path: "\(sprite).order", reason: "missing"))
+        #expect(Self.failure(Self.orderBase.replacingOccurrences(of: "\"version\": 5", with: "\"version\": 4")) == .invalidSceneFile(path: "\(sprite).order", reason: "unknown key"))
+        let noOrder = Self.orderBase.replacingOccurrences(of: "\"order\": \(orderText), ", with: "").replacingOccurrences(of: "\"version\": 5", with: "\"version\": 4")
+        #expect(Self.path(of: Self.failure(noOrder))?.hasPrefix("\(sprite).inserts[0].layer.pose.cell.row") == true)
+        #expect(try Self.decode(Self.poseBase) == Self.poseBaseScene)
+        // A cell of version 5 says its row and rows, as integers.
+        let cellText = "{\"column\": 1, \"count\": 2, \"row\": 0, \"rows\": 3}"
+        let cell = "\(sprite).inserts[0].layer.pose.cell"
+        #expect(Self.failure(Self.orderBase.replacingOccurrences(of: cellText, with: "{\"column\": 1, \"count\": 2}")) == .invalidSceneFile(path: "\(cell).row", reason: "missing"))
+        #expect(Self.failure(Self.orderBase.replacingOccurrences(of: cellText, with: "{\"column\": 1, \"count\": 2, \"row\": 0}")) == .invalidSceneFile(path: "\(cell).rows", reason: "missing"))
+        #expect(Self.path(of: Self.failure(Self.orderBase.replacingOccurrences(of: "\"row\": 0", with: "\"row\": 0.5"))) == "\(cell).row")
+        #expect(Self.path(of: Self.failure(Self.orderBase.replacingOccurrences(of: "\"rows\": 3", with: "\"rows\": \"3\""))) == "\(cell).rows")
     }
 
     /// A small valid version-4 file with a canvas, a mirror axis, a turned layer and a cell, written compactly so
@@ -1024,7 +1154,7 @@ import Testing
     }
 
     @Test func `E-SER-2 a fixture exists for every supported version`() throws {
-        #expect(SceneFile.version == 4 && SceneFile.supportedVersions == 1...4)
+        #expect(SceneFile.version == 5 && SceneFile.supportedVersions == 1...5)
         #expect(SceneFile.supportedVersions.upperBound == SceneFile.version)
         for version in SceneFile.supportedVersions {
             let bytes = try Self.fixture(version: version)
@@ -1037,7 +1167,7 @@ import Testing
     }
 
     @Test func `E-SER-2 an unknown version throws unsupportedSceneVersion`() {
-        for version in [0, -1, 5, 999, Int.max, Int.min] {
+        for version in [0, -1, 6, 999, Int.max, Int.min] {
             let text = Self.base.replacingOccurrences(of: "\"version\": 1", with: "\"version\": \(version)")
             #expect(Self.failure(text) == .unsupportedSceneVersion(version))
         }
@@ -1053,13 +1183,13 @@ import Testing
     }
 
     @Test func `E-SER-2 the version is read before the body`() {
-        let newer = Self.base.replacingOccurrences(of: "\"version\": 1", with: "\"version\": 5")
+        let newer = Self.base.replacingOccurrences(of: "\"version\": 1", with: "\"version\": 6")
             .replacingOccurrences(of: "\"layers\": [{\"name\": \"a\"}]", with: "\"layers\": 7, \"tiles\": {}")
-        #expect(Self.failure(newer) == .unsupportedSceneVersion(5))
+        #expect(Self.failure(newer) == .unsupportedSceneVersion(6))
         #expect(Self.path(of: Self.failure(newer.replacingOccurrences(of: "\"hearth-scene\"", with: "\"other\""))) == "format")
         #expect(Self.failure(newer.replacingOccurrences(of: "\"format\": \"hearth-scene\", ", with: ""))
             == .invalidSceneFile(path: "format", reason: "missing"))
-        #expect(Self.failure("{\"version\": 5, \"format\": \"hearth-scene\"}") == .unsupportedSceneVersion(5))
+        #expect(Self.failure("{\"version\": 6, \"format\": \"hearth-scene\"}") == .unsupportedSceneVersion(6))
     }
 
     @Test func `E-SER-2 error descriptions name the version and the path`() {
@@ -1267,7 +1397,7 @@ import Testing
     @Test func `E-SER-4 the blend fixture is refused under an unknown version or with a colour byte out of range`() throws {
         let text = String(decoding: try Self.blendFixture(), as: UTF8.self)
         #expect(Self.failure(text) == nil)
-        for version in [0, 5] {
+        for version in [0, 6] {
             #expect(Self.failure(text.replacingOccurrences(of: "\"version\": 1,", with: "\"version\": \(version),")) == .unsupportedSceneVersion(version))
         }
         // No clamp and no wrap on read, in any version this build reads. From version 3 a frame says what its

@@ -278,8 +278,8 @@ struct FramePlan {
                     return
                 }
                 var style = Style(blend: .premultipliedOver, shading: shading, transform: transform)
-                if case .cell(let column, let count) = layer.pose {
-                    style.cell = Cell(column: column, count: count, sprite: index)
+                if case .cell(let column, let count, let row, let rows) = layer.pose {
+                    style.cell = Cell(column: column, count: count, row: row, rows: rows, sprite: index)
                 }
                 try append(layer.fill, sprite.rect, style, options)
             }
@@ -355,10 +355,12 @@ struct FramePlan {
         batches.flatMap { batch in batch.draws.map { instance($0, in: batch) } }
     }
 
-    /// The column of a sheet a layer draws (E-XF-4), and the sprite to name when the sheet refuses it.
+    /// The cell of a sheet a layer draws (E-XF-4, E-RIG-1), and the sprite to name when the sheet refuses it.
     private struct Cell {
         var column: Int
         var count: Int
+        var row: Int
+        var rows: Int
         var sprite: Int
     }
 
@@ -412,10 +414,24 @@ struct FramePlan {
     private func shown(of region: TextureRegion, _ style: Style) throws(EngineError) -> TextureRegion {
         guard let cell = style.cell else { return region }
         do throws(SpriteFault) {
-            return try FramePlan.column(cell.column, of: cell.count, in: region)
+            return try FramePlan.cell(column: cell.column, of: cell.count, row: cell.row, of: cell.rows, in: region)
         } catch {
             throw .invalidSprite(index: cell.sprite, error)
         }
+    }
+
+    /// The cell at `column` and `row` of `region` read as a sheet of `count` equal columns and `rows` equal rows
+    /// (E-RIG-1): `column(_:of:in:)`, then that row of it. Refuses what a column refuses, and a sheet whose height
+    /// the rows do not divide. `row` is in `0..<rows` (`Sprite.check`).
+    static func cell(
+        column: Int, of count: Int, row: Int, of rows: Int, in region: TextureRegion
+    ) throws(SpriteFault) -> TextureRegion {
+        let strip = try FramePlan.column(column, of: count, in: region)
+        guard rows > 0, strip.height % rows == 0 else {
+            throw .sheetRowsNotDivisible(height: strip.height, rows: rows)
+        }
+        let height = strip.height / rows
+        return TextureRegion(name: strip.name, x: strip.x, y: strip.y + row * height, width: strip.width, height: height)
     }
 
     /// Column `column` of `region` read as a sheet of `count` equal columns: a region of its own, so the geometry

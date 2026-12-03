@@ -50,8 +50,9 @@ public struct SceneFile: Sendable, Hashable {
     /// The version this build writes. Version 2 adds region fills (`Quad.Fill.region`) to version 1, which reads
     /// as HE-21 wrote it; version 3 adds a frame's sprites (`FrameDescription.sprites`, HE-4) to version 2;
     /// version 4 adds a sprite's `canvas` and `mirrorAxis` and a layer's `pose` (HE-5) to version 3, whose sprites
-    /// read as they did: no canvas, not mirrored, every layer at rest.
-    public static let version = 4
+    /// read as they did: no canvas, not mirrored, every layer at rest; version 5 adds a sprite's `order` and a
+    /// cell's `row` and `rows` (HE-6) to version 4, whose sprites read as they did: no order key, cells of one row.
+    public static let version = 5
     /// The versions this build reads (E-SER-2). Each has a fixture in the tests that must keep decoding.
     /// Colour bytes are read as written in every version and mean what an `RGBA8` means today: a file written
     /// before HE-3 is not converted on read (Decisions D18 amendment, E-SER-4).
@@ -213,9 +214,16 @@ enum SceneFileCodec {
             } else {
                 .null
             }
+        let order: SceneJSON =
+            if let key = sprite.order {
+                .object(["band": .int(key.band), "depth": .float(key.depth), "id": .int(key.id), "part": .int(key.part)])
+            } else {
+                .null
+            }
         return .object([
             "alpha": .float(sprite.alpha),
             "canvas": canvas,
+            "order": order,
             "mirrorAxis": sprite.mirrorAxis.map { .float($0) } ?? .null,
             "inserts": .array(sprite.inserts.map { .object(["layer": encode($0.layer), "slot": .string($0.slot)]) }),
             "mode": mode,
@@ -238,8 +246,10 @@ enum SceneFileCodec {
                 .object(["turned": .object([
                     "degrees": .float(degrees), "pivot": .object(["x": .float(pivot.x), "y": .float(pivot.y)]),
                 ])])
-            case .cell(let column, let count):
-                .object(["cell": .object(["column": .int(column), "count": .int(count)])])
+            case .cell(let column, let count, let row, let rows):
+                .object(["cell": .object([
+                    "column": .int(column), "count": .int(count), "row": .int(row), "rows": .int(rows),
+                ])])
             }
         return .object([
             "fill": encode(layer.fill), "intensity": .float(layer.intensity), "kind": .string(layer.kind.sceneName),
@@ -343,10 +353,22 @@ enum SceneFileCodec {
     private static func decodeSprite(_ value: SceneValue, version: Int) throws(EngineError) -> Sprite {
         // A sprite of version 3 has no canvas and no mirror axis, and says so by not having the keys.
         let placed = version >= 4
-        let members = try value.members(
-            exactly: placed
-                ? ["alpha", "canvas", "inserts", "mirrorAxis", "mode", "rect", "stack", "tint"]
-                : ["alpha", "inserts", "mode", "rect", "stack", "tint"])
+        // A sprite of version 3 or 4 has no order key: it is drawn in the order given.
+        let ordered = version >= 5
+        var keys: Set<String> = ["alpha", "inserts", "mode", "rect", "stack", "tint"]
+        if placed { keys.formUnion(["canvas", "mirrorAxis"]) }
+        if ordered { keys.insert("order") }
+        let members = try value.members(exactly: keys)
+        var order: SpriteOrder?
+        if ordered {
+            let orderValue = try members.value("order")
+            if !orderValue.isNull {
+                let key = try orderValue.members(exactly: ["band", "depth", "id", "part"])
+                order = SpriteOrder(
+                    band: try key.value("band").int(), depth: try key.value("depth").float(),
+                    id: try key.value("id").int(), part: try key.value("part").int())
+            }
+        }
         var canvas: CanvasSize?
         var mirrorAxis: Float?
         if placed {
@@ -380,7 +402,7 @@ enum SceneFileCodec {
         return Sprite(
             rect: try decodeRect(try members.value("rect")), stack: stack, inserts: inserts,
             tint: try decodeColor(try members.value("tint")), alpha: try members.value("alpha").float(),
-            mode: try decodeMode(try members.value("mode")), canvas: canvas, mirrorAxis: mirrorAxis)
+            mode: try decodeMode(try members.value("mode")), canvas: canvas, mirrorAxis: mirrorAxis, order: order)
     }
 
     private static func decodeLayer(_ value: SceneValue, version: Int) throws(EngineError) -> SpriteLayer {
@@ -395,10 +417,10 @@ enum SceneFileCodec {
         return SpriteLayer(
             fill: try decodeFill(try members.value("fill"), version: version), kind: kind,
             intensity: try members.value("intensity").float(),
-            pose: posed ? try decodePose(try members.value("pose")) : .rest)
+            pose: posed ? try decodePose(try members.value("pose"), version: version) : .rest)
     }
 
-    private static func decodePose(_ value: SceneValue) throws(EngineError) -> SpriteLayer.Pose {
+    private static func decodePose(_ value: SceneValue, version: Int) throws(EngineError) -> SpriteLayer.Pose {
         let members = try value.members()
         if members.members.count == 1, let rest = members["rest"] {
             _ = try rest.members(exactly: [])
@@ -412,8 +434,15 @@ enum SceneFileCodec {
                 pivot: CanvasPoint(x: try pivot.value("x").float(), y: try pivot.value("y").float()))
         }
         if members.members.count == 1, let cell = members["cell"] {
-            let content = try cell.members(exactly: ["column", "count"])
-            return .cell(column: try content.value("column").int(), count: try content.value("count").int())
+            // A cell of version 4 is a column of a strip: one row, and no keys for it.
+            guard version >= 5 else {
+                let content = try cell.members(exactly: ["column", "count"])
+                return .cell(column: try content.value("column").int(), count: try content.value("count").int())
+            }
+            let content = try cell.members(exactly: ["column", "count", "row", "rows"])
+            return .cell(
+                column: try content.value("column").int(), count: try content.value("count").int(),
+                row: try content.value("row").int(), rows: try content.value("rows").int())
         }
         throw value.failure("expected exactly one of \"rest\", \"turned\" and \"cell\"")
     }

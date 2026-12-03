@@ -26,6 +26,10 @@ public enum SpriteFault: Error, Sendable, Equatable, CustomStringConvertible {
     /// The sprite has the same order key as the sprite at this index of the frame, so nothing says which is
     /// drawn on top (E-SORT-2). The error names the later of the two.
     case duplicateOrder(of: Int)
+    /// A layer's cell is not in one of its sheet's rows: `row` outside `0..<rows`, or `rows` below 1.
+    case rowOutOfRange(row: Int, rows: Int)
+    /// A layer's sheet is `height` texels high, which `rows` rows do not divide.
+    case sheetRowsNotDivisible(height: Int, rows: Int)
 
     public var description: String {
         switch self {
@@ -39,6 +43,8 @@ public enum SpriteFault: Error, Sendable, Equatable, CustomStringConvertible {
         case .sheetTrimmed: "a sheet cannot be a trimmed region"
         case .positionNotFinite(let layer): "layer \(layer) is drawn at a position that is not finite"
         case .duplicateOrder(let other): "its order key is sprite \(other)'s"
+        case .rowOutOfRange(let row, let rows): "row \(row) is not one of a sheet of \(rows)"
+        case .sheetRowsNotDivisible(let height, let rows): "a sheet \(height) texels high does not divide into \(rows) rows"
         }
     }
 }

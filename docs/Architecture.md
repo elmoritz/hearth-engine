@@ -66,7 +66,7 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   Where a sprite is drawn (HE-5) is also in the description: its `canvas` (the units of pivots and of the mirror
   axis; `nil` is the rectangle's size), its `mirrorAxis`, and per layer a `SpriteLayer.Pose`: `.rest`,
   `.turned(degrees:pivot:)` (counter-clockwise on screen, the pivot a `CanvasPoint` in canvas pixels from the
-  top-left, y down) or `.cell(column:count:)`. A cell cannot be turned: the pose is one enum. `checkedLayers` also
+  top-left, y down) or `.cell(column:count:row:rows:)`. A cell cannot be turned: the pose is one enum. `checkedLayers` also
   refuses a pose, canvas or axis that is not finite, a canvas without area and a cell outside its sheet;
   `Sprite.eachPlacementValue` is the one list of the numbers that must be finite, as `eachUnitValue` is for the
   clamped ones. Finite values can still place a corner past the largest `Float` (a pivot or an axis far out, times
@@ -80,6 +80,13 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   order is total or the frame is not drawn (E-SORT-2, pitfall 2.6). A glow is a layer of its sprite, so it is
   drawn before any nearer sprite's surface and additive layers respect depth with no further rule (E-SORT-5).
   An asset sliced in depth is one sprite per slice with the asset's id, its own part and its own depth (E-RIG-4).
+- **`SpriteRig.swift`** (HE-6): `SpriteRig`, a layered character as a value that writes a `Sprite`: sheets of one
+  grid (`columns`, `rows`), back to front, all showing the rig's one `column` (the frame) and `row` (the facing),
+  so that they agree is true by construction (E-RIG-1). A layer is a sheet, a kind and its own alpha (the
+  layer's `intensity`); swapping a sheet changes one fill and keeps the frame (E-RIG-2); the rig's mirror axis,
+  tint, alpha, mode and order are its sprite's (E-RIG-3). The engine draws `rig.sprite` and knows no rig; no
+  limit on the number of layers (a rig of more pages than the bound set holds is two draws). A layer's cell is
+  `SpriteLayer.Pose.cell(column:count:row:rows:)`, one row by default.
 - **`PartMotion.swift`**: `PartMotion`, how a part moves, as pure maths from an `EngineTime` to a pose: `spin`
   (`speed * t`, the one product, so exact, E-XF-2), `sway` (`amplitude * sin(2π(t / period + phase))`, the time
   wrapped into the period first, E-XF-3) and `frames` (a flipbook's column, `EngineTime.frameIndex` at
@@ -102,7 +109,7 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   quads and the clear colour. Decode, float16 and encode are the identity on all 256 values, so an opaque draw
   reads back the bytes it was given.
 - **`SceneFile`** (`SceneFile.swift`, `SceneJSON.swift`): the scene file of D18. A scene is a list of tile layers
-  and a list of views (D24); a view is a name, a `RenderTarget` and a `FrameDescription`. Versions 1 to 4 name their
+  and a list of views (D24); a view is a name, a `RenderTarget` and a `FrameDescription`. Versions 1 to 5 name their
   layers and hold nothing else of them; their content is D16's (#25) and comes as a later version. The bytes are UTF-8
   JSON with one spelling (E-SER-3): keys sorted by UTF-8 bytes, two-space indent, a container that is empty or holds
   only scalars on one line, `Float` as Swift's shortest round-trip decimal without a trailing `.0`. `SceneJSON` is
@@ -122,6 +129,9 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   `column` and `count`); `null` is how the file says an optional value is absent. A sprite of version 3 has none of
   the three keys and reads as it did: no canvas, not mirrored, every layer at rest. A cell outside its sheet and a
   canvas without area are written as they are, like a slot that does not resolve.
+  Version 5 (HE-6) adds to a sprite `order` (`null`, or `band`, `depth`, `id`, `part`; the three integers are read
+  exactly) and to a cell `row` and `rows`. A sprite of version 3 or 4 has no `order` key and is drawn in the
+  order given; a cell of version 4 is a column of one row.
   Names compare as `String`s (canonical equivalence) while the bytes follow
   the scalars, so `==` scenes may encode differently; one value always encodes the same. `RenderOptions` are not
   in the file: they are the replaying caller's choice. Colour bytes are read as written in every version and mean
@@ -165,9 +175,10 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   a corner of the sprite's rectangle at a position that is not finite is refused (`positionNotFinite`, with the
   layer's place among those drawn), whether or not the layer draws, so the refusal does not wait for a texture or
   a fade; a sprite without area has no corners and is skipped as before. A layer in `.cell` draws
-  `FramePlan.column`: that column of its texture or region as a region of its own, so the clamp is the cell's and
-  no neighbour is sampled; a sheet whose width the columns do not divide, or a trimmed one, is refused
-  (`sheetNotDivisible`, `sheetTrimmed`), and a colour has no cells.
+  `FramePlan.cell`: that column and row of its texture or region as a region of its own, so the clamp is the
+  cell's and no neighbour is sampled; a sheet whose width the columns do not divide or whose height the rows do
+  not, or a trimmed one, is refused (`sheetNotDivisible`, `sheetRowsNotDivisible`, `sheetTrimmed`), and a colour
+  has no cells.
 - **`Textures/`**: `TextureContainer` and `KTX2Reader` (the container of D6: a strict KTX2 subset, parsed without
   touching texels; nothing else knows the byte format), `TextureRegistry` (internal, pure: entries, accounting, LRU
   by a counter, the published `TextureTable`) and `TextureLibrary` (the concurrency shell: one lock over the
@@ -348,13 +359,15 @@ Inside `HearthHarness`:
   a multiplier), `alpha` (default 1) and `mode` (`Sprite.FillMode`: `.plain`, `.silhouette(RGBA8)`: rgb replaced,
   alpha kept, or `.desaturated(amount:dim:)`). `SpriteLayer`: a `Quad.Fill`, a `Kind` (`.surface` or `.glow`:
   light with alpha 0, added), an `intensity` and a `pose` (`SpriteLayer.Pose`: `.rest`, `.turned(degrees:pivot:)`,
-  `.cell(column:count:)`). `alpha`, `intensity`, `amount` and `dim` clamp to `0...1`. `Sprite.canvas`
+  `.cell(column:count:row:rows:)`). `alpha`, `intensity`, `amount` and `dim` clamp to `0...1`. `Sprite.canvas`
   (`CanvasSize?`) and `Sprite.mirrorAxis` (`Float?`, a canvas x) place the instance; `CanvasPoint` is a point of
   the canvas, in canvas pixels from the top-left, y down.
   `Sprite.order` (`SpriteOrder?`: `band`, `depth`, `id`, `part`) places it among the others.
   `SpriteFault` (`rectNotFinite`, `valueNotFinite`, `duplicateSlot`, `unknownSlot`, `canvasNotPositive`,
-  `cellOutOfRange`, `sheetNotDivisible`, `sheetTrimmed`, `positionNotFinite`, `duplicateOrder`) says what
-  `EngineError.invalidSprite` refused.
+  `cellOutOfRange`, `sheetNotDivisible`, `sheetTrimmed`, `positionNotFinite`, `duplicateOrder`, `rowOutOfRange`,
+  `sheetRowsNotDivisible`) says what `EngineError.invalidSprite` refused.
+- `SpriteRig` (`rect`, `columns`, `rows`, `column`, `row`, `layers` of `SpriteRig.Layer` (`sheet`, `kind`,
+  `alpha`), `canvas`, `mirrorAxis`, `tint`, `alpha`, `mode`, `order`) and its `sprite`.
 - `PartMotion`: `.spin(degreesPerSecond:)`, `.sway(amplitudeDegrees:period:phase:)`, `.frames(count:period:)`;
   `angle(at:)`, `column(at:)`, `scaled(amplitude:)` and `pose(at:pivot:)`, which gives the `SpriteLayer.Pose` of a
   layer that moves this way at an `EngineTime`.
