@@ -1,10 +1,11 @@
 /// What is wrong with a sprite (`EngineError.invalidSprite`).
 public enum SpriteFault: Error, Sendable, Equatable, CustomStringConvertible {
-    /// The rectangle is not finite.
+    /// The rectangle is not finite, as given or once moved to the sprite's grid point.
     case rectNotFinite
     /// A value is NaN or infinite. The text names it: `alpha`, `mode.desaturated.amount`, `mode.desaturated.dim`,
     /// `stack[2].layer.intensity`, `inserts[0].layer.intensity`, `canvas.width`, `canvas.height`, `mirrorAxis`,
-    /// `stack[2].layer.pose.turned.degrees`, `inserts[0].layer.pose.turned.pivot.x`.
+    /// `stack[2].layer.pose.turned.degrees`, `inserts[0].layer.pose.turned.pivot.x`, `order.depth`, `grid.i`,
+    /// `grid.j`, `grid.h`.
     case valueNotFinite(String)
     /// The stack declares this slot more than once.
     case duplicateSlot(String)
@@ -30,9 +31,16 @@ public enum SpriteFault: Error, Sendable, Equatable, CustomStringConvertible {
     case rowOutOfRange(row: Int, rows: Int)
     /// A layer's sheet is `height` texels high, which `rows` rows do not divide.
     case sheetRowsNotDivisible(height: Int, rows: Int)
+    /// The sprite has a grid point and the frame no projection to place it with (E-GRID-3).
+    case gridWithoutProjection
+    /// The sprite's order key leaves its depth to the grid, and the sprite has no grid point or the frame no
+    /// projection (E-GRID-5).
+    case depthWithoutGrid
 
     public var description: String {
         switch self {
+        case .gridWithoutProjection: "it has a grid point and the frame has no projection"
+        case .depthWithoutGrid: "its order key has no depth, and it has no grid point or the frame no projection"
         case .rectNotFinite: "its rectangle is not finite"
         case .valueNotFinite(let what): "its \(what) is not finite"
         case .duplicateSlot(let name): "slot '\(name)' is declared twice"

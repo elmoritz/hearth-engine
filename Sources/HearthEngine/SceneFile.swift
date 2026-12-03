@@ -51,8 +51,11 @@ public struct SceneFile: Sendable, Hashable {
     /// as HE-21 wrote it; version 3 adds a frame's sprites (`FrameDescription.sprites`, HE-4) to version 2;
     /// version 4 adds a sprite's `canvas` and `mirrorAxis` and a layer's `pose` (HE-5) to version 3, whose sprites
     /// read as they did: no canvas, not mirrored, every layer at rest; version 5 adds a sprite's `order` and a
-    /// cell's `row` and `rows` (HE-6) to version 4, whose sprites read as they did: no order key, cells of one row.
-    public static let version = 5
+    /// cell's `row` and `rows` (HE-6) to version 4, whose sprites read as they did: no order key, cells of one row;
+    /// version 6 adds a frame's `projection` and a sprite's `grid` point (HE-22) and lets an order's `depth` be
+    /// `null`, the projection's depth of the grid point. A frame of version 5 has no projection, its sprites no
+    /// grid point, and every order key a depth.
+    public static let version = 6
     /// The versions this build reads (E-SER-2). Each has a fixture in the tests that must keep decoding.
     /// Colour bytes are read as written in every version and mean what an `RGBA8` means today: a file written
     /// before HE-3 is not converted on read (Decisions D18 amendment, E-SER-4).
@@ -116,6 +119,11 @@ public struct SceneFile: Sendable, Hashable {
                     + sprite.unitValues.map { ($0.name, $0.value) } + sprite.placementValues.map { ($0.name, $0.value) }
                 for (field, value) in values where !value.isFinite {
                     throw .invalidSceneFile(path: "\(path).frame.sprites[\(spriteIndex)].\(field)", reason: "not a finite number")
+                }
+                try sprite.eachGridValue { (field, value) throws(EngineError) in
+                    guard value.isFinite else {
+                        throw .invalidSceneFile(path: "\(path).frame.sprites[\(spriteIndex)].\(field)", reason: "not a finite number")
+                    }
                 }
             }
         }
@@ -194,10 +202,27 @@ enum SceneFileCodec {
             ]),
             "frame": .object([
                 "clearColor": encode(view.frame.clearColor),
+                "projection": view.frame.projection.map(encode) ?? .null,
                 "quads": .array(view.frame.quads.map(encode)),
                 "sprites": .array(view.frame.sprites.map(encode)),
             ]),
         ])
+    }
+
+    /// A projection: each vector and the origin as `[x, y]`, the outline as a list of `[i, j]`. The numbers are
+    /// `Double`s, written whole and never narrowed.
+    static func encode(_ projection: GridProjection) -> SceneJSON {
+        func pair(_ point: WorldPoint) -> SceneJSON {
+            .array([.double(point.x), .double(point.y)])
+        }
+        return .object([
+            "i": pair(projection.i), "j": pair(projection.j), "k": pair(projection.k), "origin": pair(projection.origin),
+            "outline": .array(projection.outline.map { .array([.int($0.i), .int($0.j)]) }),
+        ])
+    }
+
+    static func encode(_ point: GridPoint) -> SceneJSON {
+        .object(["h": .double(point.h), "i": .double(point.i), "j": .double(point.j)])
     }
 
     static func encode(_ mode: Sprite.FillMode) -> SceneJSON {
@@ -233,13 +258,17 @@ enum SceneFileCodec {
             }
         let order: SceneJSON =
             if let key = sprite.order {
-                .object(["band": .int(key.band), "depth": .float(key.depth), "id": .int(key.id), "part": .int(key.part)])
+                .object([
+                    "band": .int(key.band), "depth": key.depth.map { .float($0) } ?? .null, "id": .int(key.id),
+                    "part": .int(key.part),
+                ])
             } else {
                 .null
             }
         return .object([
             "alpha": .float(sprite.alpha),
             "canvas": canvas,
+            "grid": sprite.grid.map(encode) ?? .null,
             "order": order,
             "mirrorAxis": sprite.mirrorAxis.map { .float($0) } ?? .null,
             "inserts": .array(sprite.inserts.map { .object(["layer": encode($0.layer), "slot": .string($0.slot)]) }),
@@ -326,8 +355,18 @@ enum SceneFileCodec {
         }
         // A frame of version 1 or 2 has no sprites, and says so by not having the key.
         let hasSprites = version >= 3
-        let frame = try members.value("frame").members(
-            exactly: hasSprites ? ["clearColor", "quads", "sprites"] : ["clearColor", "quads"])
+        // A frame of version 5 or earlier has no projection.
+        let onGrid = version >= 6
+        var frameKeys: Set<String> = hasSprites ? ["clearColor", "quads", "sprites"] : ["clearColor", "quads"]
+        if onGrid { frameKeys.insert("projection") }
+        let frame = try members.value("frame").members(exactly: frameKeys)
+        var projection: GridProjection?
+        if onGrid {
+            let projectionValue = try frame.value("projection")
+            if !projectionValue.isNull {
+                projection = try decodeProjection(projectionValue)
+            }
+        }
         var quads = [Quad]()
         for quad in try frame.value("quads").elements() {
             quads.append(try decodeQuad(quad, version: version))
@@ -341,7 +380,37 @@ enum SceneFileCodec {
         return SceneView(
             name: try members.value("name").string(),
             target: RenderTarget(width: try target.value("width").int(), height: try target.value("height").int(), format: format),
-            frame: FrameDescription(clearColor: try decodeColor(try frame.value("clearColor")), quads: quads, sprites: sprites))
+            frame: FrameDescription(
+                clearColor: try decodeColor(try frame.value("clearColor")), quads: quads, sprites: sprites, projection: projection))
+    }
+
+    /// A projection is read as it is written and then held to the engine's own rules: one the engine would
+    /// refuse (axes that do not span the plane, an outline of two vertices) is refused here, at its path.
+    private static func decodeProjection(_ value: SceneValue) throws(EngineError) -> GridProjection {
+        let members = try value.members(exactly: ["i", "j", "k", "origin", "outline"])
+        func pair(_ key: String) throws(EngineError) -> WorldPoint {
+            let pairValue = try members.value(key)
+            let elements = try pairValue.elements()
+            guard elements.count == 2 else { throw pairValue.failure("expected x and y") }
+            return WorldPoint(x: try elements[0].double(), y: try elements[1].double())
+        }
+        var outline = [LatticePoint]()
+        for vertex in try members.value("outline").elements() {
+            let elements = try vertex.elements()
+            guard elements.count == 2 else { throw vertex.failure("expected i and j") }
+            outline.append(LatticePoint(i: try elements[0].int(), j: try elements[1].int()))
+        }
+        let i = try pair("i"), j = try pair("j"), k = try pair("k"), origin = try pair("origin")
+        do throws(EngineError) {
+            return try GridProjection(i: i, j: j, k: k, origin: origin, outline: outline)
+        } catch {
+            throw value.failure("\(error)")
+        }
+    }
+
+    private static func decodeGridPoint(_ value: SceneValue) throws(EngineError) -> GridPoint {
+        let members = try value.members(exactly: ["h", "i", "j"])
+        return GridPoint(i: try members.value("i").double(), j: try members.value("j").double(), h: try members.value("h").double())
     }
 
     private static func decodeQuad(_ value: SceneValue, version: Int) throws(EngineError) -> Quad {
@@ -363,15 +432,30 @@ enum SceneFileCodec {
         var keys: Set<String> = ["alpha", "inserts", "mode", "rect", "stack", "tint"]
         if placed { keys.formUnion(["canvas", "mirrorAxis"]) }
         if ordered { keys.insert("order") }
+        // A sprite of version 5 or earlier has no grid point, and its order key always a depth.
+        let onGrid = version >= 6
+        if onGrid { keys.insert("grid") }
         let members = try value.members(exactly: keys)
         var order: SpriteOrder?
         if ordered {
             let orderValue = try members.value("order")
             if !orderValue.isNull {
                 let key = try orderValue.members(exactly: ["band", "depth", "id", "part"])
+                let depthValue = try key.value("depth")
+                var depth: Float?
+                if !(onGrid && depthValue.isNull) {
+                    depth = try depthValue.float()
+                }
                 order = SpriteOrder(
-                    band: try key.value("band").int(), depth: try key.value("depth").float(),
-                    id: try key.value("id").int(), part: try key.value("part").int())
+                    band: try key.value("band").int(), depth: depth, id: try key.value("id").int(),
+                    part: try key.value("part").int())
+            }
+        }
+        var grid: GridPoint?
+        if onGrid {
+            let gridValue = try members.value("grid")
+            if !gridValue.isNull {
+                grid = try decodeGridPoint(gridValue)
             }
         }
         var canvas: CanvasSize?
@@ -407,7 +491,7 @@ enum SceneFileCodec {
         return Sprite(
             rect: try decodeRect(try members.value("rect")), stack: stack, inserts: inserts,
             tint: try decodeColor(try members.value("tint")), alpha: try members.value("alpha").float(),
-            mode: try decodeMode(try members.value("mode")), canvas: canvas, mirrorAxis: mirrorAxis, order: order)
+            mode: try decodeMode(try members.value("mode")), canvas: canvas, mirrorAxis: mirrorAxis, order: order, grid: grid)
     }
 
     private static func decodeLayer(_ value: SceneValue, version: Int) throws(EngineError) -> SpriteLayer {

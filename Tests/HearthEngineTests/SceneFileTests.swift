@@ -79,12 +79,31 @@ import Testing
     /// holds spelled as it was. A frame of version 1 or 2 gains its empty list of sprites after its quads; a
     /// sprite of version 3 gains what version 4 says of it: no canvas, no mirror axis, every layer at rest.
     static func asCurrent(_ text: String, from version: Int) -> String {
+        // Whatever the version, a frame gains what version 6 says of it, no projection, after its clear colour,
+        // and a sprite no grid point, after its canvas.
+        asVersion5(text, from: version).split(separator: "\n", omittingEmptySubsequences: false)
+            .map { line -> String in
+                let indent = String(line.prefix { $0 == " " })
+                let content = line.dropFirst(indent.count)
+                if content.hasPrefix("\"clearColor\": ") {
+                    return "\(line)\n\(indent)\"projection\": null,"
+                }
+                return content.hasPrefix("\"canvas\": ") ? "\(line)\n\(indent)\"grid\": null," : String(line)
+            }
+            .joined(separator: "\n")
+    }
+
+    /// `asCurrent` up to what version 5 said, under the current version's number.
+    static func asVersion5(_ text: String, from version: Int) -> String {
         // A sprite of version 3 or 4 also gains what version 5 says of it: no order key, between its mode and
         // its rectangle, and a cell of version 4 its one row.
         var afterMode = false
         return text.replacingOccurrences(of: "\"version\": \(version),", with: "\"version\": \(SceneFile.version),")
             .split(separator: "\n", omittingEmptySubsequences: false)
             .map { line -> String in
+                if version == 5 {
+                    return String(line)
+                }
                 if version < 3 {
                     return line == "        ]" || line == "        \"quads\": []" ? line + ",\n        \"sprites\": []" : String(line)
                 }
@@ -545,7 +564,7 @@ import Testing
             #expect(try Self.encode(decoded) == bytes)
         }
         #expect(String(decoding: try Self.encode(SceneFile()), as: UTF8.self)
-            == "{\n  \"format\": \"hearth-scene\",\n  \"layers\": [],\n  \"version\": 5,\n  \"views\": []\n}\n")
+            == "{\n  \"format\": \"hearth-scene\",\n  \"layers\": [],\n  \"version\": 6,\n  \"views\": []\n}\n")
     }
 
     @Test func `E-SER-1 1000 seeded corruptions throw a typed error or decode`() throws {
@@ -720,8 +739,13 @@ import Testing
         let bytes = try Self.fixture(version: 5)
         let scene = try Self.decode(bytes)
         #expect(scene == Self.fixtureSceneV5)
-        #expect(String(decoding: try Self.encode(scene), as: UTF8.self) == String(decoding: bytes, as: UTF8.self))
-        #expect(try Self.encode(Self.fixtureSceneV5) == bytes)
+        // Written back as the current version, with everything version 5 holds spelled the same way.
+        let current = Self.asCurrent(String(decoding: bytes, as: UTF8.self), from: 5)
+        #expect(String(decoding: try Self.encode(scene), as: UTF8.self) == current)
+        #expect(String(decoding: try Self.encode(Self.fixtureSceneV5), as: UTF8.self) == current)
+        #expect(try Self.decode(current) == scene)
+        // A frame of version 5 has no projection, its sprites no grid point, and every key a depth.
+        #expect(scene.views.allSatisfy { $0.frame.projection == nil && $0.frame.sprites.allSatisfy { $0.grid == nil && ($0.order == nil || $0.order?.depth != nil) } })
         let sprites = try #require(scene.view(named: "main")).frame.sprites
         #expect(sprites.map(\.order) == [SpriteOrder(band: 10, depth: 2.5, id: 7, part: 1), nil, SpriteOrder(band: -1, depth: -0.125, id: -9_000_000_000, part: 0)])
         guard case .layer(let glow) = sprites[0].stack[2] else {
@@ -739,6 +763,213 @@ import Testing
         #expect(try Self.decode(try Self.fixture(version: 4)) == Self.fixtureSceneV4)
         #expect(try Self.decode(try Self.fixture(version: 3)) == Self.fixtureSceneV3)
         #expect(try Self.decode(try Self.fixture(version: 2)) == Self.fixtureSceneV2)
+    }
+
+    /// The version 6 fixture: version 5's scene on a (48, 28) diamond, one sprite at a grid point with a depth of
+    /// its own and one whose depth is left to the grid.
+    static let fixtureSceneV6: SceneFile = {
+        var scene = fixtureSceneV5
+        scene.views[0].frame.projection = try? GridProjection.diamond(tileWidth: 48, tileHeight: 28, step: 14, origin: WorldPoint(x: 100, y: 50.5))
+        scene.views[0].frame.sprites[0].grid = GridPoint(i: 2, j: 3, h: 1)
+        scene.views[0].frame.sprites[2].grid = GridPoint(i: -1.5, j: 0.25)
+        scene.views[0].frame.sprites[2].order = SpriteOrder(band: -1, id: -9_000_000_000)
+        return scene
+    }()
+
+    @Test func `E-SER-2 the version 6 fixture decodes and versions 1 to 5 read as they did`() throws {
+        let bytes = try Self.fixture(version: 6)
+        let scene = try Self.decode(bytes)
+        #expect(scene == Self.fixtureSceneV6)
+        #expect(String(decoding: try Self.encode(scene), as: UTF8.self) == String(decoding: bytes, as: UTF8.self))
+        #expect(try Self.encode(Self.fixtureSceneV6) == bytes)
+        let frame = try #require(scene.view(named: "main")).frame
+        #expect(frame.projection == (try CorpusProjection.diamond48x28.grid(origin: WorldPoint(x: 100, y: 50.5))))
+        #expect(frame.projection?.outline == GridProjection.parallelogram)
+        #expect(frame.sprites.map(\.grid) == [GridPoint(i: 2, j: 3, h: 1), nil, GridPoint(i: -1.5, j: 0.25, h: 0)])
+        #expect(frame.sprites.map { $0.order?.depth } == [2.5, nil, nil])
+        #expect(frame.sprites[2].order == SpriteOrder(band: -1, depth: nil, id: -9_000_000_000, part: 0) && frame.sprites[1].order == nil)
+        #expect(scene.view(named: "minimap")?.frame.projection == nil)
+        // It differs from version 5's scene in what version 6 added and in nothing else.
+        var plain = scene
+        plain.views[0].frame.projection = nil
+        plain.views[0].frame.sprites[0].grid = nil
+        plain.views[0].frame.sprites[2].grid = nil
+        plain.views[0].frame.sprites[2].order?.depth = -0.125
+        #expect(plain == Self.fixtureSceneV5 && scene != Self.fixtureSceneV5)
+        // Versions 1 to 5 decode to the scenes they always did.
+        let known = [Self.fixtureScene, Self.fixtureSceneV2, Self.fixtureSceneV3, Self.fixtureSceneV4, Self.fixtureSceneV5]
+        for (index, expected) in known.enumerated() {
+            #expect(try Self.decode(try Self.fixture(version: index + 1)) == expected, "version \(index + 1)")
+        }
+    }
+
+    static func randomDouble(_ random: inout SplitMix64) -> Double {
+        switch random.next() % 4 {
+        case 0: return Double(Int.random(in: -8192...8192, using: &random)) / 4
+        case 1:
+            let specials: [Double] = [0, -0.0, .leastNonzeroMagnitude, -.leastNormalMagnitude, .greatestFiniteMagnitude, 0.1, 1e-300, 9_007_199_254_740_992]
+            return specials[Int(random.next() % UInt64(specials.count))]
+        default:
+            while true {
+                let value = Double(bitPattern: random.next())
+                if value.isFinite { return value }
+            }
+        }
+    }
+
+    static func doubleBits(_ scene: SceneFile) -> [UInt64] {
+        scene.views.flatMap { view -> [UInt64] in
+            var values = [Double]()
+            if let projection = view.frame.projection {
+                values += [projection.i, projection.j, projection.k, projection.origin].flatMap { [$0.x, $0.y] }
+            }
+            for sprite in view.frame.sprites {
+                if let grid = sprite.grid { values += [grid.i, grid.j, grid.h] }
+            }
+            return values.map(\.bitPattern)
+        }
+    }
+
+    @Test func `E-SER-1 a projection, a grid point and a default depth round-trip byte for byte`() throws {
+        var random = SplitMix64(seed: 0x5E50_0006)
+        var projections = 0, points = 0, defaults = 0
+        for _ in 0..<1000 {
+            var scene = Self.poseBaseScene
+            if random.next() % 4 != 0 {
+                let lattice = try GridProjectionTests.lattice(&random)
+                let outline = (0..<Int.random(in: 3...6, using: &random)).map { _ in
+                    LatticePoint(i: Int(truncatingIfNeeded: random.next()) >> Int.random(in: 0...60, using: &random), j: Int.random(in: -3...3, using: &random))
+                }
+                scene.views[0].frame.projection = try GridProjection(
+                    i: lattice.i, j: lattice.j, k: WorldVector(x: Self.randomDouble(&random), y: Self.randomDouble(&random)),
+                    origin: WorldPoint(x: Self.randomDouble(&random), y: Self.randomDouble(&random)), outline: outline)
+                projections += 1
+            }
+            if random.next() % 4 != 0 {
+                scene.views[0].frame.sprites[0].grid = GridPoint(i: Self.randomDouble(&random), j: Self.randomDouble(&random), h: Self.randomDouble(&random))
+                points += 1
+            }
+            switch random.next() % 3 {
+            case 0: break
+            case 1: scene.views[0].frame.sprites[0].order = SpriteOrder(band: 3, depth: Self.randomFloat(&random), id: 7, part: 1)
+            default:
+                // Written as it is, with a grid point or without: the refusal is the renderer's.
+                scene.views[0].frame.sprites[0].order = SpriteOrder(band: 3, id: Int(truncatingIfNeeded: random.next()))
+                defaults += 1
+            }
+            let bytes = try Self.encode(scene)
+            let decoded = try Self.decode(bytes)
+            #expect(decoded == scene)
+            #expect(try Self.encode(decoded) == bytes)
+            #expect(Self.doubleBits(decoded) == Self.doubleBits(scene))
+        }
+        #expect(projections > 600 && points > 600 && defaults > 200)
+        // The spelling: a projection's vectors as pairs, its outline as pairs of integers, a grid point by key.
+        var scene = Self.poseBaseScene
+        scene.views[0].frame.projection = try GridProjection.diamond(tileWidth: 48, tileHeight: 28, step: 14, origin: WorldPoint(x: -0.0, y: 0.1))
+        scene.views[0].frame.sprites[0].grid = GridPoint(i: 1e21, j: -0.0, h: 0.1)
+        scene.views[0].frame.sprites[0].order = SpriteOrder(id: 4)
+        let text = String(decoding: try Self.encode(scene), as: UTF8.self)
+        #expect(text.contains("\"i\": [24, 14],\n") && text.contains("\"origin\": [-0, 0.1],\n") && text.contains("\"k\": [0, -14],\n"))
+        #expect(text.contains("\"grid\": {\"h\": 0.1, \"i\": 1e+21, \"j\": -0},\n"))
+        #expect(text.contains("\"order\": {\"band\": 0, \"depth\": null, \"id\": 4, \"part\": 0},\n"))
+        // A grid point that is not finite cannot be written, and the path names it.
+        for bad in [Double.nan, .infinity, -.infinity] {
+            for (name, point) in [("i", GridPoint(i: bad, j: 0)), ("j", GridPoint(i: 0, j: bad)), ("h", GridPoint(i: 0, j: 0, h: bad))] {
+                scene.views[0].frame.sprites[0].grid = point
+                #expect(Self.encodeFailure(scene) == .invalidSceneFile(path: "views[0].frame.sprites[0].grid.\(name)", reason: "not a finite number"))
+            }
+        }
+    }
+
+    static let projectionText = "{\"i\": [24, 14], \"j\": [-24, 14], \"k\": [0, -14], \"origin\": [3, 4], \"outline\": [[0, 0], [1, 0], [1, 1], [0, 1]]}"
+    static let gridText = "{\"h\": 1, \"i\": 2, \"j\": 3}"
+
+    /// `orderBase` as a version-6 file: on a projection, its sprite at a grid point.
+    static let gridBase = orderBase.replacingOccurrences(of: "\"version\": 5", with: "\"version\": 6")
+        .replacingOccurrences(of: "\"clearColor\": [1, 2, 3, 4], ", with: "\"clearColor\": [1, 2, 3, 4], \"projection\": \(projectionText), ")
+        .replacingOccurrences(of: "\"canvas\": {\"height\": 6, \"width\": 8}, ", with: "\"canvas\": {\"height\": 6, \"width\": 8}, \"grid\": \(gridText), ")
+
+    @Test func `E-SER-2 a projection or a grid point with a missing, unknown or malformed key is refused`() throws {
+        let frame = "views[0].frame", sprite = "views[0].frame.sprites[0]"
+        var expected = Self.poseBaseScene
+        expected.views[0].frame.projection = try CorpusProjection.diamond48x28.grid(origin: WorldPoint(x: 3, y: 4))
+        expected.views[0].frame.sprites[0].order = SpriteOrder(band: 2, depth: 1.5, id: 3, part: 4)
+        expected.views[0].frame.sprites[0].inserts[0].layer.pose = .cell(column: 1, count: 2, row: 0, rows: 3)
+        expected.views[0].frame.sprites[0].grid = GridPoint(i: 2, j: 3, h: 1)
+        #expect(Self.gridBase.contains(Self.projectionText) && Self.gridBase.contains(Self.gridText))
+        #expect(try Self.decode(Self.gridBase) == expected)
+        func projection(_ text: String) -> EngineError? {
+            Self.failure(Self.gridBase.replacingOccurrences(of: Self.projectionText, with: text))
+        }
+        func edited(_ from: String, _ to: String) -> EngineError? {
+            #expect(Self.projectionText.contains(from), "\(from)")
+            return projection(Self.projectionText.replacingOccurrences(of: from, with: to))
+        }
+        func grid(_ text: String) -> EngineError? {
+            Self.failure(Self.gridBase.replacingOccurrences(of: Self.gridText, with: text))
+        }
+        // Absent is said as null.
+        expected.views[0].frame.projection = nil
+        #expect(try Self.decode(Self.gridBase.replacingOccurrences(of: Self.projectionText, with: "null")) == expected)
+        expected.views[0].frame.sprites[0].grid = nil
+        #expect(try Self.decode(Self.gridBase.replacingOccurrences(of: Self.projectionText, with: "null").replacingOccurrences(of: Self.gridText, with: "null")) == expected)
+        // A depth of null is the grid's depth, in version 6 only.
+        expected.views[0].frame.sprites[0].order = SpriteOrder(band: 2, id: 3, part: 4)
+        let noDepth = Self.gridBase.replacingOccurrences(of: Self.projectionText, with: "null").replacingOccurrences(of: Self.gridText, with: "null")
+            .replacingOccurrences(of: "\"depth\": 1.5", with: "\"depth\": null")
+        #expect(try Self.decode(noDepth) == expected)
+        #expect(Self.path(of: Self.failure(Self.orderBase.replacingOccurrences(of: "\"depth\": 1.5", with: "\"depth\": null"))) == "\(sprite).order.depth")
+        #expect(Self.path(of: Self.failure(Self.gridBase.replacingOccurrences(of: "\"depth\": 1.5", with: "\"depth\": \"near\""))) == "\(sprite).order.depth")
+        // Every key of a projection, missing and unknown.
+        let pairs = [("i", "[24, 14]"), ("j", "[-24, 14]"), ("k", "[0, -14]"), ("origin", "[3, 4]"), ("outline", "[[0, 0], [1, 0], [1, 1], [0, 1]]")]
+        for (key, _) in pairs {
+            let missing = "{" + pairs.filter { $0.0 != key }.map { "\"\($0.0)\": \($0.1)" }.joined(separator: ", ") + "}"
+            #expect(projection(missing) == .invalidSceneFile(path: "\(frame).projection.\(key)", reason: "missing"), "\(key)")
+        }
+        #expect(edited("\"i\": [24, 14]", "\"i\": [24, 14], \"zoom\": 2") == .invalidSceneFile(path: "\(frame).projection.zoom", reason: "unknown key"))
+        // A vector is two numbers.
+        for (key, value) in pairs.prefix(4) {
+            for spelled in ["[1]", "[1, 2, 3]", "[]"] {
+                #expect(edited("\"\(key)\": \(value)", "\"\(key)\": \(spelled)") == .invalidSceneFile(path: "\(frame).projection.\(key)", reason: "expected x and y"), "\(key) \(spelled)")
+            }
+            #expect(Self.path(of: edited("\"\(key)\": \(value)", "\"\(key)\": 7")) == "\(frame).projection.\(key)")
+            #expect(Self.path(of: edited("\"\(key)\": \(value)", "\"\(key)\": [\"a\", 1]")) == "\(frame).projection.\(key)[0]")
+            #expect(Self.path(of: edited("\"\(key)\": \(value)", "\"\(key)\": [1, null]")) == "\(frame).projection.\(key)[1]")
+            #expect(Self.path(of: edited("\"\(key)\": \(value)", "\"\(key)\": [1e999, 1]")) == "\(frame).projection.\(key)[0]")
+        }
+        // An outline is a list of pairs of integers.
+        #expect(edited("[[0, 0], [1, 0]", "[[0], [1, 0]") == .invalidSceneFile(path: "\(frame).projection.outline[0]", reason: "expected i and j"))
+        #expect(edited("[1, 1], [0, 1]]", "[1, 1], [0, 1, 2]]") == .invalidSceneFile(path: "\(frame).projection.outline[3]", reason: "expected i and j"))
+        #expect(Self.path(of: edited("[[0, 0], [1, 0]", "[[0.5, 0], [1, 0]")) == "\(frame).projection.outline[0][0]")
+        #expect(Self.path(of: edited("[[0, 0], [1, 0]", "[[0, 0], [1, \"0\"]")) == "\(frame).projection.outline[1][1]")
+        #expect(Self.path(of: edited("[[0, 0], [1, 0], [1, 1], [0, 1]]", "7")) == "\(frame).projection.outline")
+        #expect(Self.path(of: edited("[[0, 0], [1, 0]", "[7, [1, 0]")) == "\(frame).projection.outline[0]")
+        // A projection the engine refuses is refused where the file holds it, with the engine's reason.
+        #expect(edited("\"i\": [24, 14]", "\"i\": [0, 0]") == .invalidSceneFile(path: "\(frame).projection", reason: "invalid grid: its axes i and j do not span the plane"))
+        #expect(edited("\"i\": [24, 14]", "\"i\": [-24, 14]") == .invalidSceneFile(path: "\(frame).projection", reason: "invalid grid: its axes i and j do not span the plane"))
+        #expect(edited("[[0, 0], [1, 0], [1, 1], [0, 1]]", "[[0, 0], [1, 0]]") == .invalidSceneFile(path: "\(frame).projection", reason: "invalid grid: a tile outline of 2 vertices is not a polygon"))
+        #expect(edited("[[0, 0], [1, 0], [1, 1], [0, 1]]", "[]") == .invalidSceneFile(path: "\(frame).projection", reason: "invalid grid: a tile outline of 0 vertices is not a polygon"))
+        #expect(edited("[[0, 0], [1, 0], [1, 1], [0, 1]]", "[[0, 0], [1, 0], [1, 1]]") == nil)
+        #expect(Self.path(of: projection("7")) == "\(frame).projection" && Self.path(of: projection("[]")) == "\(frame).projection")
+        // A grid point is three numbers by key.
+        for key in ["h", "i", "j"] {
+            let missing = "{" + ["h", "i", "j"].filter { $0 != key }.map { "\"\($0)\": 1" }.joined(separator: ", ") + "}"
+            #expect(grid(missing) == .invalidSceneFile(path: "\(sprite).grid.\(key)", reason: "missing"), "\(key)")
+            for spelled in ["\"1\"", "null", "[1]", "1e999", "true"] {
+                let text = "{" + ["h", "i", "j"].map { "\"\($0)\": \($0 == key ? spelled : "1")" }.joined(separator: ", ") + "}"
+                #expect(Self.path(of: grid(text)) == "\(sprite).grid.\(key)", "\(key) \(spelled)")
+            }
+        }
+        #expect(grid("{\"h\": 1, \"i\": 2, \"j\": 3, \"k\": 4}") == .invalidSceneFile(path: "\(sprite).grid.k", reason: "unknown key"))
+        #expect(Self.path(of: grid("7")) == "\(sprite).grid" && Self.path(of: grid("[1, 2, 3]")) == "\(sprite).grid")
+        // Version 6 always says both, if only that there is none; version 5 never does.
+        #expect(Self.failure(Self.gridBase.replacingOccurrences(of: "\"projection\": \(Self.projectionText), ", with: "")) == .invalidSceneFile(path: "\(frame).projection", reason: "missing"))
+        #expect(Self.failure(Self.gridBase.replacingOccurrences(of: "\"grid\": \(Self.gridText), ", with: "")) == .invalidSceneFile(path: "\(sprite).grid", reason: "missing"))
+        let asFive = Self.gridBase.replacingOccurrences(of: "\"version\": 6", with: "\"version\": 5")
+        #expect(Self.failure(asFive) == .invalidSceneFile(path: "\(frame).projection", reason: "unknown key"))
+        #expect(Self.failure(asFive.replacingOccurrences(of: "\"projection\": \(Self.projectionText), ", with: "")) == .invalidSceneFile(path: "\(sprite).grid", reason: "unknown key"))
+        #expect(try Self.decode(Self.orderBase).views[0].frame.projection == nil)
     }
 
     @Test func `E-SER-1 a sprite's order and a cell's row round-trip byte for byte`() throws {
@@ -759,14 +990,14 @@ import Testing
             let decoded = try Self.decode(bytes)
             #expect(decoded == scene)
             #expect(try Self.encode(decoded) == bytes)
-            #expect(decoded.views[0].frame.sprites[0].order?.depth.bitPattern == scene.views[0].frame.sprites[0].order?.depth.bitPattern)
+            #expect(decoded.views[0].frame.sprites[0].order?.depth?.bitPattern == scene.views[0].frame.sprites[0].order?.depth?.bitPattern)
         }
         // The ends of Int, and a depth of negative zero, are kept.
         var ends = Self.poseBaseScene
         ends.views[0].frame.sprites[0].order = SpriteOrder(band: .min, depth: -0.0, id: .max, part: .min)
         let decoded = try Self.decode(try Self.encode(ends))
         #expect(decoded.views[0].frame.sprites[0].order == SpriteOrder(band: .min, depth: 0, id: .max, part: .min))
-        #expect(decoded.views[0].frame.sprites[0].order?.depth.sign == .minus)
+        #expect(decoded.views[0].frame.sprites[0].order?.depth?.sign == .minus)
         #expect(String(decoding: try Self.encode(ends), as: UTF8.self).contains("\"order\": {\"band\": -9223372036854775808, \"depth\": -0, \"id\": 9223372036854775807, \"part\": -9223372036854775808}"))
         // A depth that is not finite cannot be written, and the path names it.
         ends.views[0].frame.sprites[0].order?.depth = .nan
@@ -1154,7 +1385,7 @@ import Testing
     }
 
     @Test func `E-SER-2 a fixture exists for every supported version`() throws {
-        #expect(SceneFile.version == 5 && SceneFile.supportedVersions == 1...5)
+        #expect(SceneFile.version == 6 && SceneFile.supportedVersions == 1...6)
         #expect(SceneFile.supportedVersions.upperBound == SceneFile.version)
         for version in SceneFile.supportedVersions {
             let bytes = try Self.fixture(version: version)
@@ -1167,7 +1398,7 @@ import Testing
     }
 
     @Test func `E-SER-2 an unknown version throws unsupportedSceneVersion`() {
-        for version in [0, -1, 6, 999, Int.max, Int.min] {
+        for version in [0, -1, 7, 999, Int.max, Int.min] {
             let text = Self.base.replacingOccurrences(of: "\"version\": 1", with: "\"version\": \(version)")
             #expect(Self.failure(text) == .unsupportedSceneVersion(version))
         }
@@ -1183,13 +1414,13 @@ import Testing
     }
 
     @Test func `E-SER-2 the version is read before the body`() {
-        let newer = Self.base.replacingOccurrences(of: "\"version\": 1", with: "\"version\": 6")
+        let newer = Self.base.replacingOccurrences(of: "\"version\": 1", with: "\"version\": 7")
             .replacingOccurrences(of: "\"layers\": [{\"name\": \"a\"}]", with: "\"layers\": 7, \"tiles\": {}")
-        #expect(Self.failure(newer) == .unsupportedSceneVersion(6))
+        #expect(Self.failure(newer) == .unsupportedSceneVersion(7))
         #expect(Self.path(of: Self.failure(newer.replacingOccurrences(of: "\"hearth-scene\"", with: "\"other\""))) == "format")
         #expect(Self.failure(newer.replacingOccurrences(of: "\"format\": \"hearth-scene\", ", with: ""))
             == .invalidSceneFile(path: "format", reason: "missing"))
-        #expect(Self.failure("{\"version\": 6, \"format\": \"hearth-scene\"}") == .unsupportedSceneVersion(6))
+        #expect(Self.failure("{\"version\": 7, \"format\": \"hearth-scene\"}") == .unsupportedSceneVersion(7))
     }
 
     @Test func `E-SER-2 error descriptions name the version and the path`() {
@@ -1397,14 +1628,16 @@ import Testing
     @Test func `E-SER-4 the blend fixture is refused under an unknown version or with a colour byte out of range`() throws {
         let text = String(decoding: try Self.blendFixture(), as: UTF8.self)
         #expect(Self.failure(text) == nil)
-        for version in [0, 6] {
+        for version in [0, 7] {
             #expect(Self.failure(text.replacingOccurrences(of: "\"version\": 1,", with: "\"version\": \(version),")) == .unsupportedSceneVersion(version))
         }
         // No clamp and no wrap on read, in any version this build reads. From version 3 a frame says what its
-        // sprites are; the fixture has none, so versions 3 and 4 spell it the same way.
+        // sprites are; the fixture has none, so versions 3 to 5 spell it the same way. From version 6 a frame
+        // also says it has no projection.
         for version in SceneFile.supportedVersions {
+            let shaped = version >= 6 ? Self.asCurrent(text, from: 1) : Self.asVersion5(text, from: 1)
             let versioned = version >= 3
-                ? Self.asCurrent(text, from: 1).replacingOccurrences(of: "\"version\": \(SceneFile.version),", with: "\"version\": \(version),")
+                ? shaped.replacingOccurrences(of: "\"version\": \(SceneFile.version),", with: "\"version\": \(version),")
                 : text.replacingOccurrences(of: "\"version\": 1,", with: "\"version\": \(version),")
             #expect(Self.failure(versioned) == nil)
             #expect(Self.failure(versioned.replacingOccurrences(of: "[128, 0, 0, 128]", with: "[128, 0, 0, 256]"))

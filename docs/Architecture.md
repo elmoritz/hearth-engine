@@ -82,6 +82,11 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   order is total or the frame is not drawn (E-SORT-2, pitfall 2.6). A glow is a layer of its sprite, so it is
   drawn before any nearer sprite's surface and additive layers respect depth with no further rule (E-SORT-5).
   An asset sliced in depth is one sprite per slice with the asset's id, its own part and its own depth (E-RIG-4).
+  Since HE-22 `depth` is optional: a key without one gets `GridProjection.depth(of:)` of its sprite's grid point,
+  resolved in `drawOrder(of:projection:tieBreak:)` before the sort, and a depth the caller writes wins (E-GRID-5).
+  A key without a depth on a sprite without a grid point, or in a frame without a projection, is refused
+  (`depthWithoutGrid`). The resolved depth is a `Float` like any other, so ties and duplicates are decided as
+  between explicit depths.
 - **`SpriteRig.swift`** (HE-6): `SpriteRig`, a layered character as a value that writes a `Sprite`: sheets of one
   grid (`columns`, `rows`), back to front, all showing the rig's one `column` (the frame) and `row` (the facing),
   so that they agree is true by construction (E-RIG-1). A layer is a sheet, a kind and its own alpha (the
@@ -105,6 +110,14 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   a `WorldRect`, edges included, as one run of `i` per row (`GridRange`). The runs are found by binary search on
   that predicate itself, which is monotone along a row under rounding; the inverse only bounds the rows
   (E-GRID-4). The engine has no camera type: a camera is the world rectangle the screen shows.
+  A frame may carry one projection (`FrameDescription.projection`) and a sprite a grid point (`Sprite.grid`).
+  Such a sprite's `rect` is relative to the point: `FramePlan` moves it by `GridProjection.placed(_:at:)`, the
+  one place a grid point becomes target pixels (the sum in `Double`, narrowed once), before anything else reads
+  the rectangle, so pose, mirror, trim and level of detail know no grid and a sprite on the grid plans exactly as
+  the same sprite at the projected point (E-GRID-3). A grid point without a projection is refused
+  (`gridWithoutProjection`), and so is a rectangle the move takes past a `Float` (`rectNotFinite`). A frame
+  whose sprites have no grid point takes none of these steps, with a projection or without (E-GRID-6); placing
+  and resolving a depth allocate nothing.
 - **`PartMotion.swift`**: `PartMotion`, how a part moves, as pure maths from an `EngineTime` to a pose: `spin`
   (`speed * t`, the one product, so exact, E-XF-2), `sway` (`amplitude * sin(2π(t / period + phase))`, the time
   wrapped into the period first, E-XF-3) and `frames` (a flipbook's column, `EngineTime.frameIndex` at
@@ -127,7 +140,7 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   quads and the clear colour. Decode, float16 and encode are the identity on all 256 values, so an opaque draw
   reads back the bytes it was given.
 - **`SceneFile`** (`SceneFile.swift`, `SceneJSON.swift`): the scene file of D18. A scene is a list of tile layers
-  and a list of views (D24); a view is a name, a `RenderTarget` and a `FrameDescription`. Versions 1 to 5 name their
+  and a list of views (D24); a view is a name, a `RenderTarget` and a `FrameDescription`. Versions 1 to 6 name their
   layers and hold nothing else of them; their content is D16's (#25) and comes as a later version. The bytes are UTF-8
   JSON with one spelling (E-SER-3): keys sorted by UTF-8 bytes, two-space indent, a container that is empty or holds
   only scalars on one line, `Float` as Swift's shortest round-trip decimal without a trailing `.0` (and a `Double`,
@@ -153,6 +166,11 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   Version 5 (HE-6) adds to a sprite `order` (`null`, or `band`, `depth`, `id`, `part`; the three integers are read
   exactly) and to a cell `row` and `rows`. A sprite of version 3 or 4 has no `order` key and is drawn in the
   order given; a cell of version 4 is a column of one row.
+  Version 6 (HE-22) adds to a frame `projection` (`null`, or `i`, `j`, `k` and `origin` as `[x, y]` and
+  `outline` as a list of `[i, j]`) and to a sprite `grid` (`null`, or `h`, `i`, `j`), and lets an order's `depth`
+  be `null`: the projection's depth of the grid point. These numbers are `Double`s and are written whole. A
+  projection the engine would refuse is refused on read at its path, with the engine's reason. A frame of version
+  5 has no `projection` key, its sprites no `grid` key, and every order key a depth.
   Names compare as `String`s (canonical equivalence) while the bytes follow
   the scalars, so `==` scenes may encode differently; one value always encodes the same. `RenderOptions` are not
   in the file: they are the replaying caller's choice. Colour bytes are read as written in every version and mean
@@ -444,6 +462,7 @@ Inside `HearthHarness`:
   a `Blend`: `.opaque` (blending off, the default) or `.premultipliedOver`. Opaque quads come first (E-PASS-3).
   A colour is sRGB-encoded and premultiplied in linear light; an opaque quad reads back the bytes it was given.
   `FrameDescription.sprites`: an ordered list of `Sprite`, drawn after every quad.
+  `FrameDescription.projection` (`GridProjection?`): the grid its sprites may stand on.
 - `Sprite`: `rect`, `stack` (`Sprite.Element`: `.layer(SpriteLayer)` or `.slot(String)`, bottom first), `inserts`
   (`Sprite.Insert`: a slot's name and a layer; several into one slot keep their order), `tint` (default `.white`,
   a multiplier), `alpha` (default 1) and `mode` (`Sprite.FillMode`: `.plain`, `.silhouette(RGBA8)`: rgb replaced,
@@ -452,10 +471,13 @@ Inside `HearthHarness`:
   `.cell(column:count:row:rows:)`). `alpha`, `intensity`, `amount` and `dim` clamp to `0...1`. `Sprite.canvas`
   (`CanvasSize?`) and `Sprite.mirrorAxis` (`Float?`, a canvas x) place the instance; `CanvasPoint` is a point of
   the canvas, in canvas pixels from the top-left, y down.
-  `Sprite.order` (`SpriteOrder?`: `band`, `depth`, `id`, `part`) places it among the others.
+  `Sprite.order` (`SpriteOrder?`: `band`, `depth`, `id`, `part`) places it among the others; `depth` is a
+  `Float?`, `nil` for the grid's. `Sprite.grid` (`GridPoint?`) stands it on the frame's grid, `rect` then being
+  relative to that point.
   `SpriteFault` (`rectNotFinite`, `valueNotFinite`, `duplicateSlot`, `unknownSlot`, `canvasNotPositive`,
   `cellOutOfRange`, `sheetNotDivisible`, `sheetTrimmed`, `positionNotFinite`, `duplicateOrder`, `rowOutOfRange`,
-  `sheetRowsNotDivisible`) says what `EngineError.invalidSprite` refused.
+  `sheetRowsNotDivisible`, `gridWithoutProjection`, `depthWithoutGrid`) says what `EngineError.invalidSprite`
+  refused.
 - `SpriteRig` (`rect`, `columns`, `rows`, `column`, `row`, `layers` of `SpriteRig.Layer` (`sheet`, `kind`,
   `alpha`), `canvas`, `mirrorAxis`, `tint`, `alpha`, `mode`, `order`) and its `sprite`.
 - `PartMotion`: `.spin(degreesPerSecond:)`, `.sway(amplitudeDegrees:period:phase:)`, `.frames(count:period:)`;
@@ -548,6 +570,13 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   write `alpha`, `tint` and `intensity`; overshoot is clamped, not refused. Sprites draw after the quads: those
   without a `SpriteOrder` first, in the order given, then the keyed ones by their key (E-SORT-1); the order of
   boxed sprites is the box sort's (#24), and a sprite's layers stay contiguous (E-SORT-7).
+- **The grid** (HE-22): whatever needs the lattice reads `GridProjection` and nothing else. Elevation (#23) is
+  the `k` vector and `GridPadding.maxHeight`; the box sort (#24) reads `Sprite.grid` and `depth(of:)` inside
+  `SpriteOrder.drawOrder`, which already takes the projection; tile layers (#25) draw `tileOutline` over
+  `visibleTiles` of a camera's `WorldRect`; picking (#26) is `gridPoint(at:height:)`. A tile that is not a
+  parallelogram is another `outline` (and, for hex, a finer lattice); a camera with zoom is a type of the ticket
+  that owns panning, which hands `visibleTiles` its rectangle. The three test projections are the harness's
+  `CorpusProjection.grid`, half a tile height per height unit.
   Where a layer is drawn is `SpriteTransform` and nowhere else: whatever must follow a sprite's parts (a rig's
   mirror, a hit shape, an emitter in canvas coordinates) maps its points through it, and a new kind of placement is
   a term of that map. The transform is applied on the CPU, per corner, and an instance carries the four corners

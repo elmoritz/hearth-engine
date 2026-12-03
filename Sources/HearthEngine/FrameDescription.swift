@@ -24,6 +24,11 @@ public struct PixelRect: Sendable, Hashable {
         self.width = width
         self.height = height
     }
+
+    /// Whether its origin and its far corner are finite: the rule a sprite's rectangle is held to.
+    var isFinite: Bool {
+        x.isFinite && y.isFinite && (x + width).isFinite && (y + height).isFinite
+    }
 }
 
 /// How a texture is filtered.
@@ -226,10 +231,17 @@ public struct Sprite: Sendable, Hashable {
     /// are drawn first, in the order they appear in the frame, and the keyed ones after them, by the key alone.
     /// A sprite's layers stay together whatever its place.
     public var order: SpriteOrder?
+    /// Where on the frame's grid the sprite stands (E-GRID-3). `nil` is a sprite placed in world points: `rect`
+    /// is where it is drawn. With a grid point `rect` is relative to it: the sprite is drawn at
+    /// `projection.placed(rect, at: grid)`, its rectangle moved by where the frame's projection puts the point,
+    /// so `rect.x` and `rect.y` say where the sprite's canvas sits against its foot. A grid point in a frame
+    /// without a projection is refused (`SpriteFault.gridWithoutProjection`).
+    public var grid: GridPoint?
 
     public init(
         rect: PixelRect, stack: [Element], inserts: [Insert] = [], tint: RGBA8 = .white, alpha: Float = 1,
-        mode: FillMode = .plain, canvas: CanvasSize? = nil, mirrorAxis: Float? = nil, order: SpriteOrder? = nil
+        mode: FillMode = .plain, canvas: CanvasSize? = nil, mirrorAxis: Float? = nil, order: SpriteOrder? = nil,
+        grid: GridPoint? = nil
     ) {
         self.rect = rect
         self.stack = stack
@@ -240,16 +252,26 @@ public struct Sprite: Sendable, Hashable {
         self.canvas = canvas
         self.mirrorAxis = mirrorAxis
         self.order = order
+        self.grid = grid
     }
 
     /// A sprite of layers only, bottom first.
     public init(
         rect: PixelRect, layers: [SpriteLayer], tint: RGBA8 = .white, alpha: Float = 1, mode: FillMode = .plain,
-        canvas: CanvasSize? = nil, mirrorAxis: Float? = nil, order: SpriteOrder? = nil
+        canvas: CanvasSize? = nil, mirrorAxis: Float? = nil, order: SpriteOrder? = nil, grid: GridPoint? = nil
     ) {
         self.init(
             rect: rect, stack: layers.map { .layer($0) }, tint: tint, alpha: alpha, mode: mode, canvas: canvas,
-            mirrorAxis: mirrorAxis, order: order)
+            mirrorAxis: mirrorAxis, order: order, grid: grid)
+    }
+
+    /// Calls `body` with the three numbers of the grid point, named as a fault and a scene file's path name
+    /// them; nothing for a sprite placed in world points. It allocates nothing.
+    func eachGridValue<Failure: Error>(_ body: (String, Double) throws(Failure) -> Void) throws(Failure) {
+        guard let grid else { return }
+        try body("grid.i", grid.i)
+        try body("grid.j", grid.j)
+        try body("grid.h", grid.h)
     }
 
     /// Calls `body` with every layer this sprite draws, bottom first: the declared ones with every insert at its
@@ -384,8 +406,8 @@ public struct Sprite: Sendable, Hashable {
         if let mirrorAxis {
             try body(.mirrorAxis, mirrorAxis)
         }
-        if let order {
-            try body(.orderDepth, order.depth)
+        if let depth = order?.depth {
+            try body(.orderDepth, depth)
         }
         for (index, element) in stack.enumerated() {
             if case .layer(let layer) = element, case .turned(let degrees, let pivot) = layer.pose {
@@ -420,14 +442,15 @@ public struct Sprite: Sendable, Hashable {
     /// resolve, cells inside their sheet. A sprite that passes costs no name and no allocation: a name is built
     /// only for the value that is refused.
     func check() throws(SpriteFault) {
-        guard rect.x.isFinite, rect.y.isFinite, (rect.x + rect.width).isFinite, (rect.y + rect.height).isFinite else {
-            throw .rectNotFinite
-        }
+        guard rect.isFinite else { throw .rectNotFinite }
         try eachUnitValue { (place, value) throws(SpriteFault) in
             guard value.isFinite else { throw .valueNotFinite(place.name) }
         }
         try eachPlacementValue { (place, value) throws(SpriteFault) in
             guard value.isFinite else { throw .valueNotFinite(place.name) }
+        }
+        try eachGridValue { (name, value) throws(SpriteFault) in
+            guard value.isFinite else { throw .valueNotFinite(name) }
         }
         if let canvas {
             guard canvas.width > 0, canvas.height > 0 else { throw .canvasNotPositive }
@@ -455,11 +478,17 @@ public struct FrameDescription: Sendable, Hashable {
     public var clearColor: RGBA8
     public var quads: [Quad]
     public var sprites: [Sprite]
+    /// The grid the frame's sprites may stand on (D12): what places a sprite with a `grid` point and gives a
+    /// key without a depth its depth. `nil` is a frame in world points only, which reaches no grid code (E-GRID-6).
+    public var projection: GridProjection?
 
-    public init(clearColor: RGBA8 = .clear, quads: [Quad] = [], sprites: [Sprite] = []) {
+    public init(
+        clearColor: RGBA8 = .clear, quads: [Quad] = [], sprites: [Sprite] = [], projection: GridProjection? = nil
+    ) {
         self.clearColor = clearColor
         self.quads = quads
         self.sprites = sprites
+        self.projection = projection
     }
 }
 
@@ -515,6 +544,9 @@ public struct RenderOptions: Sendable, Hashable {
         /// A sprite's id and part decide between equal depths (E-SORT-2). Off only in that test's control, where
         /// tied sprites keep the order they were submitted in.
         var orderTieBreak = true
+        /// A sprite with a grid point is drawn where the projection puts it (E-GRID-3). Off only in that test's
+        /// control, where its rectangle is taken as world points.
+        var gridPlacement = true
         /// In a capture, draw `i` writes the id of draw `i + idShift` (E-RPT-8). Not 0 only in the control of
         /// "the id map names the drawable the image shows": every id stays in the legend, on the wrong pixels.
         var idShift = 0

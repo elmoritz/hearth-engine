@@ -1,0 +1,165 @@
+{
+  "format": "hearth-scene",
+  "layers": [
+    {"name": "ground"},
+    {"name": "overlay"}
+  ],
+  "version": 6,
+  "views": [
+    {
+      "frame": {
+        "clearColor": [24, 32, 56, 255],
+        "projection": {
+          "i": [24, 14],
+          "j": [-24, 14],
+          "k": [0, -14],
+          "origin": [100, 50.5],
+          "outline": [
+            [0, 0],
+            [1, 0],
+            [1, 1],
+            [0, 1]
+          ]
+        },
+        "quads": [
+          {
+            "blend": "opaque",
+            "fill": {
+              "color": [255, 0, 0, 255]
+            },
+            "rect": {"height": 4, "width": 4, "x": 0, "y": 0}
+          },
+          {
+            "blend": "premultipliedOver",
+            "fill": {"texture": "flat/red-half"},
+            "rect": {"height": 2, "width": 4, "x": 2.5, "y": 0.25}
+          },
+          {
+            "blend": "premultipliedOver",
+            "fill": {
+              "region": {"name": "cell0", "sampling": "linear", "texture": "sheet"}
+            },
+            "rect": {"height": 4, "width": 4, "x": 4, "y": 0}
+          },
+          {
+            "blend": "premultipliedOver",
+            "fill": {
+              "region": {"name": "cell1", "sampling": "nearest", "texture": "sheet"}
+            },
+            "rect": {"height": 2, "width": 2, "x": 6, "y": 2}
+          }
+        ],
+        "sprites": [
+          {
+            "alpha": 0.75,
+            "canvas": {"height": 6, "width": 8},
+            "grid": {"h": 1, "i": 2, "j": 3},
+            "inserts": [
+              {
+                "layer": {
+                  "fill": {"texture": "flat/red-half"},
+                  "intensity": 1,
+                  "kind": "surface",
+                  "pose": {
+                    "rest": {}
+                  }
+                },
+                "slot": "trim"
+              }
+            ],
+            "mirrorAxis": 2.5,
+            "mode": {
+              "desaturated": {"amount": 1, "dim": 0.25}
+            },
+            "order": {"band": 10, "depth": 2.5, "id": 7, "part": 1},
+            "rect": {"height": 3, "width": 4, "x": 1, "y": 0.5},
+            "stack": [
+              {
+                "layer": {
+                  "fill": {
+                    "color": [255, 0, 0, 255]
+                  },
+                  "intensity": 1,
+                  "kind": "surface",
+                  "pose": {
+                    "turned": {
+                      "degrees": 30,
+                      "pivot": {"x": 1.5, "y": 2}
+                    }
+                  }
+                }
+              },
+              {"slot": "trim"},
+              {
+                "layer": {
+                  "fill": {
+                    "region": {"name": "cell0", "sampling": "linear", "texture": "sheet"}
+                  },
+                  "intensity": 0.5,
+                  "kind": "glow",
+                  "pose": {
+                    "cell": {"column": 1, "count": 2, "row": 3, "rows": 4}
+                  }
+                }
+              }
+            ],
+            "tint": [200, 100, 50, 255]
+          },
+          {
+            "alpha": 1,
+            "canvas": null,
+            "grid": null,
+            "inserts": [],
+            "mirrorAxis": null,
+            "mode": {
+              "silhouette": [24, 32, 56, 255]
+            },
+            "order": null,
+            "rect": {"height": 2, "width": 2, "x": 0, "y": 0},
+            "stack": [],
+            "tint": [255, 255, 255, 255]
+          },
+          {
+            "alpha": 1,
+            "canvas": null,
+            "grid": {"h": 0, "i": -1.5, "j": 0.25},
+            "inserts": [],
+            "mirrorAxis": null,
+            "mode": {
+              "plain": {}
+            },
+            "order": {"band": -1, "depth": null, "id": -9000000000, "part": 0},
+            "rect": {"height": 1, "width": 1, "x": 7, "y": 3},
+            "stack": [
+              {
+                "layer": {
+                  "fill": {
+                    "color": [255, 255, 255, 255]
+                  },
+                  "intensity": 1,
+                  "kind": "surface",
+                  "pose": {
+                    "rest": {}
+                  }
+                }
+              }
+            ],
+            "tint": [255, 255, 255, 255]
+          }
+        ]
+      },
+      "name": "main",
+      "target": {"format": "rgba8Unorm", "height": 4, "width": 8}
+    },
+    {
+      "frame": {
+        "clearColor": [0, 0, 0, 0],
+        "projection": null,
+        "quads": [],
+        "sprites": []
+      },
+      "name": "minimap",
+      "target": {"format": "bgra8Unorm", "height": 2, "width": 2}
+    }
+  ]
+}

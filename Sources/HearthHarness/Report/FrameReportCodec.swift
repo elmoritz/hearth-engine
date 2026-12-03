@@ -95,7 +95,10 @@ enum FrameReportCodec {
     static func encode(_ drawable: IntendedReport.Drawable) -> SceneJSON {
         let order: SceneJSON =
             if let key = drawable.order {
-                .object(["band": .int(key.band), "depth": .float(key.depth), "id": .int(key.id), "part": .int(key.part)])
+                .object([
+                    "band": .int(key.band), "depth": key.depth.map { .float($0) } ?? .null, "id": .int(key.id),
+                    "part": .int(key.part),
+                ])
             } else {
                 .null
             }

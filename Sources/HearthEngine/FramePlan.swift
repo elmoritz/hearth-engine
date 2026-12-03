@@ -284,16 +284,30 @@ struct FramePlan {
         // A frame without a key sorts nothing and is drawn in the order given (E-SORT-1).
         var order: [Int]?
         if frame.sprites.contains(where: { $0.order != nil }) {
-            order = try SpriteOrder.drawOrder(of: frame.sprites, tieBreak: options.controls.orderTieBreak)
+            order = try SpriteOrder.drawOrder(
+                of: frame.sprites, projection: frame.projection, tieBreak: options.controls.orderTieBreak)
         }
         sprites.reserveCapacity(frame.sprites.count)
         for position in frame.sprites.indices {
             let index = order?[position] ?? position
-            let sprite = frame.sprites[index]
+            var sprite = frame.sprites[index]
             do throws(SpriteFault) {
                 try sprite.check()
             } catch {
                 throw .invalidSprite(index: index, error)
+            }
+            // A sprite on the grid is the same sprite with its rectangle moved to where the projection puts its
+            // grid point (E-GRID-3): everything below reads the moved rectangle and knows no grid. A frame
+            // without grid points takes no step of this (E-GRID-6).
+            if let grid = sprite.grid {
+                guard let projection = frame.projection else {
+                    throw .invalidSprite(index: index, .gridWithoutProjection)
+                }
+                if options.controls.gridPlacement {
+                    sprite.rect = projection.placed(sprite.rect, at: grid)
+                }
+                // Finite numbers can still project past the largest Float.
+                guard sprite.rect.isFinite else { throw .invalidSprite(index: index, .rectNotFinite) }
             }
             let first = draws.count
             let visible = sprite.rect.width > 0 && sprite.rect.height > 0

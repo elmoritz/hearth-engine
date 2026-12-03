@@ -9,43 +9,66 @@
 ///
 /// Two sprites of one frame with the same key are refused (`SpriteFault.duplicateOrder`): the order is total
 /// or the frame is not drawn. A depth that is not finite is refused too. `-0` and `0` are one depth.
+///
+/// `depth` may be left out (E-GRID-5): the frame then gives the sprite the depth of its grid point along the
+/// projection's view direction (`GridProjection.depth(of:)`), which needs a `Sprite.grid` and a
+/// `FrameDescription.projection` (`SpriteFault.depthWithoutGrid` otherwise). A depth the caller writes wins.
 public struct SpriteOrder: Sendable, Hashable, Comparable {
     public var band: Int
-    public var depth: Float
+    /// The caller's depth, or `nil` for the projection's depth of the sprite's grid point.
+    public var depth: Float?
     public var id: Int
     public var part: Int
 
-    public init(band: Int = 0, depth: Float, id: Int, part: Int = 0) {
+    public init(band: Int = 0, depth: Float? = nil, id: Int, part: Int = 0) {
         self.band = band
         self.depth = depth
         self.id = id
         self.part = part
     }
 
+    /// The depth the key is compared by. A key whose depth is left to the grid has none until a frame resolves
+    /// it, and compares before every depth of its band.
+    var comparedDepth: Float { depth ?? -.infinity }
+
     public static func < (a: SpriteOrder, b: SpriteOrder) -> Bool {
-        (a.band, a.depth, a.id, a.part) < (b.band, b.depth, b.id, b.part)
+        (a.band, a.comparedDepth, a.id, a.part) < (b.band, b.comparedDepth, b.id, b.part)
     }
 
     /// The order `sprites` are drawn in, as indices into it: those without a key first, in the order given, then
     /// those with one, by the key alone. Pure, and independent of the order the keyed sprites were given in.
-    /// Throws `invalidSprite` for a depth that is not finite (`valueNotFinite`) and for the later of two sprites
-    /// with one key (`duplicateOrder`, naming the earlier).
+    /// A key without a depth gets `projection`'s depth of its sprite's grid point first (E-GRID-5).
+    /// Throws `invalidSprite` for a depth that is not finite (`valueNotFinite`), for a key without a depth on
+    /// a sprite without a grid point or in a frame without a projection (`depthWithoutGrid`), and for the later
+    /// of two sprites with one key (`duplicateOrder`, naming the earlier).
     ///
     /// The box sort (#24, D14) replaces the body: bands stay outermost and this key orders unrelated pairs.
     ///
     /// `tieBreak` is off only in E-SORT-2's control: the key is then (`band`, `depth`) and equal keys keep the
     /// order given, which is the flicker the id exists to prevent.
-    static func drawOrder(of sprites: [Sprite], tieBreak: Bool = true) throws(EngineError) -> [Int] {
+    static func drawOrder(
+        of sprites: [Sprite], projection: GridProjection? = nil, tieBreak: Bool = true
+    ) throws(EngineError) -> [Int] {
         var order = [Int]()
         order.reserveCapacity(sprites.count)
         var keyed = [(key: SpriteOrder, index: Int)]()
         keyed.reserveCapacity(sprites.count)
         for (index, sprite) in sprites.enumerated() {
-            guard let key = sprite.order else {
+            guard var key = sprite.order else {
                 order.append(index)
                 continue
             }
-            guard key.depth.isFinite else {
+            if key.depth == nil {
+                guard let projection, let grid = sprite.grid else {
+                    throw .invalidSprite(index: index, .depthWithoutGrid)
+                }
+                // A grid point that is not finite is named as itself, not as the depth it would give.
+                try sprite.eachGridValue { (name, value) throws(EngineError) in
+                    guard value.isFinite else { throw .invalidSprite(index: index, .valueNotFinite(name)) }
+                }
+                key.depth = Float(projection.depth(of: grid))
+            }
+            guard key.comparedDepth.isFinite else {
                 throw .invalidSprite(index: index, .valueNotFinite(Sprite.PlacementValue.orderDepth.name))
             }
             keyed.append((key, index))
@@ -58,7 +81,7 @@ public struct SpriteOrder: Sendable, Hashable, Comparable {
             }
         } else {
             sort(&keyed) { a, b in
-                (a.key.band, a.key.depth, a.index) < (b.key.band, b.key.depth, b.index)
+                (a.key.band, a.key.comparedDepth, a.index) < (b.key.band, b.key.comparedDepth, b.index)
             }
         }
         order.append(contentsOf: keyed.lazy.map(\.index))
