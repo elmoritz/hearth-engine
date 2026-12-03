@@ -68,6 +68,9 @@ package struct DrawList: Sendable, Hashable {
         package var alpha: Float
         package var mode: Sprite.FillMode
         package var layers: [Layer]
+        /// The sprite's grid point as the description holds it; nil for a quad and a sprite in world points.
+        /// `rect` is the description's too, relative to this point; the draws' corners are where it lands.
+        package var grid: GridPoint?
     }
 
     package struct Point: Sendable, Hashable {
@@ -149,7 +152,7 @@ package struct DrawList: Sendable, Hashable {
             let layer = Layer(fill: quad.fill, kind: .surface, intensity: 1, pose: .rest, outcome: outcome(traced))
             drawables.append(Drawable(
                 source: .quad(index), order: nil, rect: quad.rect, canvas: nil, mirrorAxis: nil, tint: .white, alpha: 1,
-                mode: .plain, layers: [layer]))
+                mode: .plain, layers: [layer], grid: nil))
         }
         for (span, outcomes) in zip(plan.sprites, trace.sprites) {
             let sprite = frame.sprites[span.sprite]
@@ -163,7 +166,8 @@ package struct DrawList: Sendable, Hashable {
             }
             drawables.append(Drawable(
                 source: .sprite(span.sprite), order: sprite.order, rect: sprite.rect, canvas: sprite.canvas,
-                mirrorAxis: sprite.mirrorAxis, tint: sprite.tint, alpha: sprite.alpha, mode: sprite.mode, layers: layers))
+                mirrorAxis: sprite.mirrorAxis, tint: sprite.tint, alpha: sprite.alpha, mode: sprite.mode, layers: layers,
+                grid: sprite.grid))
         }
         self.drawables = drawables
         self.draws = draws

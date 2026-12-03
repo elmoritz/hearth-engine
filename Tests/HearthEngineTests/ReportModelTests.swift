@@ -105,14 +105,102 @@ import Testing
             return
         }
         #expect(id.hasSuffix("frame-report-\(FrameReport.version)"))
-        #expect(FrameReport.version == 1 && FrameReport.supportedVersions == 1...1 && FrameReport.format == "hearth.frame-report")
+        #expect(FrameReport.version == 2 && FrameReport.supportedVersions == 1...2 && FrameReport.format == "hearth.frame-report")
         // The published copy is the one in the target: the docs point at it and hold none.
-        #expect(try Repo.read("docs/schema/frame-report.md").contains("Sources/HearthHarness/Report/frame-report-1.schema.json"))
+        let page = try Repo.read("docs/schema/frame-report.md")
+        for version in FrameReport.supportedVersions {
+            #expect(page.contains("Sources/HearthHarness/Report/frame-report-\(version).schema.json"), "version \(version)")
+        }
+        #expect(page.contains("`hearth.frame-report`, version \(FrameReport.version) "))
+    }
+
+    @Test func `E-RPT-1 version 2 is published and version 1 still reads`() async throws {
+        // One schema file per version the reader reads, each naming its version.
+        for version in FrameReport.supportedVersions {
+            guard case .object(let top) = try ReportSchema.parse(try ReportSchema.data(version: version)),
+                case .object(let properties)? = top["properties"], case .string(let id)? = top["$id"]
+            else {
+                Issue.record("the schema of version \(version) is not an object with properties and an $id")
+                continue
+            }
+            #expect(properties["version"] == .object(["const": .int(version)]) && id.hasSuffix("frame-report-\(version)"))
+        }
+        #expect(try ReportSchema.data() == (try ReportSchema.data(version: 2)))
+        #expect(try ReportSchema.data(version: 1) != (try ReportSchema.data(version: 2)))
+        for version in [0, 3, -1, Int.max] {
+            #expect(throws: HarnessError.unsupportedReportVersion(version)) { try ReportSchema.data(version: version) }
+        }
+        let first = try ReportSchema.parse(try ReportSchema.data(version: 1)), second = try Self.schema()
+        func refusal(_ document: Data, _ schema: SceneJSON) -> String? {
+            do {
+                try ReportSchema.validate(document, as: .report, schema: schema)
+                return nil
+            } catch HarnessError.invalidReport(let path, let reason) {
+                return "\(path): \(reason)"
+            } catch {
+                return "\(error)"
+            }
+        }
+        func unread(_ document: Data) -> String? {
+            do {
+                _ = try FrameReport(data: document)
+                return nil
+            } catch HarnessError.invalidReport(let path, let reason) {
+                return "\(path): \(reason)"
+            } catch {
+                return "\(error)"
+            }
+        }
+        // The fixture holds nothing of version 2: under version 1's number it is a version 1 report.
+        let report = try await Self.shared.value
+        let bytes = try report.encoded()
+        let old = try ReportFixtures.edited(bytes, "version") { _ in .int(1) }
+        #expect(refusal(old, first) == nil && refusal(bytes, second) == nil)
+        #expect(refusal(old, second) == "version: not the value required" && refusal(bytes, first) == "version: not the value required")
+        // It reads as the same report, and is written back as the current version.
+        #expect(try FrameReport(data: old) == report)
+        #expect(try FrameReport(data: old).encoded() == bytes)
+        // What only version 2 holds is refused in version 1, by the reader and by its schema.
+        let drawable = "intended/drawables/2", place = "intended.drawables[2]"
+        let point = SceneJSON.object(["h": .int(1), "i": .number("2.5"), "j": .int(-3)])
+        let oldOnGrid = try ReportFixtures.edited(old, "\(drawable)/grid") { _ in point }
+        #expect(unread(oldOnGrid) == "\(place).grid: expected null in version 1" && refusal(oldOnGrid, first) == "\(place).grid: expected null")
+        let oldNoDepth = try ReportFixtures.edited(old, "\(drawable)/order/depth") { _ in .null }
+        #expect(unread(oldNoDepth) == "\(place).order.depth: expected a number" && refusal(oldNoDepth, first) == "\(place).order.depth: expected number")
+        // In version 2 both are read, validate and are written back as they were.
+        let onGrid = try ReportFixtures.edited(bytes, "\(drawable)/grid") { _ in point }
+        #expect(refusal(onGrid, second) == nil)
+        #expect(try FrameReport(data: onGrid).intended.drawables[2].grid == GridPoint(i: 2.5, j: -3, h: 1))
+        #expect(try FrameReport(data: onGrid).encoded() == onGrid)
+        let noDepth = try ReportFixtures.edited(bytes, "\(drawable)/order/depth") { _ in .null }
+        #expect(refusal(noDepth, second) == nil)
+        #expect(try FrameReport(data: noDepth).intended.drawables[2].order == SpriteOrder(band: 3, id: 9, part: 2))
+        #expect(try FrameReport(data: noDepth).encoded() == noDepth)
+        #expect(report.intended.drawables.allSatisfy { $0.grid == nil })
+        // A grid point is three numbers by key, in the reader and in the schema.
+        func grid(_ value: SceneJSON) throws -> Data {
+            try ReportFixtures.edited(bytes, "\(drawable)/grid") { _ in value }
+        }
+        for key in ["h", "i", "j"] {
+            var members: [String: SceneJSON] = ["h": .int(1), "i": .int(2), "j": .int(3)]
+            members[key] = nil
+            #expect(unread(try grid(.object(members))) == "\(place).grid.\(key): missing")
+            #expect(refusal(try grid(.object(members)), second) == "\(place).grid.\(key): missing")
+            members[key] = .string("1")
+            #expect(unread(try grid(.object(members))) == "\(place).grid.\(key): expected a number")
+            #expect(refusal(try grid(.object(members)), second) == "\(place).grid.\(key): expected number")
+        }
+        let extra = SceneJSON.object(["h": .int(1), "i": .int(2), "j": .int(3), "k": .int(4)])
+        #expect(unread(try grid(extra)) == "\(place).grid.k: unknown key")
+        #expect(refusal(try grid(extra), second) == "\(place).grid.k: unknown key")
+        #expect(unread(try grid(.array([]))) == "\(place).grid: expected an object")
+        #expect(refusal(try grid(.array([])), second) == "\(place).grid: expected one of object, null")
+        #expect(unread(try grid(.object(["h": .int(1), "i": .number("1e999"), "j": .int(3)]))) == "\(place).grid.i: 1e999 is not a finite Double")
     }
 
     @Test func `E-RPT-1 an unknown version is rejected by the reader`() async throws {
         let bytes = try await Self.shared.value.encoded()
-        for version in [0, 2, -1, 1_000_000] {
+        for version in [0, 3, -1, 1_000_000] {
             let changed = try ReportFixtures.edited(bytes, "version") { _ in .int(version) }
             #expect(throws: HarnessError.unsupportedReportVersion(version)) { try FrameReport(data: changed) }
             // Whatever the body: a newer file is refused by its version, not by what this build cannot read of it.
@@ -148,8 +236,11 @@ import Testing
         try refused("\(drawable)/mapId", at: "intended.drawables[2].mapId", "expected 3, the place in draw order plus 1") { _ in .int(0) }
         try refused("\(drawable)/mapId", at: "intended.drawables[2].mapId", "expected an integer, found 3.0") { _ in .number("3.0") }
         try refused("\(drawable)/id", at: "intended.drawables[2].id", "duplicate id \"quad:0\"") { _ in .string("quad:0") }
-        try refused("\(drawable)/grid", at: "intended.drawables[2].grid", "expected null in version 1") { _ in .int(1) }
-        try refused("\(drawable)/sortBox", at: "intended.drawables[2].sortBox", "expected null in version 1") { _ in .object([:]) }
+        try refused("\(drawable)/grid", at: "intended.drawables[2].grid", "expected an object") { _ in .int(1) }
+        try refused("\(drawable)/sortBox", at: "intended.drawables[2].sortBox", "expected null in version 2") { _ in .object([:]) }
+        try refused("\(drawable)/sortBox", at: "intended.drawables[2].sortBox", "missing") { _ in nil }
+        try refused("\(drawable)/order/depth", at: "intended.drawables[2].order.depth", "expected a number") { _ in .string("near") }
+        try refused("\(drawable)/order/depth", at: "intended.drawables[2].order.depth", "missing") { _ in nil }
         try refused("\(drawable)/grid", at: "intended.drawables[2].grid", "missing") { _ in nil }
         try refused("\(drawable)/culled", at: "intended.drawables[2].culled", "disagrees with culledReason") { _ in .bool(true) }
         try refused("\(drawable)/culled", at: "intended.drawables[2].culled", "expected true or false") { _ in .string("no") }
@@ -202,7 +293,8 @@ import Testing
         let layer = "intended/drawables/2/layers/0"
         try refused("scene", at: "scene", "missing") { _ in nil }
         try refused("extra", at: "extra", "unknown key") { _ in .int(1) }
-        try refused("version", at: "version", "not the value required") { _ in .int(2) }
+        try refused("version", at: "version", "not the value required") { _ in .int(1) }
+        try refused("version", at: "version", "not the value required") { _ in .int(3) }
         try refused("format", at: "format", "not the value required") { _ in .string("other") }
         try refused("scene/name", at: "scene.name", "expected string") { _ in .int(3) }
         try refused("scene/time", at: "scene.time", "expected one of number, null") { _ in .string("0") }
@@ -214,7 +306,9 @@ import Testing
         try refused("observed/probes/0/color", at: "observed.probes[0].color", "3 elements where minItems is 4") { _ in .array([.int(1), .int(2), .int(3)]) }
         try refused("observed/probes/0/color/0", at: "observed.probes[0].color[0]", "256 where maximum is 255") { _ in .int(256) }
         try refused("intended/drawables/2/mapId", at: "intended.drawables[2].mapId", "0 where minimum is 1") { _ in .int(0) }
-        try refused("intended/drawables/2/grid", at: "intended.drawables[2].grid", "expected null") { _ in .int(4) }
+        try refused("intended/drawables/2/grid", at: "intended.drawables[2].grid", "expected one of object, null") { _ in .int(4) }
+        try refused("intended/drawables/2/sortBox", at: "intended.drawables[2].sortBox", "expected null") { _ in .int(4) }
+        try refused("intended/drawables/2/order/depth", at: "intended.drawables[2].order.depth", "expected one of number, null") { _ in .string("near") }
         try refused("intended/drawables/2/culled", at: "intended.drawables[2].culled", "expected boolean") { _ in .null }
         try refused("\(layer)/state", at: "intended.drawables[2].layers[0].state", "not one of the values allowed") { _ in .string("culled") }
         try refused("\(layer)/reason", at: "intended.drawables[2].layers[0].reason", "not one of the values allowed") { _ in .string("gone") }
@@ -521,7 +615,7 @@ import Testing
             }
             for case .object(let drawable) in drawables {
                 #expect(Set(drawable.keys) == drawableKeys)
-                // Grid position, height and sort box: the engine has none yet, and the report says so.
+                // No catalogue scene stands on a grid, and the engine has no sort box yet: the report says both.
                 #expect(drawable["grid"] == .null && drawable["sortBox"] == .null)
                 guard case .array(let layers)? = drawable["layers"] else { continue }
                 for case .object(let layer) in layers {
@@ -534,6 +628,77 @@ import Testing
             }
         }
         #expect(drawn > 40)
+    }
+
+    @Test func `E-RPT-3 a grid sprite's entry holds its grid point without a device`() async throws {
+        let library = try await ReportFixtures.library()
+        let projection = try CorpusProjection.diamond48x28.grid(origin: WorldPoint(x: 30, y: 10))
+        let foot = PixelRect(x: -4, y: -8, width: 8, height: 8)
+        func sprite(_ color: RGBA8, _ order: SpriteOrder?, _ grid: GridPoint?, rect: PixelRect = foot) -> Sprite {
+            Sprite(rect: rect, layers: [SpriteLayer(fill: .color(color))], order: order, grid: grid)
+        }
+        let frame = FrameDescription(
+            clearColor: ReportFixtures.clear, quads: [Quad(x: 0, y: 0, width: 4, height: 4, color: .red)],
+            sprites: [
+                // Depth left to the grid: 1 / 2 + 0.5 / 2 + 1 = 1.75 on this diamond.
+                sprite(.green, SpriteOrder(id: 1), GridPoint(i: 1, j: 0.5, h: 1)),
+                // In world points, with a depth of its own.
+                sprite(.blue, SpriteOrder(depth: 0.5, id: 2), nil, rect: PixelRect(x: 20, y: 20, width: 8, height: 8)),
+                // On the grid, with a depth of its own.
+                sprite(.white, SpriteOrder(depth: 9, id: 3), GridPoint(i: 0, j: 0)),
+                // On the grid without a key, off the target's left edge, and one without area.
+                sprite(.black, nil, GridPoint(i: -0.25, j: 2)),
+                sprite(.black, nil, GridPoint(i: 1, j: 1, h: 3), rect: PixelRect(x: 0, y: 0, width: 0, height: 8)),
+            ], projection: projection)
+        let report = try ReportFixtures.report(frame, library)
+        #expect(report.observed == nil)
+        let drawables = report.intended.drawables
+        // Quads, sprites without a key in the order given, then by the key: 0.5, the grid's 1.75, 9.
+        #expect(drawables.map(\.id) == ["quad:0", "sprite:3", "sprite:4", "sprite:1", "sprite:0", "sprite:2"])
+        #expect(drawables.map(\.grid) == [nil, GridPoint(i: -0.25, j: 2), GridPoint(i: 1, j: 1, h: 3), nil, GridPoint(i: 1, j: 0.5, h: 1), GridPoint(i: 0, j: 0)])
+        // The key is the description's: a depth left to the grid is said as none.
+        #expect(drawables.map(\.order) == [nil, nil, nil, SpriteOrder(depth: 0.5, id: 2), SpriteOrder(id: 1), SpriteOrder(depth: 9, id: 3)])
+        // The rectangle is the description's too, relative to the point; the bounds are where it is drawn.
+        #expect(drawables[4].rect == foot && drawables[5].rect == foot && drawables[3].rect == PixelRect(x: 20, y: 20, width: 8, height: 8))
+        #expect(drawables[4].bounds == IntendedReport.Bounds(minX: 38, minY: 9, maxX: 46, maxY: 17))
+        #expect(drawables[5].bounds == IntendedReport.Bounds(minX: 26, minY: 2, maxX: 34, maxY: 10))
+        #expect(drawables[3].bounds == IntendedReport.Bounds(minX: 20, minY: 20, maxX: 28, maxY: 28))
+        #expect(drawables[1].bounds == IntendedReport.Bounds(minX: -28, minY: 26.5, maxX: -20, maxY: 34.5))
+        #expect(drawables.map(\.culledReason) == [nil, .offTarget, .noArea, nil, nil, nil])
+        // The engine's own draw list says the same, and the report is its list.
+        let list = try DrawList(frame: frame, target: ReportFixtures.target, textures: library)
+        #expect(list.drawables.map(\.grid) == drawables.map(\.grid) && list.drawables[4].rect == foot)
+        // As bytes: a grid point by key, null without one, a sort box nobody has, and a null depth.
+        let bytes = try report.encoded()
+        guard case .object(let root) = try SceneJSON.parse([UInt8](bytes)), case .object(let intended)? = root["intended"],
+            case .array(let entries)? = intended["drawables"], case .object(let onGrid) = entries[4], case .object(let quad) = entries[0],
+            case .object(let inWorld) = entries[3]
+        else {
+            Issue.record("not a report of six drawables")
+            return
+        }
+        #expect(onGrid["grid"] == .object(["h": .int(1), "i": .int(1), "j": .number("0.5")]))
+        #expect(onGrid["order"] == .object(["band": .int(0), "depth": .null, "id": .int(1), "part": .int(0)]))
+        #expect(quad["grid"] == .null && inWorld["grid"] == .null && root["observed"] == .null && root["version"] == .int(2))
+        #expect(entries.allSatisfy { entry in
+            if case .object(let members) = entry { members["sortBox"] == .null && members["grid"] != nil } else { false }
+        })
+        try ReportSchema.validate(bytes)
+        try ReportSchema.validate(try ReportFixtures.observed(report).encoded())
+        #expect(try FrameReport(data: bytes) == report && (try FrameReport(data: bytes).encoded()) == bytes)
+        #expect(try report.intendedBytes() == (try ReportFixtures.report(frame, library).intendedBytes()))
+        // The scene's hash is of the frame as a scene file, which holds the projection and the points.
+        let scene = try FrameReport.scene(name: "grid", view: "main", source: .file, time: nil, target: ReportFixtures.target, frame: frame)
+        var flat = frame
+        flat.sprites[0].grid = GridPoint(i: 1, j: 0.5, h: 2)
+        let other = try FrameReport.scene(name: "grid", view: "main", source: .file, time: nil, target: ReportFixtures.target, frame: flat)
+        #expect(scene.sha256.count == 64 && scene.sha256 != other.sha256)
+        // A frame the engine refuses has no report: a grid point without a projection, a depth without a point.
+        var bare = frame
+        bare.projection = nil
+        #expect(throws: EngineError.invalidSprite(index: 0, .depthWithoutGrid)) { try ReportFixtures.report(bare, library) }
+        bare.sprites[0].order = nil
+        #expect(throws: EngineError.invalidSprite(index: 0, .gridWithoutProjection)) { try ReportFixtures.report(bare, library) }
     }
 
     @Test func `E-RPT-3 the animation state follows the time`() async throws {

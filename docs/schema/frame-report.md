@@ -1,10 +1,12 @@
 # The frame report
 
-`hearth.frame-report`, version 1 (D22, E-RPT-1). The schema is
-[`Sources/HearthHarness/Report/frame-report-1.schema.json`](../../Sources/HearthHarness/Report/frame-report-1.schema.json),
+`hearth.frame-report`, version 2 (D22, E-RPT-1). The schema is
+[`Sources/HearthHarness/Report/frame-report-2.schema.json`](../../Sources/HearthHarness/Report/frame-report-2.schema.json),
 a resource of the `HearthHarness` target and the one copy: `ReportSchema.data()` returns it and
 `ReportSchema.validate` holds a document to it. This page says what the fields mean; the schema says what is
-allowed.
+allowed. The schema of version 1, which the reader still reads, is
+[`frame-report-1.schema.json`](../../Sources/HearthHarness/Report/frame-report-1.schema.json) beside it
+(`ReportSchema.data(version: 1)`).
 
 A report is a function of a scene and a time. It holds no date, commit, host name or path (those are the
 receipt's), every list has a stated order, and the bytes are the scene file's JSON spelling: keys sorted by their
@@ -28,9 +30,10 @@ sprites without an order key in the order given, then keyed sprites by their key
 |---|---|
 | `id` | `quad:<index>` or `sprite:<index>`: the place in the description, stable when the draw order changes. The consumer's own id arrives with picking (#26) |
 | `mapId` | Its id in the id map: its place in draw order plus 1. 0 is "nothing here". The legend is complete by construction: every drawable has one, visible or not |
-| `order` | The sort key (`band`, `depth`, `id`, `part`), or `null` |
-| `rect`, `canvas`, `mirrorAxis`, `tint`, `alpha`, `mode` | As the description holds them |
-| `grid`, `sortBox` | `null` in version 1: the engine has no grid position, height or sort box yet (#22, #23, #24). The ticket that adds one adds a report version |
+| `order` | The sort key (`band`, `depth`, `id`, `part`), or `null`. Since version 2 `depth` is `null` for a key that leaves its depth to the grid: the projection's depth of the grid point |
+| `rect`, `canvas`, `mirrorAxis`, `tint`, `alpha`, `mode` | As the description holds them. The `rect` of a sprite with a grid point is relative to that point; `bounds` and each draw's `quad` are where it is drawn |
+| `grid` | Since version 2 (HE-22): where the sprite stands on the frame's grid, `i` and `j` in tiles and `h` in height units, as `Double`s; `null` for a quad and for a sprite placed in world points. Always `null` in version 1 |
+| `sortBox` | `null`: the engine has no sort box yet (#24). The ticket that adds it adds a report version |
 | `bounds` | The box of the corners of its draws, in target pixels; `null` without a draw |
 | `culled`, `culledReason` | Whether it leaves nothing on the target, and why: `noArea`, `nothingDrawn`, `offTarget`. The engine culls nothing yet; this is what the description and the geometry say |
 | `layers` | One per layer the sprite walks, bottom first, inserts at their slots; a quad is one surface layer |
@@ -86,3 +89,11 @@ The schema's definition `summary` is a report in at most 64 KB whatever the scen
 
 The reader reads `format`, then `version`, then the body of that version; a version outside
 `FrameReport.supportedVersions` is refused whatever the body. A new field is a new version, as in a scene file.
+
+| Version | Since | Adds |
+|---|---|---|
+| 1 | HE-27 | The report |
+| 2 | HE-22 | A drawable's `grid` point; an order key's `depth` may be `null` |
+
+The writer writes the current version. A report of version 1 reads as it did (no drawable on the grid, every
+key with a depth; a grid point or a `null` depth in it is refused) and is written back as version 2.

@@ -1,9 +1,9 @@
 import Foundation
 import HearthEngine
 
-/// The published JSON Schema of the frame report (`frame-report-1.schema.json`, a resource of this target and
-/// the one copy; `docs/schema/frame-report.md` describes it), and a validator for the part of JSON Schema it
-/// uses (E-RPT-1).
+/// The published JSON Schema of the frame report (`frame-report-2.schema.json`, a resource of this target and
+/// the one copy; `docs/schema/frame-report.md` describes it; `frame-report-1.schema.json` beside it is the
+/// version before), and a validator for the part of JSON Schema it uses (E-RPT-1).
 ///
 /// The validator implements `type`, `enum`, `const`, `required`, `properties`, `additionalProperties: false`,
 /// `items`, `minItems`, `maxItems`, `minProperties`, `maxProperties`, `minimum`, `maximum`, `anyOf` and `$ref`
@@ -29,10 +29,13 @@ public enum ReportSchema {
     /// Every keyword a schema may hold.
     static let known = Set(keywords).union(annotations)
 
-    /// The schema file's bytes.
-    public static func data() throws(HarnessError) -> Data {
-        guard let url = Bundle.module.url(forResource: "frame-report-1.schema", withExtension: "json") else {
-            throw .readFailed("frame-report-1.schema.json: not in the bundle")  // cov:allow - the resource ships with the target
+    /// The bytes of the schema file of `version`: the version this build writes, or an earlier one it still
+    /// reads. Throws `unsupportedReportVersion` for any other.
+    public static func data(version: Int = FrameReport.version) throws(HarnessError) -> Data {
+        guard FrameReport.supportedVersions.contains(version) else { throw .unsupportedReportVersion(version) }
+        let name = "frame-report-\(version).schema"
+        guard let url = Bundle.module.url(forResource: name, withExtension: "json") else {
+            throw .readFailed("\(name).json: not in the bundle")  // cov:allow - the resource ships with the target
         }
         do {
             return try Data(contentsOf: url)

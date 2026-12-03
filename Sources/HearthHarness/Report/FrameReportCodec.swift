@@ -44,7 +44,7 @@ private extension SceneValue {
             return (members, try version.int())
         }
         guard FrameReport.supportedVersions.contains(found.1) else { throw .unsupportedReportVersion(found.1) }
-        let report = try HarnessError.reading { () throws(EngineError) in try FrameReportCodec.decode(self) }
+        let report = try HarnessError.reading { () throws(EngineError) in try FrameReportCodec.decode(self, version: found.1) }
         try FrameReportCodec.check(report)
         return report
     }
@@ -118,8 +118,9 @@ enum FrameReportCodec {
             "tint": SceneSpelling.color(drawable.tint),
             "alpha": .float(drawable.alpha),
             "mode": SceneSpelling.mode(drawable.mode),
-            // The engine has no grid position and no sort box yet (#22, #23, #24): present, and null.
-            "grid": .null,
+            // A grid point since version 2 (HE-22), null without one. The engine has no sort box yet (#24):
+            // present, and null.
+            "grid": drawable.grid.map { .object(["h": .double($0.h), "i": .double($0.i), "j": .double($0.j)]) } ?? .null,
             "sortBox": .null,
             "bounds": bounds,
             "culled": .bool(drawable.culled),
@@ -255,11 +256,14 @@ enum FrameReportCodec {
 
     // MARK: Reading
 
-    static func decode(_ root: SceneValue) throws(EngineError) -> FrameReport {
+    /// The body of a report of `version`, one of `FrameReport.supportedVersions`. The versions share their shape:
+    /// version 1 holds no grid point and every order key a depth.
+    static func decode(_ root: SceneValue, version: Int) throws(EngineError) -> FrameReport {
         let members = try root.members(exactly: ["format", "version", "scene", "intended", "observed"])
         let observedValue = try members.value("observed")
         return FrameReport(
-            scene: try decodeScene(try members.value("scene")), intended: try decodeIntended(try members.value("intended")),
+            scene: try decodeScene(try members.value("scene")),
+            intended: try decodeIntended(try members.value("intended"), version: version),
             observed: observedValue.isNull ? nil : try decodeObserved(observedValue))
     }
 
@@ -288,11 +292,11 @@ enum FrameReportCodec {
             sha256: try members.value("sha256").string())
     }
 
-    private static func decodeIntended(_ value: SceneValue) throws(EngineError) -> IntendedReport {
+    private static func decodeIntended(_ value: SceneValue, version: Int) throws(EngineError) -> IntendedReport {
         let members = try value.members(exactly: ["drawables", "batches", "sceneDraws"])
         var drawables = [IntendedReport.Drawable]()
         for drawable in try members.value("drawables").elements() {
-            drawables.append(try decodeDrawable(drawable))
+            drawables.append(try decodeDrawable(drawable, version: version))
         }
         var batches = [IntendedReport.Batch]()
         for batch in try members.value("batches").elements() {
@@ -314,20 +318,31 @@ enum FrameReportCodec {
         return IntendedReport(drawables: drawables, batches: batches)
     }
 
-    private static func decodeDrawable(_ value: SceneValue) throws(EngineError) -> IntendedReport.Drawable {
+    private static func decodeDrawable(_ value: SceneValue, version: Int) throws(EngineError) -> IntendedReport.Drawable {
         let members = try value.members(exactly: [
             "id", "mapId", "order", "rect", "canvas", "mirrorAxis", "tint", "alpha", "mode", "grid", "sortBox", "bounds",
             "culled", "culledReason", "layers",
         ])
-        for key in ["grid", "sortBox"] {
-            let absent = try members.value(key)
-            guard absent.isNull else { throw absent.failure("expected null in version 1") }
+        // The grid point is version 2's; the sort box is nobody's yet (#24).
+        let onGrid = version >= 2
+        let gridValue = try members.value("grid")
+        var grid: GridPoint?
+        if onGrid, let point = try optional(gridValue)?.members(exactly: ["h", "i", "j"]) {
+            grid = GridPoint(i: try point.value("i").double(), j: try point.value("j").double(), h: try point.value("h").double())
         }
+        guard onGrid || gridValue.isNull else { throw gridValue.failure("expected null in version \(version)") }
+        let sortBox = try members.value("sortBox")
+        guard sortBox.isNull else { throw sortBox.failure("expected null in version \(version)") }
         var order: SpriteOrder?
         if let key = try optional(try members.value("order"))?.members(exactly: ["band", "depth", "id", "part"]) {
+            // A depth left to the grid is version 2's too.
+            let depthValue = try key.value("depth")
+            var depth: Float?
+            if !(onGrid && depthValue.isNull) {
+                depth = try depthValue.float()
+            }
             order = SpriteOrder(
-                band: try key.value("band").int(), depth: try key.value("depth").float(), id: try key.value("id").int(),
-                part: try key.value("part").int())
+                band: try key.value("band").int(), depth: depth, id: try key.value("id").int(), part: try key.value("part").int())
         }
         var canvas: CanvasSize?
         if let size = try optional(try members.value("canvas"))?.members(exactly: ["height", "width"]) {
@@ -354,7 +369,8 @@ enum FrameReportCodec {
             rect: try SceneSpelling.rect(try members.value("rect")), canvas: canvas,
             mirrorAxis: try optional(try members.value("mirrorAxis"))?.float(),
             tint: try SceneSpelling.color(try members.value("tint")), alpha: try members.value("alpha").float(),
-            mode: try SceneSpelling.mode(try members.value("mode")), bounds: bounds, culledReason: culledReason, layers: layers)
+            mode: try SceneSpelling.mode(try members.value("mode")), bounds: bounds, culledReason: culledReason, layers: layers,
+            grid: grid)
     }
 
     private static func decodeLayer(_ value: SceneValue) throws(EngineError) -> IntendedReport.Layer {

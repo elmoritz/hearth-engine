@@ -2,17 +2,18 @@ import Foundation
 import HearthEngine
 
 /// The frame report of D22: what a frame is meant to draw (`intended`, which needs no GPU) and what it drew
-/// (`observed`, measured from the id map and the image). Published as `hearth.frame-report` version 1
+/// (`observed`, measured from the id map and the image). Published as `hearth.frame-report` version 2
 /// (`ReportSchema`, `docs/schema/frame-report.md`).
 ///
 /// A report holds no date, commit, host name or path: it is a function of a scene and a time, so two runs give
 /// the same bytes (E-RPT-2). It is evidence a test reads, never something a person approves.
 public struct FrameReport: Sendable, Equatable {
     public static let format = "hearth.frame-report"
-    /// The version this build writes.
-    public static let version = 1
-    /// The versions this build reads.
-    public static let supportedVersions: ClosedRange<Int> = 1...1
+    /// The version this build writes. Version 2 (HE-22) adds a drawable's grid point, `null` in version 1, and
+    /// lets an order key's depth be `null`: the grid's.
+    public static let version = 2
+    /// The versions this build reads. A report of version 1 reads as it did: no drawable on the grid.
+    public static let supportedVersions: ClosedRange<Int> = 1...2
 
     public enum Source: String, Sendable, Equatable, CaseIterable {
         /// A scene of `HarnessScene.catalogue()`, evaluated at `time`.
@@ -213,13 +214,19 @@ public struct IntendedReport: Sendable, Equatable {
         public var bounds: Bounds?
         public var culledReason: CulledReason?
         public var layers: [Layer]
+        /// Where the sprite stands on the frame's grid; nil for a quad and for a sprite placed in world points.
+        /// With a grid point `rect` is relative to it, as the description holds it; `bounds` and every draw's
+        /// quad are where it is drawn.
+        public var grid: GridPoint?
 
         public var culled: Bool { culledReason != nil }
 
         public init(
             id: String, mapId: Int, order: SpriteOrder?, rect: PixelRect, canvas: CanvasSize?, mirrorAxis: Float?,
-            tint: RGBA8, alpha: Float, mode: Sprite.FillMode, bounds: Bounds?, culledReason: CulledReason?, layers: [Layer]
+            tint: RGBA8, alpha: Float, mode: Sprite.FillMode, bounds: Bounds?, culledReason: CulledReason?, layers: [Layer],
+            grid: GridPoint? = nil
         ) {
+            self.grid = grid
             self.id = id
             self.mapId = mapId
             self.order = order
@@ -304,7 +311,8 @@ public struct IntendedReport: Sendable, Equatable {
             drawables.append(Drawable(
                 id: id, mapId: place + 1, order: drawable.order, rect: drawable.rect, canvas: drawable.canvas,
                 mirrorAxis: drawable.mirrorAxis, tint: drawable.tint, alpha: drawable.alpha, mode: drawable.mode,
-                bounds: bounds, culledReason: Self.culled(rect: drawable.rect, bounds: bounds, target: target), layers: layers))
+                bounds: bounds, culledReason: Self.culled(rect: drawable.rect, bounds: bounds, target: target), layers: layers,
+                grid: drawable.grid))
         }
         self.drawables = drawables
         batches = list.batches.map { batch in

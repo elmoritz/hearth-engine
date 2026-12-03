@@ -409,13 +409,16 @@ Inside `HearthHarness`:
   between them, and a rig of two sheets. A scene carries its `budget` (`HarnessScene.Budget`: draws, texture
   binds, pipeline binds; `holds(_:)` checks a frame's `GPUCounters`), which is what the scene costs today
   (E-BATCH-2).
-- **`Report/`** (HE-27): the frame report of D22, `hearth.frame-report` version 1, described in
+- **`Report/`** (HE-27): the frame report of D22, `hearth.frame-report` version 2 (HE-22: a drawable's `grid`
+  point, and an order key whose `depth` may be `null`; version 1 still reads), described in
   `docs/schema/frame-report.md`. `FrameReport` is a `scene` (name, view, source, time as a `Double`, target, the
   hash of the frame as a scene file), an `IntendedReport` and an optional `ObservedReport`. The intended half is the
   engine's `DrawList` with each drawable named (`quad:3`, `sprite:5`), numbered for the id map (`mapId`, its place
   in draw order plus 1, so the legend is complete by construction), bounded and marked culled (no area, nothing
-  drawn, off the target: the engine culls nothing yet). `grid` and `sortBox` are written `null` until the engine
-  has them. `ObservedReport.measure` is pure CPU over an id image and a readback: visible pixels and their box per
+  drawn, off the target: the engine culls nothing yet). `grid` is the sprite's grid point as the description
+  holds it (`DrawList.Drawable.grid`), `null` for a quad and a sprite in world points; `rect` is the
+  description's too, relative to that point, while `bounds` and each draw's quad are where it lands. `sortBox`
+  is written `null` until the engine has one (#24). `ObservedReport.measure` is pure CPU over an id image and a readback: visible pixels and their box per
   drawable, its footprint (pixel centres inside the quads of its drawn layers that are not glows) and the fraction
   of it where the map names a later drawable, with who (`hidden`, an upper bound for a sprite with transparent
   texels in its quad). `probe` and `region` read the framebuffer as it is; `ImageDifference` holds the near-exact
@@ -425,7 +428,7 @@ Inside `HearthHarness`:
   the version, then the body, refuses unknown, missing and duplicate keys, and holds the rules the shape cannot
   (`mapId`s in order, one observed entry per drawable). `intendedBytes()` is the report without its observed half:
   the thing that is byte-identical on any device and on none (E-RPT-2). `ReportSchema` is the published schema (a
-  resource of the target, the one copy) and a validator for the JSON Schema keywords it uses; a keyword it does
+  resource of the target per version, each the one copy; `data(version:)`) and a validator for the JSON Schema keywords it uses; a keyword it does
   not implement is an error. `ReportQuery` answers by id, point (a quad is hit where the rasteriser covers it) and
   region; `ReportSummary` is a report in at most 64 KB by construction: every list capped at 16 with an `omitted`
   count, every string cut at 64 scalars. `HarnessError` is the typed error of all of it, each case with a `code`
@@ -604,10 +607,11 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   frame plan; both pass layouts get them at once.
 - **The compositing space**: `ColorPipeline` and `TexturePolicy.sampling`. D1-B is reproducible today for a
   measurement with linear-flagged pages and `RenderOptions.Controls.outputEncode` off (#49).
-- **The frame report**: a field is a version. What the engine does not have yet is `null` in version 1 (`grid`,
-  `sortBox`) or absent (a consumer's id and hit shape, #26; tween state, #10; a culling decision, #25): the ticket
-  that adds the value adds `FrameReport.version` 2, a schema file beside the first, and a reader that still reads
-  version 1. Intent statements and the receipt file (#28) join at `verify`; picking (#26) queries `DrawList` and
+- **The frame report**: a field is a version. What the engine does not have yet is `null` (`sortBox`) or absent
+  (a consumer's id and hit shape, #26; tween state, #10; a culling decision, #25): the ticket that adds the value
+  adds the next `FrameReport.version`, a schema file beside the others, and a reader that still reads the earlier
+  ones, as HE-22 did for `grid` (version 2: `FrameReportCodec.decode(_:version:)` branches where the versions
+  differ, and `ReportSchema.data(version:)` returns each schema). Intent statements and the receipt file (#28) join at `verify`; picking (#26) queries `DrawList` and
   uses the id image as its oracle; the Simulator's draw-list comparison (E-SIM-1) compares `intendedBytes()`. A
   new harness command is a case of `ToolArguments.Command` and of `HarnessTool.perform`.
 - **Serialisation**: a field of `FrameDescription` or `Quad` is a field of the scene file. Adding one, or the tile
