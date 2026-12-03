@@ -104,9 +104,15 @@ public enum EngineError: Error, Sendable, Equatable, CustomStringConvertible {
     case idMapOverflow(drawables: Int, limit: Int)
     /// A grid projection that cannot exist, or a camera or padding handed to one that is not finite (E-GRID-1, -4).
     case invalidGrid(GridFault)
+    /// A frame submitted on screen while `limit` frames are in flight: each holds one of the submitter's instance
+    /// buffers until its command buffer completes, and none is free (E-API-4). The frame loop never submits past
+    /// that number, so it is a caller of the submitter that sees this.
+    case framesInFlight(limit: Int)
 
     public var description: String {
         switch self {
+        case .framesInFlight(let limit):
+            "\(limit) frames are in flight, which is every instance buffer the submitter has"
         case .invalidGrid(let fault):
             "invalid grid: \(fault)"
         case .idMapOverflow(let drawables, let limit):

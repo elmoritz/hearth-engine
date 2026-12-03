@@ -462,6 +462,7 @@ sources and results of their own, beside the checks in `scripts/gate --self-test
 | E-API-1 | Swift 6 strict concurrency, warnings as errors, no dependencies | S | Package settings; `Package.swift` has no dependencies |
 | E-API-2 | The render thread reads only an immutable `Sendable` frame description | P | Mutating the source mid-frame has no effect on the frame |
 | E-API-3 | Apple5 feature floor: no Metal 4, no HDR ASTC, no argument buffers tier 2, max texture 16384; capabilities are probed by feature, never by family name | P+G | A capability probe; the corpus renders with every optional feature forced off |
+| E-API-4 | A frame in flight keeps its instances while later frames are submitted | P+G | Four or more frames of different quad counts submitted back to back through the on-screen submitter, each read back, equal their analytic images; a negative control that reuses one slot for two frames in flight fails the same comparison; a submit while every slot is held by a frame in flight is refused with a typed error |
 | E-PLIST-1 | Host integration check: a ProMotion iPhone host declares `CADisableMinimumFrameDurationOnPhone` when it wants above 60 Hz | S | The engine logs a warning at startup when 120 Hz is requested without the key |
 
 ---
