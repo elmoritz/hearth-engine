@@ -30,7 +30,9 @@ Numbered so a review can cite them. Each names where it comes from; an invariant
    The SDK does not mark Metal protocols `Sendable`; `GPU/MetalHandle` is the one crossing for them (a lock-held
    handle, the only `lint:allow concurrency` in `Sources/`).
 7. **Proof has rules** (D22): references are human-approved, skipped is not passed, every golden test has a
-   negative control, scenes carry checkable intent.
+   negative control, scenes carry checkable intent. Each is code since HE-28 (E-PROOF-1..4): the approval record
+   is read and never written by the harness, every gate run writes a receipt, the trace fails a golden id
+   without a test named as its control, and `verify` holds a scene's report to its statements.
 8. **The engine never owns the host's state.** It reads the host's pause flag, lifecycle and interaction and
    reports `contentRate`; it never writes them (E-LIFE-3, `research/engine-pitfalls.md` 1.7). It renders on demand:
    nothing changing, no frame (D3, E-RATE-2).
@@ -353,13 +355,33 @@ Inside `HearthHarness`:
 
 - **`HarnessGPU`**: the one place that asks for the system device. The provider is injectable and
   `HEARTH_NO_GPU=1` hides the device, so "no GPU" is testable (E-HAR-5).
-- **`Receipt`**: outcomes by catalogue id; complete only with a GPU, at least one id and nothing skipped or failed.
-  It holds the rule of E-PROOF-2; the file on disk comes with #28. The harness tool (HE-27) writes none.
+- **`Receipt`** (HE-1, HE-28): what a run proved. The commit it ran, its GPU, an outcome per catalogue id (the
+  worst of the id's tests), how many tests passed, were skipped and failed, and the stored references with their
+  hashes and whether each is approved. `record(test:_:)` takes the ids from a test's function name as
+  `scripts/catalogue.py` does. It is complete only with a GPU, at least one id and nothing skipped or failed, by id
+  or by test: the rule of E-PROOF-2. `rejection(requiring:)` is the done-check, in words that name the ids.
+  `encoded()` and `init(data:)` are its file, `hearth.receipt` version 1 (`docs/schema/receipt.md`), in the scene
+  file's canonical JSON; `complete` is written from the rule and a file whose `complete` is not what its content
+  says is refused, so the mark cannot be edited. A receipt holds no date and no host; the commit is handed in.
+- **`Proof/`** (HE-28): the other three rules of D22 as values. `ReferenceApproval` reads the record
+  `scripts/references.py decide` writes beside a reference (`<image>.approval.json`,
+  `hearth.reference-approval/1`); `status(of:)` is approved only when the record reads, names that file, has an
+  approver and a time, and carries the SHA-256 of the image's bytes, and `audit(folder:as:)` is that judgement
+  over every `.png` under a folder, plus the records left without an image. The harness has no writer for a
+  record. A stale record is not an error: a reference changed since its approval is simply unapproved until the
+  owner decides again. `IntentStatement` is a scene's intent as a statement a frame report bears out or not:
+  `inFront(_:of:)` (drawn later and, where the frame was observed, hiding at least one pixel of the other),
+  `visible`, `regionColor` (every pixel of a region the report measured, within a tolerance per channel) and
+  `draws(atMost:)` (`intended.sceneDraws`). `evaluate(_:)` reads a `FrameReport` and nothing else and answers
+  `holds`, `fails` (the text starts with the statement: it quotes itself) or `unevaluated` (it needs an observed
+  half the report lacks; never counted as held).
 - **`Golden/`**: `NearExact` (the catalogue's 2/255 on 99.9% and 8/255 on all, and `exact`), `FLIP` (LDR-FLIP from
   the paper: mean and 99th percentile; it equals NVlabs' `flip-evaluator` 1.7 on four corpus pairs at 67, 67.2 and
   95 pixels per degree, numbers from `scripts/flip-reference.py`, which runs the reference by hand outside the
   package and never in the gate, E-GOLD-6), `GoldenCheck` (one comparison; a failure writes actual, expected and the
-  difference map as PNG, a pass writes nothing), `DeltaE2000` (CIEDE2000 on sRGB bytes, checked against the
+  difference map as PNG, a pass writes nothing; `control(_:against:tier:breaking:)` is the same comparison as the
+  negative control of a golden test, E-PROOF-3: it passes only when the comparison fails, says how the feature
+  was broken, refuses a control that does not say, and writes no file), `DeltaE2000` (CIEDE2000 on sRGB bytes, checked against the
   formula's published pairs; the measure of E-COL-2). `PNGEncoder` writes stored-deflate PNG with no image
   framework, the pixels exactly as given. `StraightAlpha` (`unpremultiplied()` on `RGBA8` and `PixelImage`) is the
   inverse of the engine's `premultiplied()`, divided in linear light: the form of an image a person opens, since PNG
@@ -408,7 +430,9 @@ Inside `HearthHarness`:
   glow a front one hides, a third at the front one's depth, a fence in two slices of one page with an animal
   between them, and a rig of two sheets. A scene carries its `budget` (`HarnessScene.Budget`: draws, texture
   binds, pipeline binds; `holds(_:)` checks a frame's `GPUCounters`), which is what the scene costs today
-  (E-BATCH-2).
+  (E-BATCH-2), and its `intent` (HE-28): the `IntentStatement`s that hold at every time. `depth` says which
+  building is in front of which, what stays visible and that it is one draw; `bars` says the colour of two bars
+  above the slider's rows.
 - **`Report/`** (HE-27): the frame report of D22, `hearth.frame-report` version 2 (HE-22: a drawable's `grid`
   point, and an order key whose `depth` may be `null`; version 1 still reads), described in
   `docs/schema/frame-report.md`. `FrameReport` is a `scene` (name, view, source, time as a `Double`, target, the
@@ -443,8 +467,18 @@ Inside `HearthHarness`:
   process that runs several commands hands in one capturing renderer instead (the internal
   `run(_:gpu:renderer:)`, which the tests use; the scene's textures are installed into it under their names and
   stay). A reference image is read only through
-  `ReferenceStore.read`, so evidence of a comparison is never taken for one and E-PROOF-1's approval check has one
-  place to join (#28); any other PNG through `PNGDecoder`. `render` writes its three files or none: each is
+  `ReferenceStore.read`, so evidence of a comparison is never taken for one, and with it the tool says what
+  `ReferenceApproval.status` says of the file (`reference`: its hash, `approved`, and why not): a candidate is
+  compared and reported as not approved, and with `--approved` it is refused (`referenceNotApproved`, E-PROOF-1).
+  Any other PNG is read through `PNGDecoder`. `verify` has three subjects (HE-28). A frame report (`--from`): the
+  checks above and, for a catalogue scene that carries statements, `intent`, which fails on a false statement and
+  quotes it, and is listed as skipped when a statement needs an observed half the report lacks; rendering a
+  catalogue scene measures the regions its statements name, so the report alone bears them out. A test run
+  (`--results FILE --receipt OUT --commit SHA [--references DIR] [--ids LIST]`): the receipt is built from
+  `{"tests": {name: outcome}}` and this process's GPU, written whatever it says, and the command fails
+  (`receiptIncomplete`) when it is incomplete or an id of `--ids` did not pass; `--receipt FILE` alone checks a
+  receipt that exists. A tree (`--references DIR`): the approval check, failing for every reference without a
+  record of its hash and every record without its image. The gate calls the second on every run. `render` writes its three files or none: each is
   written beside its name (`<name>.writing`) and takes the name only when all are written, so a run that fails
   leaves the files of an earlier one as they were. The files a report names beside itself (`observed.image`,
   `observed.idMap`) are plain file names: the reader refuses a separator or `..`, so `pick --from` and `verify`
@@ -530,10 +564,16 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
 
 `HearthHarness`:
 
-- `HarnessGPU` and its `Availability` (`current` is this process's probe); `Receipt`.
+- `HarnessGPU` and its `Availability` (`current` is this process's probe).
+- The proof rules (HE-28): `Receipt` (`record(_:_:)`, `record(test:_:)`, `ids(inTestName:)`, `isComplete`,
+  `rejection(requiring:)`, `encoded()`, `init(data:)`, `init(results:gpu:commit:)`) with `Outcome`, `Counts` and
+  `Reference`; `ReferenceApproval` (`status(of:)`, `status(of:named:record:)`, `audit(folder:as:)`,
+  `record(for:)`, `schema`, `suffix`) with `Status`, `Audited` and `Audit`; `IntentStatement` (`text`,
+  `evaluate(_:)`) with `Verdict`, `FrameReport.verdicts(of:)` and `HarnessScene.intent`;
+  `GoldenCheck.control(_:against:tier:breaking:)`.
 - Golden comparison: `GoldenCheck` with `GoldenTier`, `GoldenOutcome` and `GoldenError` (`sizeMismatch`,
   `artifactWriteFailed`, `invalidPixelsPerDegree`, `referenceMismatch`, `evidenceName`, `referenceReadFailed`,
-  `unreadableReference`); `NearExact` with `NearExactTolerance` and `NearExactResult`;
+  `unreadableReference`, `undeclaredControl`); `NearExact` with `NearExactTolerance` and `NearExactResult`;
   `FLIP` with `FLIPThreshold` and `FLIPResult`, for viewing conditions of 1 to 1024 pixels per degree;
   `DeltaE2000` with its `Lab` and `Result`; `PNGEncoder`, `PNGDecoder` (`decode`) with `PNGFault`; `ReferenceStore`
   (`record`, `read`, `writeBaseView`, `viewFolder`) with `StoredReference`, the entry point for a stored reference;
@@ -602,7 +642,8 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   three sprites since HE-4. Moving parts are a scene of their own, `parts` (HE-5), and not in `overlay`: that
   scene's sprites are held to a CPU composite that knows no turn (E-BLEND-1), and a part that turns is checked
   against `TurnedReference` in its own tests. Ordered sprites are `depth` (HE-6). A new scene states its
-  `Budget`; a scene that comes to cost more changes the number in the same diff.
+  `Budget`; a scene that comes to cost more changes the number in the same diff. It also states its `intent`:
+  what it shows at every time, in statements `verify` and E-PROOF-4's test hold every rendered report to.
 - **The final stage**: grade and dither (#11) are fields of `FinalStage` and lines of `final_color`, set from the
   frame plan; both pass layouts get them at once.
 - **The compositing space**: `ColorPipeline` and `TexturePolicy.sampling`. D1-B is reproducible today for a
@@ -611,7 +652,10 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   (a consumer's id and hit shape, #26; tween state, #10; a culling decision, #25): the ticket that adds the value
   adds the next `FrameReport.version`, a schema file beside the others, and a reader that still reads the earlier
   ones, as HE-22 did for `grid` (version 2: `FrameReportCodec.decode(_:version:)` branches where the versions
-  differ, and `ReportSchema.data(version:)` returns each schema). Intent statements and the receipt file (#28) join at `verify`; picking (#26) queries `DrawList` and
+  differ, and `ReportSchema.data(version:)` returns each schema). Intent statements and the receipt joined at `verify` (HE-28): a new kind of statement is a case of
+  `IntentStatement` with its sentence and its rule, read from the report alone; statements in a scene file are a
+  later scene-file version that spells those cases, and until then only catalogue scenes carry them. A receipt
+  field is a `Receipt.version`. Picking (#26) queries `DrawList` and
   uses the id image as its oracle; the Simulator's draw-list comparison (E-SIM-1) compares `intendedBytes()`. A
   new harness command is a case of `ToolArguments.Command` and of `HarnessTool.perform`.
 - **Serialisation**: a field of `FrameDescription` or `Quad` is a field of the scene file. Adding one, or the tile

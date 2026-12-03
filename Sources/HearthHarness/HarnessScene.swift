@@ -28,16 +28,20 @@ public struct HarnessScene: Sendable {
     public let target: RenderTarget
     public let textures: [CorpusEntry]
     public let budget: Budget
+    /// What the scene is meant to show at every time, as statements its frame report is held to (D22 rule 4,
+    /// E-PROOF-4). A scene that shows something a statement can say, says it here.
+    public let intent: [IntentStatement]
     public let frame: @Sendable (EngineTime) -> FrameDescription
 
     public init(
-        name: String, target: RenderTarget, textures: [CorpusEntry], budget: Budget,
+        name: String, target: RenderTarget, textures: [CorpusEntry], budget: Budget, intent: [IntentStatement] = [],
         frame: @escaping @Sendable (EngineTime) -> FrameDescription
     ) {
         self.name = name
         self.target = target
         self.textures = textures
         self.budget = budget
+        self.intent = intent
         self.frame = frame
     }
 
@@ -82,7 +86,15 @@ public struct HarnessScene: Sendable {
             CorpusEntry(name: "depth/coat", image: coat),
         ]
         let budget = Budget(draws: 2, textureBinds: 5, pipelineBinds: 2)
-        return HarnessScene(name: "depth", target: RenderTarget(width: 128, height: 64), textures: textures, budget: budget) { time in
+        // The buildings by their place in the list below: the keys put 4 over 5 (one depth, the greater id) and
+        // 5 over 6, the rear one, whatever the order they are submitted in.
+        let intent: [IntentStatement] = [
+            .inFront("sprite:5", of: "sprite:6"), .inFront("sprite:4", of: "sprite:5"), .visible("sprite:6"), .visible("sprite:0"),
+            .draws(atMost: 1),
+        ]
+        return HarnessScene(
+            name: "depth", target: RenderTarget(width: 128, height: 64), textures: textures, budget: budget, intent: intent
+        ) { time in
             func building(x: Float, depth: Float, id: Int, light: Float) -> Sprite {
                 Sprite(
                     rect: PixelRect(x: x, y: 8, width: 24, height: 24),
@@ -253,7 +265,12 @@ public struct HarnessScene: Sendable {
     /// Solid colours only: four bars and one that slides across them once every two seconds.
     public static let bars = HarnessScene(
         name: "bars", target: RenderTarget(width: 64, height: 32), textures: [],
-        budget: Budget(draws: 2, textureBinds: 0, pipelineBinds: 2)
+        budget: Budget(draws: 2, textureBinds: 0, pipelineBinds: 2),
+        // The slider moves through rows 12 to 19 only: above them each bar is its colour, exactly.
+        intent: [
+            .regionColor(x: 0, y: 0, width: 16, height: 12, .red, tolerance: 0),
+            .regionColor(x: 32, y: 0, width: 16, height: 12, .blue, tolerance: 0), .visible("quad:0"), .draws(atMost: 1),
+        ]
     ) { time in
         var quads = [Quad]()
         for (index, color) in [RGBA8.red, .green, .blue, .white].enumerated() {

@@ -22,7 +22,12 @@ public struct HarnessResult: Sendable, Equatable {
 /// - `probe`: a pixel (`--at`) or a region (`--region`) of `--image PNG`, or of a scene rendered now.
 /// - `diff`: `--actual PNG --reference PNG [--tier exact|near|flip --mean M --p99 P]`.
 /// - `verify`: `--from REPORT [--intended-only]`: the schema, the reader, the hashes of the files beside it,
-///   every id of the map in the report, observed inside intended.
+///   every id of the map in the report, observed inside intended, and the statements a catalogue scene carries
+///   (`intent`, E-PROOF-4). `--results FILE --receipt OUT --commit SHA [--references DIR] [--ids LIST]`: writes
+///   the receipt of a test run and is the done-check on it; `--receipt FILE [--ids LIST]` checks one that exists
+///   (E-PROOF-2). `--references DIR`: every stored reference under DIR has an approval record of its hash
+///   (E-PROOF-1).
+/// - `diff` and `report --reference` say whether the reference is approved; `--approved` refuses one that is not.
 ///
 /// A scene is `--scene FILE [--view NAME]`, rendered as written, with its textures from `--textures DIR`
 /// (`<name>.ktx2`) and then from the synthetic corpus by name; or `--catalogue NAME [--time SECONDS]`. The tool
@@ -82,7 +87,14 @@ public enum HarnessTool {
         case .pick: try await pick(arguments, gpu)
         case .probe: try await probe(arguments, gpu)
         case .diff: try diff(arguments)
-        case .verify: try verify(arguments)
+        case .verify:
+            if arguments["results"] != nil || arguments["receipt"] != nil {
+                try verifyRun(arguments, gpu)
+            } else if arguments["references"] != nil {
+                try verifyApprovals(arguments)
+            } else {
+                try verify(arguments)
+            }
         }
     }
 
@@ -94,6 +106,8 @@ public enum HarnessTool {
         var frame: FrameDescription
         var images: [(TextureID, PixelImage)] = []
         var containers: [(TextureID, URL)] = []
+        /// The statements the scene carries (E-PROOF-4): a catalogue scene's; a scene file has none yet.
+        var intent: [IntentStatement] = []
     }
 
     /// The scene the flags name.
@@ -118,7 +132,7 @@ public enum HarnessTool {
         let frame = found.frame(EngineTime(seconds: time))
         return LoadedScene(
             scene: try FrameReport.scene(name: name, view: "main", source: .catalogue, time: time, target: found.target, frame: frame),
-            frame: frame, images: found.textures.map { ($0.textureID, $0.image) })
+            frame: frame, images: found.textures.map { ($0.textureID, $0.image) }, intent: found.intent)
     }
 
     static func fileScene(_ path: String, _ arguments: ToolArguments) throws(HarnessError) -> LoadedScene {
@@ -225,10 +239,15 @@ public enum HarnessTool {
         try await fill(renderer.textures, loaded)
         let capture = try HarnessError.engine { () throws(EngineError) in try renderer.capture(loaded.frame, target: target) }
         let intended = IntendedReport(capture.drawList, target: target)
-        let observed = try ObservedReport.measure(
+        var observed = try ObservedReport.measure(
             scene: loaded.scene, intended: intended, idImage: capture.idImage, image: capture.image, gpu: renderer.deviceName,
             counters: ObservedReport.Counters(capture.counters),
             files: ObservedReport.files(stem: stem, image: capture.image, idImage: capture.idImage))
+        // A statement about a region's colour reads the report: the regions the scene's statements name are
+        // measured with the frame, so the report alone can bear them out (E-PROOF-4).
+        for case .regionColor(let x, let y, let width, let height, _, _) in loaded.intent {
+            observed.regions.append(try ObservedReport.region(x: x, y: y, width: width, height: height, image: capture.image))
+        }
         return Frame(
             report: FrameReport(scene: loaded.scene, intended: intended, observed: observed), image: capture.image,
             idImage: capture.idImage)
@@ -264,19 +283,35 @@ public enum HarnessTool {
     }
 
     /// A stored reference, read the one way a reference is read: `ReferenceStore.read` (E-GOLD-8), which
-    /// refuses the names of a comparison's evidence. The approval check of E-PROOF-1 joins at this call.
-    static func reference(_ path: String) throws(HarnessError) -> PixelImage {
+    /// refuses the names of a comparison's evidence. With it comes what the tool says of the reference
+    /// (E-PROOF-1): the hash of the file and whether the approval record beside it carries that hash. A
+    /// reference without one is a candidate: it is compared and reported as not approved, and with `required`
+    /// (`--approved`) it is refused, `referenceNotApproved`.
+    static func reference(_ path: String, required: Bool) throws(HarnessError) -> (image: PixelImage, said: SceneJSON) {
         let url = URL(fileURLWithPath: path)
         let name = url.deletingPathExtension().lastPathComponent
         guard url.pathExtension == "png", GoldenCheck.fileStem(name) == name else {
             throw .usage("a reference is <name>.png, its name of letters, digits, '-', '_' and '.'")
         }
         let folder = url.deletingLastPathComponent()
+        let image: PixelImage
         do throws(GoldenError) {
-            return try ReferenceStore(references: folder, views: folder).read(name: name)
+            image = try ReferenceStore(references: folder, views: folder).read(name: name)
         } catch {
             throw .golden(error)
         }
+        // The store has just read the file: its bytes are there.
+        let bytes = (try? Data(contentsOf: url)) ?? Data()
+        let status = ReferenceApproval.status(
+            of: bytes, named: url.lastPathComponent, record: try? Data(contentsOf: ReferenceApproval.record(for: url)))
+        if required, let reason = status.reason {
+            throw .referenceNotApproved("\(url.lastPathComponent): \(reason)")
+        }
+        let said = SceneJSON.object([
+            "sha256": .string(ReferenceView.sha256(bytes)), "approved": .bool(status.isApproved),
+            "detail": status.reason.map { .string($0) } ?? .null,
+        ])
+        return (image, said)
     }
 
     /// Why `write` refuses a name: a file cannot take the name of a directory.
@@ -373,7 +408,11 @@ public enum HarnessTool {
         let region = try area(arguments, "region")
         let at = try arguments.numbers("at", count: 2)
         let within = try rectangle(arguments, "in")
+        if arguments.has("approved"), arguments["reference"] == nil {
+            throw .usage("--approved is of --reference")
+        }
         var found = try await source(arguments, gpu, needsGPU: !measuring.isEmpty).frame
+        var referenceSaid: SceneJSON?
         if let image = found.image {
             if let probe {
                 found.report.observed?.probes.append(try ObservedReport.probe(
@@ -384,14 +423,16 @@ public enum HarnessTool {
                     x: region[0], y: region[1], width: region[2], height: region[3], image: image))
             }
             if let path = arguments["reference"] {
-                let stored = try reference(path)
+                let stored = try reference(path, required: arguments.has("approved"))
+                referenceSaid = stored.said
                 found.report.observed?.difference = try golden { () throws(GoldenError) in
-                    try ImageDifference.compare(image, stored, tier: .near)
+                    try ImageDifference.compare(image, stored.image, tier: .near)
                 }
             }
         }
         let report = found.report
         var result: [String: SceneJSON] = ["observed": .bool(report.observed != nil)]
+        result["reference"] = referenceSaid
         var asked = false
         if let id = arguments["id"] {
             guard let drawable = report.entry(id: id) else { throw .unknownID(id) }
@@ -516,9 +557,9 @@ public enum HarnessTool {
         }
         let (actualPath, referencePath) = (try arguments.required("actual"), try arguments.required("reference"))
         let actual = try png(URL(fileURLWithPath: actualPath))
-        let stored = try reference(referencePath)
-        let difference = try golden { () throws(GoldenError) in try ImageDifference.compare(actual, stored, tier: tier) }
-        var outcome = Outcome(result: ["difference": FrameReportCodec.encode(difference)])
+        let stored = try reference(referencePath, required: arguments.has("approved"))
+        let difference = try golden { () throws(GoldenError) in try ImageDifference.compare(actual, stored.image, tier: tier) }
+        var outcome = Outcome(result: ["difference": FrameReportCodec.encode(difference), "reference": stored.said])
         if !difference.passed {
             outcome.failure = .differenceOverTolerance(
                 "largest \(difference.maximumDelta)/255, \(difference.pixelsOverTypical) of \(difference.pixelCount) pixels over "
@@ -533,7 +574,86 @@ public enum HarnessTool {
         var failure: String?
     }
 
+    /// `verify --results FILE --receipt OUT --commit SHA [--references DIR] [--ids LIST]`: the receipt of a test
+    /// run, written, and the done-check on it (E-PROOF-2). The results are `{"tests": {name: outcome}}`; the GPU
+    /// is this process's. `--references` lists the stored references under DIR with their hashes and whether
+    /// each is approved. `verify --receipt FILE [--ids LIST]` reads a receipt and checks it the same way.
+    ///
+    /// The receipt is written whatever it says: every run leaves one. The command fails, `receiptIncomplete`,
+    /// when the receipt is incomplete (no GPU, no id, a skip, a failure) or an id of `--ids` did not pass.
+    static func verifyRun(_ arguments: ToolArguments, _ device: Device) throws(HarnessError) -> Outcome {
+        let file = URL(fileURLWithPath: try arguments.required("receipt"))
+        var required = [String]()
+        if let listed = arguments["ids"] {
+            required = listed.split(separator: ",", omittingEmptySubsequences: false).map(String.init)
+            if let odd = required.first(where: { Receipt.ids(inTestName: $0) != [$0] }) {
+                throw .usage("--ids takes catalogue ids separated by commas, not '\(odd)'")
+            }
+        }
+        var receipt: Receipt
+        var outputs = [ObservedReport.File]()
+        if let results = arguments["results"] {
+            try arguments.only(["results", "receipt", "commit", "references", "ids"], of: "the results of a run")
+            let commit = try arguments.required("commit")
+            guard commit.contains(where: { !$0.isWhitespace }) else { throw .usage("--commit names no commit") }
+            receipt = try Receipt(results: try read(URL(fileURLWithPath: results)), gpu: device.gpu.device?.name, commit: commit)
+            if let folder = arguments["references"] {
+                receipt.references = try audit(folder).references.map {
+                    Receipt.Reference(file: $0.file, sha256: $0.sha256, approved: $0.status.isApproved)
+                }
+            }
+            outputs = try write([(file.lastPathComponent, receipt.encoded())], to: file.deletingLastPathComponent())
+        } else {
+            try arguments.only(["receipt", "ids"], of: "a receipt that is read")
+            receipt = try Receipt(data: try read(file))
+        }
+        var outcome = Outcome(outputs: outputs, result: [
+            "complete": .bool(receipt.isComplete),
+            "commit": receipt.commit.map { .string($0) } ?? .null,
+            "gpu": receipt.gpu.map { .string($0) } ?? .null,
+            "passed": .int(receipt.passedIDs.count),
+            "skipped": .array(receipt.skippedIDs.map { .string($0) }),
+            "failed": .array(receipt.failedIDs.map { .string($0) }),
+            "unapproved": .array(receipt.references.filter { !$0.approved }.map { .string($0.file) }),
+        ])
+        if let why = receipt.rejection(requiring: required) {
+            outcome.failure = .receiptIncomplete(why)
+        }
+        return outcome
+    }
+
+    /// The stored references under the folder `--references` names, each called by that path.
+    static func audit(_ folder: String) throws(HarnessError) -> ReferenceApproval.Audit {
+        var prefix = folder
+        while prefix.hasSuffix("/") {
+            prefix.removeLast()
+        }
+        return try ReferenceApproval.audit(folder: URL(fileURLWithPath: folder, isDirectory: true), as: prefix)
+    }
+
+    /// `verify --references DIR`: the approval check of E-PROOF-1 over a tree. It fails, `referenceNotApproved`,
+    /// naming each one, when a `.png` under DIR has no approval record that carries its hash, and when a record
+    /// has no image. A tree without references passes.
+    static func verifyApprovals(_ arguments: ToolArguments) throws(HarnessError) -> Outcome {
+        try arguments.only(["references"], of: "the approval check")
+        let audit = try audit(try arguments.required("references"))
+        var outcome = Outcome(result: [
+            "references": .array(audit.references.map { reference in
+                .object([
+                    "file": .string(reference.file), "sha256": .string(reference.sha256),
+                    "approved": .bool(reference.status.isApproved), "detail": reference.status.reason.map { .string($0) } ?? .null,
+                ])
+            }),
+            "orphans": .array(audit.orphans.map { .string($0) }),
+        ])
+        if !audit.refusals.isEmpty {
+            outcome.failure = .referenceNotApproved(audit.refusals.joined(separator: "; "))
+        }
+        return outcome
+    }
+
     static func verify(_ arguments: ToolArguments) throws(HarnessError) -> Outcome {
+        try arguments.only(["from", "intended-only"], of: "a frame report")
         let url = URL(fileURLWithPath: try arguments.required("from"))
         let bytes = try read(url)
         var checks = [Check]()
@@ -583,6 +703,37 @@ public enum HarnessTool {
         } else {
             skipped = measured
         }
+        // The statements the report's scene carries (E-PROOF-4). A false one fails the check and is quoted; one
+        // that needs an observed half the report lacks is skipped, which is not passed.
+        var intent = [SceneJSON]()
+        if let report, report.scene.source == .catalogue {
+            let scenes = try HarnessError.engine { () throws(EngineError) in try HarnessScene.catalogue() }
+            let verdicts = report.verdicts(of: scenes.first { $0.name == report.scene.name }?.intent ?? [])
+            var falses = [String]()
+            var open = false
+            for (statement, verdict) in verdicts {
+                var holds = SceneJSON.null
+                var detail = SceneJSON.null
+                switch verdict {
+                case .holds: holds = .bool(true)
+                case .fails(let why):
+                    holds = .bool(false)
+                    detail = .string(why)
+                    falses.append(why)
+                case .unevaluated(let why):
+                    detail = .string(why)
+                    open = true
+                }
+                intent.append(.object(["statement": .string(statement.text), "holds": holds, "detail": detail]))
+            }
+            if !falses.isEmpty {
+                checks.append(Check(name: "intent", failure: falses.joined(separator: "; ")))
+            } else if open {
+                skipped.append("intent")
+            } else if !verdicts.isEmpty {
+                checks.append(Check(name: "intent", failure: nil))
+            }
+        }
         var outcome = Outcome(result: [
             "checks": .array(checks.map { check in
                 .object([
@@ -592,6 +743,9 @@ public enum HarnessTool {
             }),
             "skipped": .array(skipped.map { .string($0) }),
         ])
+        if !intent.isEmpty {
+            outcome.result?["intent"] = .array(intent)
+        }
         let failed = checks.filter { $0.failure != nil }.map(\.name)
         if !failed.isEmpty {
             outcome.failure = .verificationFailed(failed)

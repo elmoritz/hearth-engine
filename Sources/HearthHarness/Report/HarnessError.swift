@@ -37,6 +37,13 @@ public enum HarnessError: Error, Sendable, Equatable {
     case golden(GoldenError)
     /// A file that is not a PNG the harness wrote: its name and why the reader refused it.
     case png(String, PNGFault)
+    /// Bytes that are not a receipt, or not the results of a test run: `path` names the value.
+    case invalidReceipt(path: String, reason: String)
+    /// The done-check rejects a receipt (E-PROOF-2). The text says why and quotes the ids it is about.
+    case receiptIncomplete(String)
+    /// A stored reference that no approval record carries the hash of, where approval was required (E-PROOF-1).
+    /// The text names each file and why.
+    case referenceNotApproved(String)
 
     public var code: String {
         switch self {
@@ -56,6 +63,9 @@ public enum HarnessError: Error, Sendable, Equatable {
         case .engine: "engine"
         case .golden: "golden"
         case .png: "png"
+        case .invalidReceipt: "invalidReceipt"
+        case .receiptIncomplete: "receiptIncomplete"
+        case .referenceNotApproved: "referenceNotApproved"
         }
     }
 
@@ -63,14 +73,15 @@ public enum HarnessError: Error, Sendable, Equatable {
         switch self {
         case .noGPU:
             3
-        case .usage, .readFailed, .writeFailed, .unsafeTextureName, .invalidReport, .unsupportedReportVersion, .png:
+        case .usage, .readFailed, .writeFailed, .unsafeTextureName, .invalidReport, .unsupportedReportVersion, .png,
+            .invalidReceipt:
             2
         case .engine(.invalidSceneFile), .engine(.unsupportedSceneVersion):
             2
         case .golden(.evidenceName), .golden(.referenceReadFailed), .golden(.unreadableReference):
             2
         case .sizeMismatch, .unknownMapID, .outsideTarget, .unknownID, .differenceOverTolerance, .verificationFailed,
-            .engine, .golden:
+            .engine, .golden, .receiptIncomplete, .referenceNotApproved:
             1
         }
     }
@@ -94,6 +105,9 @@ public enum HarnessError: Error, Sendable, Equatable {
         case .engine(let error): "\(error)"
         case .golden(let error): "\(error)"
         case .png(let file, let fault): "\(file) is not a PNG the harness wrote: \(fault)"
+        case .invalidReceipt(let path, let reason): "invalid receipt at \(path): \(reason)"
+        case .receiptIncomplete(let why): "the receipt is rejected: \(why)"
+        case .referenceNotApproved(let which): "not approved: \(which)"
         }
     }
 

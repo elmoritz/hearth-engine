@@ -118,4 +118,29 @@ import Testing
         #expect(Receipt.Outcome.passed < .skipped && Receipt.Outcome.skipped < .failed)
         #expect(Receipt.skippingGPUSuite(ids: []) == Receipt(gpu: nil))
     }
+
+    @Test func `E-HAR-5 a receipt of one skipped id among many and of none`() throws {
+        // The first, the last and the only id skipped: each is listed, and the file is marked incomplete.
+        let ids = (1...40).map { "E-TEX-\($0)" }
+        for skipped in [["E-TEX-1"], ["E-TEX-40"], ids] {
+            var receipt = Receipt(gpu: "Apple M1 Pro", commit: "c569e5a")
+            for id in ids {
+                receipt.record(test: "`\(id) a case`()", skipped.contains(id) ? .skipped : .passed)
+            }
+            #expect(Set(receipt.skippedIDs) == Set(skipped) && receipt.skippedIDs.count == skipped.count)
+            #expect(receipt.passedIDs.count == ids.count - skipped.count)
+            #expect(!receipt.isComplete)
+            let file = String(decoding: receipt.encoded(), as: UTF8.self)
+            #expect(file.contains("\"complete\": false"))
+            #expect(try Receipt(data: receipt.encoded()).skippedIDs == receipt.skippedIDs)
+        }
+        // No GPU suite at all: nothing skipped, nothing proven.
+        let none = Receipt.skippingGPUSuite(ids: [])
+        #expect(none.skippedIDs == [] && !none.isComplete)
+        #expect(String(decoding: none.encoded(), as: UTF8.self).contains("\"gpu\": null"))
+        // Without a device even a run of passes is incomplete: the pure tests alone do not make a receipt.
+        var pure = Receipt(gpu: nil, commit: "c569e5a")
+        pure.record(test: "`E-HAR-2 time is injected`()", .passed)
+        #expect(!pure.isComplete && pure.rejection() == "it ran on no GPU")
+    }
 }

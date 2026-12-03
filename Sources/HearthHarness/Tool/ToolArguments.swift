@@ -22,16 +22,17 @@ struct ToolArguments: Sendable, Equatable {
             case .pick: Command.sceneFlags.union(["from", "at"])
             case .probe: Command.sceneFlags.union(["image", "at", "region"])
             case .diff: ["actual", "reference", "tier", "mean", "p99"]
-            case .verify: ["from"]
+            case .verify: ["from", "results", "receipt", "commit", "references", "ids"]
             }
         }
 
         /// The flags that are switches.
         var switches: Set<String> {
             switch self {
-            case .report: ["summary"]
+            case .report: ["summary", "approved"]
             case .verify: ["intended-only"]
-            case .render, .pick, .probe, .diff: []
+            case .diff: ["approved"]
+            case .render, .pick, .probe: []
             }
         }
     }
@@ -71,6 +72,13 @@ struct ToolArguments: Sendable, Equatable {
 
     /// The flags of `names` that are given, in the order of `names`.
     func given(_ names: [String]) -> [String] { names.filter { values[$0] != nil } }
+
+    /// Refuses every flag and switch that is given and not in `allowed`: `what` says what the allowed ones are of.
+    func only(_ allowed: Set<String>, of what: String) throws(HarnessError) {
+        if let foreign = (Array(values.keys) + Array(switches)).filter({ !allowed.contains($0) }).min() {
+            throw .usage("--\(foreign) does not go with \(what)")
+        }
+    }
 
     func required(_ name: String) throws(HarnessError) -> String {
         guard let value = values[name] else { throw .usage("\(command.rawValue) needs --\(name)") }
