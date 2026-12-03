@@ -228,6 +228,37 @@ import Testing
         #expect(try Data(contentsOf: blocked) == Data("x".utf8))
     }
 
+    @Test func `E-RPT-9 files are written all or none`() throws {
+        let directory = try ReportFixtures.directory("write")
+        let out = directory.appendingPathComponent("out")
+        let written = try HarnessTool.write([("a.txt", Data("a".utf8)), ("b.txt", Data("bb".utf8))], to: out)
+        #expect(written == [
+            ObservedReport.File(file: "a.txt", sha256: ReferenceView.sha256(Data("a".utf8))),
+            ObservedReport.File(file: "b.txt", sha256: ReferenceView.sha256(Data("bb".utf8))),
+        ])
+        #expect(try Self.files(in: out) == ["a.txt", "b.txt"] && (try Data(contentsOf: out.appendingPathComponent("b.txt"))) == Data("bb".utf8))
+        // The third file cannot be written (its folder does not exist): the two before it are taken away again.
+        let partial = directory.appendingPathComponent("partial")
+        #expect(throws: HarnessError.self) {
+            try HarnessTool.write([("c.txt", Data("c".utf8)), ("d.txt", Data("d".utf8)), ("missing/e.txt", Data("e".utf8))], to: partial)
+        }
+        #expect(try Self.files(in: partial).isEmpty)
+        // What was there before is not the tool's to remove.
+        #expect(try Self.files(in: out) == ["a.txt", "b.txt"])
+    }
+
+    @Test func `E-RPT-9 pick on a report without an observed half has no topmost`() async throws {
+        let directory = try ReportFixtures.directory("pick-intended")
+        let out = directory.appendingPathComponent("depth.report.json")
+        #expect(try await Self.run(["report", "--catalogue", "depth", "--out", out.path]).code == 0)
+        let pick = try await Self.run(["pick", "--from", out.path, "--at", "20,20"])
+        #expect(pick.code == 0 && pick.result["topmost"] == .null && pick.result["observed"] == .bool(false))
+        #expect(pick.result["entries"] == .array([.string("sprite:5"), .string("sprite:6")]))
+        // Queries on it answer with the intended entry and no observation.
+        let entry = try await Self.run(["report", "--from", out.path, "--id", "sprite:5"])
+        #expect(entry.result["observed"] == .bool(false) && Ran.object(entry.result["entry"])["observed"] == .null)
+    }
+
     @Test func `E-RPT-9 usage errors exit 2`() async throws {
         let scene = try Self.sceneFile(FrameDescription(), in: "usage")
         let two = try Self.sceneFile(FrameDescription(), views: ["day", "night"], in: "usage-two")

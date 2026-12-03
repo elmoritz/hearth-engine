@@ -105,7 +105,7 @@ public enum HarnessError: Error, Sendable, Equatable {
         } catch .invalidSceneFile(let path, let reason) {
             throw .invalidReport(path: path, reason: reason)
         } catch {
-            throw .engine(error)
+            throw .engine(error)  // cov:allow - the JSON reader and the spellings throw nothing but invalidSceneFile
         }
     }
 

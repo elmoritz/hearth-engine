@@ -201,7 +201,7 @@ public enum HarnessTool {
         do throws(EngineError) {
             renderer = try await HarnessGPU.makeCapturingRenderer(gpu)
         } catch {
-            throw .engine(error)
+            throw .engine(error)  // cov:allow - with a device the warm-up does not fail from a test
         }
         try await fill(renderer.textures, loaded)
         let capture = try HarnessError.engine { () throws(EngineError) in try renderer.capture(loaded.frame, target: target) }

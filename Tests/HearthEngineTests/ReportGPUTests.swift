@@ -34,11 +34,21 @@ import Testing
 
     // MARK: E-RPT-4
 
+    /// Every catalogue scene at each of `times`, drawn by one renderer and measured.
+    static func catalogue(_ times: [Double], _ body: (HarnessScene, Double, FrameReport, FrameCapture) throws -> Void) async throws {
+        let renderer = try await HarnessGPU.makeCapturingRenderer()
+        for scene in try HarnessScene.catalogue() {
+            try scene.load(into: renderer)
+            for time in times {
+                let (report, capture) = try observe(renderer, scene.frame(EngineTime(seconds: time)), target: scene.target)
+                try body(scene, time, report, capture)
+            }
+        }
+    }
+
     @Test(.requiresGPU) func `E-RPT-4 the observed box of every visible sprite lies inside its intended quad`() async throws {
         var visible = 0
-        for scene in try HarnessScene.catalogue() {
-            for time in [0, 0.5, 1.3, 2.25, 7.25] {
-                let report = try await ReportFixtures.catalogue(scene.name, time: time, gpu: HarnessGPU.current).report
+        try await Self.catalogue([0, 0.5, 1.3, 2.25, 7.25]) { scene, time, report, _ in
                 let observed = try #require(report.observed)
                 #expect(report.disagreements().isEmpty, "\(scene.name) at \(time): \(report.disagreements())")
                 // Stated again here, in the test's own words: inside the quad's box rounded outward.
@@ -49,7 +59,6 @@ import Testing
                     #expect(seen.visiblePixels <= (box.maxX - box.minX + 1) * (box.maxY - box.minY + 1))
                     visible += 1
                 }
-            }
         }
         #expect(visible > 150)
     }
@@ -64,7 +73,24 @@ import Testing
                 rect: PixelRect(x: 40, y: 16, width: 12, height: 6),
                 layers: [SpriteLayer(fill: .color(.blue), pose: .turned(degrees: 90, pivot: CanvasPoint(x: 6, y: 3)))]),
             Sprite(rect: PixelRect(x: 2, y: 34, width: 16, height: 8), layers: [SpriteLayer(fill: .texture("flat"))], tint: RGBA8(200, 100, 50)),
+            // Turned and mirrored: its corners run the other way round.
+            Sprite(
+                rect: PixelRect(x: 24, y: 34, width: 12, height: 6),
+                layers: [SpriteLayer(fill: .color(.white), pose: .turned(degrees: 90, pivot: CanvasPoint(x: 6, y: 3)))], mirrorAxis: 6),
         ]
+    }
+
+    @Test(.requiresGPU) func `E-RPT-1 every report drawn on the GPU validates and round-trips`() async throws {
+        try await Self.catalogue([0, 0.5, 7.25]) { scene, time, report, _ in
+                let bytes = try report.encoded()
+                try ReportSchema.validate(bytes)
+                #expect(try FrameReport(data: bytes) == report && report.observed != nil, "\(scene.name) at \(time)")
+                try ReportSchema.validate(ReportSummary(report).encoded(), as: .summary)
+                // What the frame cost is in it, and within the scene's budget.
+                let counters = try #require(report.observed?.counters)
+                #expect(counters.draws <= scene.budget.draws && counters.draws == report.intended.sceneDraws + 1, "\(scene.name)")
+                #expect(counters.instances == report.intended.drawables.reduce(0) { $0 + $1.quads.count })
+        }
     }
 
     @Test(.requiresGPU) func `E-RPT-4 opaque full-quad sprites equal their quad within 1 px`() async throws {
@@ -311,12 +337,10 @@ import Testing
     // MARK: E-RPT-8
 
     @Test(.requiresGPU) func `E-RPT-8 every id in the map has a report entry and the legend is complete`() async throws {
-        for scene in try HarnessScene.catalogue() {
-            for time in [0, 1.3, 7.25] {
-                let frame = try await ReportFixtures.catalogue(scene.name, time: time, gpu: HarnessGPU.current)
-                let map = IDMap(image: try #require(frame.idImage))
-                let drawables = frame.report.intended.drawables
-                let observed = try #require(frame.report.observed)
+        try await Self.catalogue([0, 1.3, 7.25]) { scene, time, report, capture in
+                let map = IDMap(image: capture.idImage)
+                let drawables = report.intended.drawables
+                let observed = try #require(report.observed)
                 // Every id in the map is a drawable's.
                 let ids = Set(map.ids).subtracting([0])
                 #expect(ids.allSatisfy { $0 >= 1 && $0 <= drawables.count }, "\(scene.name) at \(time)")
@@ -327,7 +351,6 @@ import Testing
                 #expect(ids == Set(zip(drawables, observed.drawables).filter { $0.1.visiblePixels > 0 }.map(\.0.mapId)), "\(scene.name) at \(time)")
                 #expect(observed.drawables.reduce(0) { $0 + $1.visiblePixels } == map.ids.filter { $0 != 0 }.count)
                 #expect(!ids.isEmpty)
-            }
         }
     }
 
