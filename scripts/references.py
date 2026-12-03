@@ -946,17 +946,35 @@ def self_test():
                  "intent": "A white quad on black, no halo.", "view": view(p, "E-TEX-1-a")}
         rid = "HE-7-E-TEX-1-a"
         url = "https://example.invalid/asset/1.png"
-        made = rows_for(7, 1, [entry], {rid: {"reference_url": url}}, "2026-12-02T09:00:00Z", root)
+
+        def seen(entries, urls):
+            """The staging report as stage would have left it a moment ago for these manifest entries of ticket 7:
+            the hashes of the checkout as it is, and a staged file for every field `urls` holds a URL for."""
+            out = []
+            for e in entries if isinstance(entries, list) else []:
+                if not isinstance(e, dict):
+                    continue
+                i = "HE-7-%s-%s" % (e.get("catalogue_id"), e.get("variant"))
+                full = os.path.join(root, str(e.get("path")))
+                mine = urls.get(i) if isinstance(urls, dict) else None
+                out.append({"id": i, "path": str(e.get("path")),
+                            "sha256": sha256_file(full) if os.path.isfile(full) else "0" * 64,
+                            "uploads": {f: "staged" for f in URL_FIELDS if isinstance(mine, dict) and mine.get(f) is not None}})
+            return {"schema": STAGING_SCHEMA, "ticket": 7, "base": "main", "entries": out}
+
+        def rows7(entries, urls, rnd=1, now="t"):
+            return rows_for(7, rnd, entries, urls, seen(entries, urls), now, root)
+
+        made = rows7([entry], {rid: {"reference_url": url}}, now="2026-12-02T09:00:00Z")
         check("rows: one in_review row per image with the ticket's fields",
               made == [{"id": rid, "ticket": "HE-7", "catalogue_id": "E-TEX-1", "variant": "a", "gpu_family": "apple-m",
                         "round": 1, "status": "in_review", "path": p, "sha256": h,
                         "intent": "A white quad on black, no halo.", "submitted_at": "2026-12-02T09:00:00Z",
                         "reference_url": url, "render_url": url}])
-        full = rows_for(7, 3, [dict(entry, gates="FLIP mean 0.01\nmax 3/255", status="approved", decided_by="agent",
-                                    decided_sha256=h, decision_note="fine", old_view=view(p, "E-TEX-1-a.before"))],
-                        {rid: {"reference_url": url, "render_url": url + "?r", "old_reference_url": url + "?o",
-                               "diff_url": url + "?d", "status": "approved", "decided_by": "agent"}},
-                        "t", root)[0]
+        full = rows7([dict(entry, gates="FLIP mean 0.01\nmax 3/255", status="approved", decided_by="agent",
+                           decided_sha256=h, decision_note="fine", old_view=view(p, "E-TEX-1-a.before"))],
+                     {rid: {"reference_url": url, "render_url": url + "?r", "old_reference_url": url + "?o",
+                            "diff_url": url + "?d", "status": "approved", "decided_by": "agent"}}, rnd=3)[0]
         check("rows never carry a decision field or another status",
               full["status"] == "in_review" and not [k for k in DECISION_FIELDS if k in full]
               and not [k for k in DECISION_FIELDS if k in made[0]])
@@ -969,8 +987,8 @@ def self_test():
         forget()
 
         def bad_rows(e=entry, urls=None, rnd=1):
-            return refused(lambda: rows_for(7, rnd, [e] if isinstance(e, dict) else e,
-                                            {rid: {"reference_url": url}} if urls is None else urls, "t", root))
+            return refused(lambda: rows7([e] if isinstance(e, dict) else e,
+                                         {rid: {"reference_url": url}} if urls is None else urls, rnd))
 
         check("round below 1 is refused; round 1 is accepted", bad_rows(rnd=0) and bad_rows(rnd=-1) and not bad_rows(rnd=1))
         check("a missing or bad URL is refused",
@@ -990,14 +1008,14 @@ def self_test():
               and bad_rows(dict(entry, gates="")) and bad_rows(dict(entry, gates="1\n2\n3")) and bad_rows(dict(entry, gates=3))
               and not bad_rows(dict(entry, gates="1\n2")))
         check("a bad manifest is refused",
-              bad_rows([]) and bad_rows(["x"]) and bad_rows([entry, entry]) and refused(lambda: rows_for(7, 1, {}, {}, "t", root))
+              bad_rows([]) and bad_rows(["x"]) and bad_rows([entry, entry]) and refused(lambda: rows7({}, {}))
               and bad_rows(dict(entry, path=outside)) and bad_rows(dict(entry, path=refs + "/absent.png"))
               and bad_rows(dict(entry, render="/etc/hosts")) and bad_rows(dict(entry, render="docs/absent.png"))
               and bad_rows(dict(entry, diff="../x.png")) and bad_rows(dict(entry, diff=refs + "/notes.txt"))
               and not bad_rows(dict(entry, render=outside, diff=a_path)))
 
         def why_bad(e):
-            return why_refused(lambda: rows_for(7, 1, [e], {rid: {"reference_url": url}}, "t", root))
+            return why_refused(lambda: rows7([e], {rid: {"reference_url": url}}))
 
         check("a render or diff that leaves the repository through a link is refused",
               why_bad(dict(entry, render="docs/escape.png")) == "manifest entry 0: render: leaves the repository"
@@ -1043,13 +1061,32 @@ def self_test():
         bare = os.path.join(tmp, "bare.json")
         with open(bare, "w", encoding="utf-8") as f:
             json.dump([new_entry, without(changed_entry, "view")], f)
+        bare_report = os.path.join(tmp, "bare.staged.json")
+        with open(bare_report, "w", encoding="utf-8") as f:
+            f.write("what an earlier staging of this manifest left")
         code, out = cli(["stage", "--ticket", "7", "--base", "main", "--manifest", bare, "--out", out_dir], root)
         # The negative control: the stored file of a partly transparent reference never goes out on its own.
         check("E-GOLD-7 stage: a manifest that names no view is refused and nothing is copied",
               code == 2 and out == "" and said[-1].strip() == "references: manifest entry 1: view: " + no_view
               and not os.path.exists(out_dir))
+        check("E-GOLD-7 stage: a refused stage leaves no staging report, not even an earlier one",
+              not os.path.exists(bare_report)
+              and cli(["rows", "--ticket", "7", "--round", "1", "--manifest", bare, "--urls", bare], root)[0] == 2
+              and said[-1].strip() == "references: %s: no staging report (stage writes it beside the manifest)" % bare_report)
+        check("the staging report is named for the manifest, beside it",
+              staging_report_path(bare) == bare_report and staging_report_path("a/m.json") == "a/m.staged.json"
+              and staging_report_path("a.b/manifest") == "a.b/manifest.staged.json"
+              and staging_report_path("m.staged.json") == "m.staged.staged.json")
+        report_file = staging_report_path(mpath)
         code, out = cli(stage_args, root)
         plan = {e["id"]: e for e in json.loads(out)} if code == 0 else {}
+        with open(report_file if os.path.isfile(report_file) else bare, encoding="utf-8") as f:
+            left = json.load(f)
+        check("E-GOLD-7 stage: the staging report is written beside the manifest and holds the plan",
+              code == 0 and left == {"schema": STAGING_SCHEMA, "ticket": 7, "base": "main", "entries": json.loads(out)}
+              and [(e["id"], e["path"], e["sha256"]) for e in left["entries"]]
+              == [(rid, p, p_sha), ("HE-7-E-TEX-3-new", n_path, n_sha), ("HE-7-E-TEX-2-b", q, qh)]
+              and STAGING_SCHEMA == "hearth.reference-staging/1")
 
         def staged(e, field):
             with open(e["uploads"][field], "rb") as f:
@@ -1271,12 +1308,12 @@ def self_test():
         light = link + "?l"
 
         def rows_why(e, **urls):
-            return why_refused(lambda: rows_for(7, 1, [e], {rid: dict(urls, reference_url=link)}, "t", root))
+            return why_refused(lambda: rows7([e], {rid: dict(urls, reference_url=link)}))
 
         opaque_now = dict(changed_entry, view=view(p, "E-TEX-1-a.opaque"))
-        labelled = rows_for(7, 1, [dict(changed_entry, old_view=old_composites)],
-                            {rid: {"reference_url": link, "reference_light_url": link + "?l", "old_reference_url": link + "?o",
-                                   "old_reference_light_url": link + "?ol"}}, "t", root)[0]
+        labelled = rows7([dict(changed_entry, old_view=old_composites)],
+                         {rid: {"reference_url": link, "reference_light_url": link + "?l", "old_reference_url": link + "?o",
+                                "old_reference_light_url": link + "?ol"}})[0]
         check("E-GOLD-7 rows: composite URLs carry their labels and the row the stored reference's hash",
               labelled["reference_label"] == "over #1E232B" and labelled["reference_light_label"] == "over #F3F2EE"
               and labelled["old_reference_label"] == "over #1E232B" and labelled["old_reference_light_label"] == "over #F3F2EE"
@@ -1319,6 +1356,89 @@ def self_test():
               and listed[0]["old_reference_url"] == "https://example.invalid/%s/old_reference_url" % rid
               and listed[1]["render_url"] == listed[1]["reference_url"] and listed[0]["round"] == 2
               and cli(["rows", "--ticket", "7", "--round", "2", "--manifest", mpath, "--urls", upath, "--now", "T"], root)[1].count('"submitted_at": "T"') == 3)
+        nid = "HE-7-E-TEX-3-new"
+        rows_args = ["rows", "--ticket", "7", "--round", "2", "--manifest", mpath, "--urls", upath]
+        check("E-GOLD-7 rows: the row's hash is the staging report's",
+              [(r["id"], r["sha256"]) for r in listed] == [(e["id"], e["sha256"]) for e in left["entries"]]
+              and listed[1]["sha256"] == n_sha)
+        # HE-81, the case the ticket names: a later change replaces an image and its view at the same path
+        # after stage. The uploads are of the first image; a row with the second image's hash would let the
+        # owner's approval of the first be recorded for the second.
+        image("E-TEX-3-new.png", b"new, and replaced since it was staged")
+        view(n_path, "E-TEX-3-new")
+        code, out = cli(rows_args, root)
+        replaced = "%d %s%s" % (code, out, said[-1].strip())
+        image("E-TEX-3-new.png", b"new")
+        view(n_path, "E-TEX-3-new")
+        check("E-GOLD-7 rows: an image and its view replaced after stage are refused",
+              replaced == "2 references: %s: %s changed since it was staged; stage it again" % (nid, n_path)
+              and cli(rows_args, root)[0] == 0)
+
+        def report(*others, **more):
+            """A staging report for new_entry as stage left it, with fields replaced, then any other entries."""
+            s = {"id": nid, "path": n_path, "sha256": n_sha, "changed": False, "labels": {},
+                 "uploads": {"reference_url": "staged"}}
+            s.update(more)
+            return {"schema": STAGING_SCHEMA, "ticket": 7, "base": "main", "entries": [s] + list(others)}
+
+        def rows_with(staged, e=new_entry, **urls):
+            return why_refused(lambda: rows_for(7, 1, [e], {nid: dict(urls, reference_url=link)}, staged, "t", root))
+
+        not_report = "the staging report is not a hearth.reference-staging/1 file"
+        no_entries = "the staging report lists no entries"
+        odd = "the staging report holds an entry that stage did not write"
+        check("E-GOLD-7 rows: a staging report of another shape is refused",
+              rows_with(report()) is None
+              and rows_with(None) == not_report and rows_with([]) == not_report and rows_with("x") == not_report
+              and rows_with({}) == not_report and rows_with(dict(report(), schema="hearth.reference-staging/2")) == not_report
+              and rows_with({"schema": STAGING_SCHEMA}) == no_entries
+              and rows_with(dict(report(), entries={nid: report()["entries"][0]})) == no_entries
+              and rows_with(dict(report(), entries=None)) == no_entries
+              and rows_with(report("x")) == odd and rows_with(report(None)) == odd and rows_with(report([])) == odd
+              and rows_with(report(id=7)) == odd and rows_with(report(id=None)) == odd
+              and rows_with(report(path=None)) == odd and rows_with(report(path=7)) == odd
+              and rows_with(report(sha256=None)) == odd and rows_with(report(sha256=7)) == odd
+              and rows_with(report(sha256=n_sha.upper())) == odd and rows_with(report(sha256=n_sha[:-1])) == odd
+              and rows_with(report(sha256=n_sha + "0")) == odd and rows_with(report(sha256="g" * 64)) == odd
+              and rows_with(report(uploads=None)) == odd and rows_with(report(uploads=["reference_url"])) == odd)
+        other_entry = {"id": "HE-7-E-TEX-2-b", "path": q, "sha256": qh, "uploads": {"reference_url": "staged"}}
+        check("E-GOLD-7 rows: an image that was not staged, staged from another path or changed since is refused",
+              rows_with(dict(report(), entries=[])) == nid + ": not in the staging report; stage this manifest again"
+              and rows_with(dict(report(), entries=[other_entry])) == nid + ": not in the staging report; stage this manifest again"
+              and rows_with(report(path=q)) == "%s: staged from %s, and the manifest names %s" % (nid, q, n_path)
+              and rows_with(report(path=q, sha256=qh)) == "%s: staged from %s, and the manifest names %s" % (nid, q, n_path)
+              and rows_with(report(sha256=qh)) == "%s: %s changed since it was staged; stage it again" % (nid, n_path)
+              and rows_with(report(sha256="0" * 64)) == "%s: %s changed since it was staged; stage it again" % (nid, n_path)
+              and rows_with(report(other_entry)) is None)
+        unfilled, unstaged = nid + ": %s was staged and has no URL", nid + ": %s has a URL and was not staged"
+
+        def staged_too(*fields):
+            return report(uploads=dict.fromkeys(("reference_url",) + fields, "staged"))
+
+        check("E-GOLD-7 rows: the URLs fill exactly the fields that were staged",
+              rows_with(staged_too("render_url")) == unfilled % "render_url"
+              and rows_with(staged_too("diff_url")) == unfilled % "diff_url"
+              and rows_with(staged_too("old_reference_url")) == unfilled % "old_reference_url"
+              and rows_with(staged_too("render_url", "diff_url"), render_url=link) == unfilled % "diff_url"
+              and rows_with(staged_too("render_url", "diff_url"), render_url=link, diff_url=link) is None
+              and rows_with(report(), render_url=link) == unstaged % "render_url"
+              and rows_with(report(), diff_url=link) == unstaged % "diff_url"
+              and rows_with(report(uploads={})) == unstaged % "reference_url"
+              and rows_with(report(uploads={"render_url": "staged"}), render_url=link) == unstaged % "reference_url"
+              and rows_for(7, 1, [new_entry], {nid: {"reference_url": link}}, report(), "t", root)[0]["render_url"] == link)
+        # A changed reference: stage laid out its old image and its diff, so its row carries both (D22 rule 1).
+        staged_changed = {"schema": STAGING_SCHEMA, "entries": [left["entries"][0]]}
+        its_urls = {f: "https://example.invalid/%s" % f for f in left["entries"][0]["uploads"]}
+
+        def changed_why(*dropped):
+            urls = {rid: {f: u for f, u in its_urls.items() if f not in dropped}}
+            return why_refused(lambda: rows_for(7, 1, [changed_entry], urls, staged_changed, "t", root))
+
+        check("E-GOLD-7 rows: a changed reference's row cannot lose its diff or its old image",
+              changed_why() is None and changed_why("diff_url") == rid + ": diff_url was staged and has no URL"
+              and changed_why("old_reference_url") == rid + ": old_reference_url was staged and has no URL"
+              and changed_why("render_url") == rid + ": render_url was staged and has no URL")
+
         def stage_says(args):
             code, _ = cli(["stage"] + args + ["--out", out_dir], root)
             return "%d %s" % (code, said[-1].strip())
@@ -1339,7 +1459,14 @@ def self_test():
         code, out = cli(["stage", "--ticket", "7", "--base", "main", "--manifest", mpath,
                          "--out", os.path.join(blocker, "staged")], root)
         check("stage: an error of the file system is a refusal, exit 2, not a traceback",
-              code == 2 and out == "" and said[-1].startswith("references: ") and "a-file" in said[-1])
+              code == 2 and out == "" and said[-1].startswith("references: ") and "a-file" in said[-1]
+              and not os.path.exists(report_file))
+        cli(stage_args, root)
+        again_there = os.path.isfile(report_file)
+        code, _ = cli(["stage", "--ticket", "7", "--base", "nowhere", "--manifest", mpath, "--out", out_dir], root)
+        check("E-GOLD-7 stage: a stage refused after a good one takes the good one's report away, and rows then exits 2",
+              again_there and code == 2 and not os.path.exists(report_file) and cli(rows_args, root)[0] == 2
+              and said[-1].strip() == "references: %s: no staging report (stage writes it beside the manifest)" % report_file)
         check("the self-test left no record in its repository", no_records())
 
     failed = [n for n, ok in checks if not ok]
