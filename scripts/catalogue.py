@@ -4,12 +4,13 @@
   scripts/catalogue.py ids [--section E-HAR]          every id with its kind
   scripts/catalogue.py ticket-ids N                   the ids ticket N must pass, split local / device
   scripts/catalogue.py brief N [--out FILE]           one file with everything ticket N cites
-  scripts/catalogue.py trace [--ticket N | --ids-file F] [--xunit X.xml ...] [--tests DIR]
+  scripts/catalogue.py trace [--ticket N [--body FILE] [--ids-out FILE] | --ids-file F] [--xunit X.xml ...] [--tests DIR]
   scripts/catalogue.py --self-test
 
 `brief` is what an agent reads instead of the whole catalogue, Decisions and research: the ticket
 body, the catalogue rows of its ids (with each section's method notes), the Decisions it names and
-the research sections it names. It also writes `.build/tickets/HE-N-ids.txt` for `trace` and the gate.
+the research sections it names. It also writes `.build/tickets/HE-N-ids.txt`, the ids as they were when
+the brief was written: something to read, and not what the gate judges (E-GATE-3).
 
 `trace` joins catalogue ids to tests. A test carries its id in its function name, because that is
 the name xunit reports: a raw identifier (`E-HAR-1 red quad reads back`) or underscores
@@ -20,6 +21,13 @@ catalogue id is a catalogue change, CLAUDE.md). So does a golden id (a kind with
 no negative control (E-PROOF-3): a test named `<id> control <how the feature is broken>`, or `<id>
 negative control ...`. Device ids (prefix D, or kind M alone) cannot be proven on the Mac: they are
 listed, never counted. `--catalogue FILE` reads another catalogue than docs/TestCatalogue.md (for tests).
+
+`trace --ticket N` is the done-check (E-GATE-3). Its ids are the ones the ticket's Must pass names now,
+outside parentheses, judged against the catalogue in the checkout, so a row the ticket's own branch adds
+counts and needs its test like any other. An id that is not a row exits 1 and is named. `--ids-out FILE`
+writes what was judged (`<id> local|device|unknown` per line), which the gate keeps in its run directory;
+`--body FILE` reads the ticket's body from a file instead of asking the tracker (for tests). `--ids-file F`
+judges a list as it is given and knows nothing of the head: the gate does not use it.
 
 Exit codes: 0 ok, 1 a trace failure, 2 usage or a missing input.
 """
@@ -287,16 +295,48 @@ def read_ids_file(path):
     return local, device
 
 
+def ids_lines(local, device, unknown):
+    """What `trace --ids-out` writes: the ids a ticket's trace judged, one per line with their kind."""
+    return "".join("%s %s\n" % (i, kind) for kind, ids in (("local", local), ("device", device), ("unknown", unknown))
+                   for i in ids)
+
+
+def ids_of_ticket(args, rows):
+    """-> (local, device, unknown) for `trace --ticket` (E-GATE-3): what the ticket's Must pass names now, against
+    the rows of the catalogue that was read, which in a checkout is the catalogue at the head. `--body FILE` is
+    the ticket's body from a file instead of the tracker; `--ids-out FILE` keeps what was judged."""
+    body = None
+    if args.body:
+        try:
+            body = read(args.body)
+        except OSError as x:
+            die("cannot read the ticket body %s: %s" % (args.body, x.strerror))
+    local, device, unknown = ticket_ids(args.ticket, rows, body)
+    if args.ids_out:
+        try:
+            with open(args.ids_out, "w", encoding="utf-8") as f:
+                f.write(ids_lines(local, device, unknown))
+        except OSError as x:
+            die("cannot write the ids to %s: %s" % (args.ids_out, x.strerror))
+    return local, device, unknown
+
+
 def trace(args):
+    if args.ticket and args.ids_file:
+        die("--ticket and --ids-file are two sources of ids; give one")
+    if not args.ticket and (args.body or args.ids_out):
+        die("--body and --ids-out go with --ticket")
     rows, _, _ = parse_catalogue(read(args.catalogue))
-    local, device = [], []
+    local, device, unknown = [], [], []
     if args.ticket:
-        local, device, unknown = ticket_ids(args.ticket, rows)
-        if unknown:
-            print("trace: ticket names ids the catalogue lacks: " + " ".join(unknown))
+        local, device, unknown = ids_of_ticket(args, rows)
     elif args.ids_file:
         local, device = read_ids_file(args.ids_file)
     bad = 0
+    # E-GATE-3: an id the ticket asks for that is no row cannot have been proven, whatever the tests say.
+    for i in unknown:
+        bad = 1
+        print("trace: FAIL %s is named in Must pass and is not a row of the catalogue at the head" % i)
     src = tests_from_sources(args.tests)
     foreign = sorted((i for i in src if i not in rows), key=id_key)
     if foreign:
@@ -372,6 +412,11 @@ def self_test():
         ("no id", ids_in_name("clampHigh") == []),
         ("ticket ids", ticket_ids(0, rows, "## Goal\nx\n## Must pass\n\nE-HAR-1..2, D-PACE-1, E-NOPE-1 in x\n\n## Done when\n")
          == (["E-HAR-1", "E-HAR-2"], ["D-PACE-1"], ["E-NOPE-1"])),
+        ("an id in an aside is neither asked nor unknown",
+         ticket_ids(0, rows, "## Must pass\n\nE-HAR-2 (E-HAR-5 moved; E-NOPE-1 dropped)\n") == (["E-HAR-2"], [], [])),
+        ("the ids a trace judged are written one per line with their kind",
+         ids_lines(["E-HAR-1", "E-HAR-2"], ["D-PACE-1"], ["E-NOPE-1"])
+         == "E-HAR-1 local\nE-HAR-2 local\nD-PACE-1 device\nE-NOPE-1 unknown\n" and ids_lines([], [], []) == ""),
         ("decisions", list(decisions("## Decided\n\n**D2. A.** x\ny\n\n**D12. B.** z\n\n## Open\n\n**D1. C.** q\n"))
          == ["D2", "D12", "D1"]),
         ("a control is its ids, then control, then how the feature is broken",
@@ -401,6 +446,40 @@ def self_test():
         checks.append(("xunit statuses", by_id["E-HAR-1"] == {"T.S.`E-HAR-1 a`()": "passed"}
                        and list(by_id["E-HAR-2"].values()) == ["failed"]
                        and list(by_id["E-HAR-5"].values()) == ["skipped"] and plain == {"T.S.plain()": "passed"}))
+        # E-GATE-3: the done-check on a catalogue, a body, sources and results of its own.
+        import contextlib
+        import io
+        files = {"cat.md": cat, "asked.md": "## Must pass\n\nE-HAR-2, E-NOPE-1 (E-HAR-5 is an aside)\n",
+                 "rows.md": "## Must pass\n\nE-HAR-2\n", "T.swift": "@Test func E_HAR_2_b() {}\n",
+                 "p.xml": '<testsuites><testsuite><testcase classname="T.S" name="E_HAR_2_b()"/></testsuite></testsuites>'}
+        for name, text in files.items():
+            with open(os.path.join(tmp, name), "w", encoding="utf-8") as f:
+                f.write(text)
+        at = lambda name: os.path.join(tmp, name)
+
+        def traced(**kv):
+            a = argparse.Namespace(ticket="0", ids_file=None, body=None, ids_out=at("ids.txt"), xunit=[], tests=tmp,
+                                   catalogue=at("cat.md"))
+            a.__dict__.update(kv)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = trace(a)
+            return code, out.getvalue().splitlines()
+        no_row = "trace: FAIL E-NOPE-1 is named in Must pass and is not a row of the catalogue at the head"
+        with_results = traced(body=at("asked.md"), xunit=[at("p.xml")])
+        judged = read(at("ids.txt"))
+        without = traced(body=at("asked.md"))
+        checks += [
+            ("a trace of a ticket fails on an id that is no row and names it, with and without results",
+             with_results == (1, [no_row, "trace: 1 tests: 1 passed, 0 failed, 0 skipped; 1 catalogue ids have a test"])
+             and judged == "E-HAR-2 local\nE-NOPE-1 unknown\n"
+             and without[0] == 1 and without[1][0] == no_row and len(without[1]) == 2),
+            ("a trace of a ticket whose ids are rows with passing tests passes and says so",
+             traced(body=at("rows.md"), xunit=[at("p.xml")])
+             == (0, ["trace: 1 tests: 1 passed, 0 failed, 0 skipped; 1 catalogue ids have a test",
+                     "trace: all 1 local ids passed, none skipped"])
+             and read(at("ids.txt")) == "E-HAR-2 local\n"),
+        ]
     failed = [name for name, ok in checks if not ok]
     for name in failed:
         print("FAIL " + name)
@@ -423,6 +502,8 @@ def main():
     s = sub.add_parser("trace")
     s.add_argument("--ticket")
     s.add_argument("--ids-file")
+    s.add_argument("--body")
+    s.add_argument("--ids-out")
     s.add_argument("--xunit", nargs="*", default=[])
     s.add_argument("--tests", default=os.path.join(ROOT, "Tests"))
     s.add_argument("--catalogue", default=CATALOGUE)
