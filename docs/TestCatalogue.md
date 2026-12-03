@@ -200,6 +200,7 @@ The comparison itself is code, so it has tests: a comparison that cannot fail pr
 | E-BATCH-5 | More than K textures split deterministically | P+G | K+1 textures in one blend group: exactly 2 draws, the same split on 1,000 shuffles of submission order, pixels equal to the reference |
 | E-BATCH-2 | State changes per frame are counted and budgeted | P | Frame stats report draws, instances, texture binds, pipeline binds; budget per scene |
 | E-BATCH-3 | Order inside a batch is submission order | G | 1,000 overlapping quads draw in order |
+| E-BATCH-6 | Hashes and allocations per textured quad in a planned frame (HE-6) | P | PERF probes: one lookup of an id per textured fill and one of a region per region fill in the plan's resolve step; after it zero String hashes and zero allocations per quad (the plan of 2,000 quads and sprites allocates exactly what the plan of 1,000 does); a texture's use is recorded from the slots the plan marked, for what the frame names whether or not it draws |
 
 ### E-SORT: depth order
 

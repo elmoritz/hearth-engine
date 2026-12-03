@@ -249,6 +249,11 @@ import Testing
             return
         }
         #expect(draw.multiplyAlpha && !draw.linear)
-        #expect(FramePlan.named(FrameDescription(quads: [Quad(x: 0, y: 0, width: 1, height: 1, color: .red), Quad(x: 0, y: 0, width: 1, height: 1, texture: "s"), Quad(x: 0, y: 0, width: 1, height: 1, texture: "t", region: "r")])) == ["s", "t"])
+        // What a frame names is what its plan marked used (HE-6): a colour names nothing, a region its page.
+        let both = TextureTable.testing(resident: ["s": (4, 4), "t": (4, 4), "u": (4, 4)], regions: ["t": [region]])
+        let named = try FramePlan(
+            frame: FrameDescription(quads: [Quad(x: 0, y: 0, width: 1, height: 1, color: .red), Quad(x: 0, y: 0, width: 1, height: 1, texture: "s"), Quad(x: 0, y: 0, width: 1, height: 1, texture: "t", region: "r")]),
+            target: RenderTarget(width: 4, height: 4), options: RenderOptions(), table: both)
+        #expect(named.usedIDs == ["s", "t"])
     }
 }

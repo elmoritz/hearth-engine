@@ -217,14 +217,19 @@ import Testing
         #expect(try Self.plan([sliver]).draws.count == 1)
     }
 
-    @Test func `E-BLEND-1 a frame pins the textures of stack and inserts`() {
+    @Test func `E-BLEND-1 a frame pins the textures of stack and inserts`() throws {
+        // Since HE-6 what a frame names is what its plan marked used, read back against the pinned table.
         let sprite = Sprite(
             rect: Self.rect,
             stack: [.layer(SpriteLayer(fill: .texture("base"))), .slot("trim"), .layer(Self.layer(.red)), .layer(SpriteLayer(fill: .region("atlas", "roof", .linear)))],
-            inserts: [Sprite.Insert(slot: "trim", layer: SpriteLayer(fill: .texture("gold"))), Sprite.Insert(slot: "gone", layer: SpriteLayer(fill: .region("silver", "r", .nearest)))])
+            inserts: [Sprite.Insert(slot: "trim", layer: SpriteLayer(fill: .texture("gold"))), Sprite.Insert(slot: "trim", layer: SpriteLayer(fill: .region("silver", "r", .nearest)))])
         let frame = FrameDescription(quads: [Quad(x: 0, y: 0, width: 1, height: 1, texture: "ground")], sprites: [sprite, Sprite(rect: Self.rect, layers: [])])
-        #expect(FramePlan.named(frame) == ["ground", "base", "atlas", "gold", "silver"])
-        #expect(FramePlan.named(FrameDescription(sprites: [Sprite(rect: Self.rect, layers: [Self.layer(.red)])])).isEmpty)
+        let table = TextureTable.testing(
+            resident: ["ground": (4, 4), "base": (4, 4), "atlas": (4, 4), "gold": (4, 4), "silver": (4, 4), "spare": (4, 4)],
+            regions: ["atlas": [TextureRegion(name: "roof", x: 0, y: 0, width: 4, height: 4)], "silver": [TextureRegion(name: "r", x: 0, y: 0, width: 4, height: 4)]])
+        let plan = try FramePlan(frame: frame, target: RenderTarget(width: 8, height: 8), options: RenderOptions(), table: table)
+        #expect(plan.usedIDs == ["ground", "base", "atlas", "gold", "silver"])
+        #expect(try Self.plan([Sprite(rect: Self.rect, layers: [Self.layer(.red)])]).usedIDs.isEmpty)
     }
 
     @Test func `E-BLEND-1 1000 seeded sprites plan one draw per visible layer in declared order`() throws {

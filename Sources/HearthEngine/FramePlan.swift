@@ -184,22 +184,16 @@ struct FramePlan {
     /// What the final stage does to the scene: `ColorPipeline.output`, or nothing in a negative control.
     let output: OutputTransfer
 
-    /// The ids `frame` names: what a pin records as used.
-    static func named(_ frame: FrameDescription) -> Set<TextureID> {
-        var fills = frame.quads.map(\.fill)
-        for sprite in frame.sprites {
-            for case .layer(let layer) in sprite.stack {
-                fills.append(layer.fill)
-            }
-            fills += sprite.inserts.map(\.layer.fill)
-        }
-        return Set(fills.compactMap { fill in
-            switch fill {
-            case .color: nil
-            case .texture(let id), .region(let id, _, _): id
-            }
-        })
+    /// The slots of `table` the frame named, drawn or not (a faded layer, a quad without area, a page still
+    /// loading): what the library records as used once the plan is built (E-MEM-3).
+    var used: SlotSet
+    /// What building the plan cost in lookups by name (E-BATCH-6): one of an id per textured fill, one of a region
+    /// per region fill of a resident page, and none after that: draws and batches hold slots.
+    struct Stats: Equatable {
+        var idLookups = 0
+        var regionLookups = 0
     }
+    var stats = Stats()
 
     init(
         frame: FrameDescription,
@@ -219,6 +213,14 @@ struct FramePlan {
         clearColor = frame.clearColor
         output = options.controls.outputEncode ? ColorPipeline.output : .identity
         slotIndexed = options.controls.slotIndex
+        used = SlotSet(count: table.slots.count)
+        // Room for every quad and every layer at once: planning allocates per frame, never per quad (E-BATCH-6).
+        var capacity = frame.quads.count
+        for sprite in frame.sprites {
+            capacity += sprite.stack.count + sprite.inserts.count
+        }
+        draws.reserveCapacity(capacity)
+        places.reserveCapacity(capacity)
         var blended = false
         for (index, quad) in frame.quads.enumerated() {
             let rect = quad.rect
@@ -230,7 +232,10 @@ struct FramePlan {
                 throw .opaqueAfterBlended(index: index)
             }
             blended = blended || quad.blend != .opaque
-            guard rect.width > 0, rect.height > 0 else { continue }
+            guard rect.width > 0, rect.height > 0 else {
+                mark(quad.fill)
+                continue
+            }
             try append(quad.fill, rect, Style(blend: quad.blend, shading: .identity), options)
         }
         // Sprites after every quad, each one's layers bottom first, all through the one blend state: a glow is
@@ -244,31 +249,41 @@ struct FramePlan {
         for position in frame.sprites.indices {
             let index = order?[position] ?? position
             let sprite = frame.sprites[index]
-            let layers: [SpriteLayer]
             do throws(SpriteFault) {
-                layers = try sprite.checkedLayers()
+                try sprite.check()
             } catch {
                 throw .invalidSprite(index: index, error)
             }
             let first = draws.count
-            defer { sprites.append(SpriteSpan(sprite: index, draws: first..<draws.count)) }
-            guard sprite.rect.width > 0, sprite.rect.height > 0 else { continue }
-            for (position, layer) in layers.enumerated() {
+            let visible = sprite.rect.width > 0 && sprite.rect.height > 0
+            // The layers are walked in place, bottom first: no list of them is built (E-BATCH-6).
+            var place = 0
+            try sprite.eachLayer { (layer) throws(EngineError) in
+                defer { place += 1 }
+                // A sprite without area has no corners and draws nothing; what it names is still in use.
+                guard visible else {
+                    mark(layer.fill)
+                    return
+                }
                 // The layer's pose and the instance's mirror move the corners of its quad and nothing else: the
                 // level of detail, the clamp and the shading are the rest pose's (E-XF-1, -6, -8). Where they move
                 // them is a rule on the description, like a finite rectangle: asked of a layer whether or not it
                 // draws, so a frame is not refused only once a texture has arrived or a fade has begun.
                 let transform = SpriteTransform(pose: layer.pose, in: sprite)
                 guard transform.isFinite(over: sprite.rect) else {
-                    throw .invalidSprite(index: index, .positionNotFinite(layer: position))
+                    throw .invalidSprite(index: index, .positionNotFinite(layer: place))
                 }
-                guard let shading = FramePlan.shading(of: layer, in: sprite) else { continue }
+                guard let shading = FramePlan.shading(of: layer, in: sprite) else {
+                    mark(layer.fill)
+                    return
+                }
                 var style = Style(blend: .premultipliedOver, shading: shading, transform: transform)
                 if case .cell(let column, let count) = layer.pose {
                     style.cell = Cell(column: column, count: count, sprite: index)
                 }
                 try append(layer.fill, sprite.rect, style, options)
             }
+            sprites.append(SpriteSpan(sprite: index, draws: first..<draws.count))
         }
         batches = FramePlan.batches(
             of: draws, limit: options.controls.batchTextures, instancesPerDraw: options.controls.instancesPerDraw)
@@ -356,6 +371,20 @@ struct FramePlan {
         var cell: Cell?
     }
 
+    /// Records that the frame names `fill`'s texture, for a fill that draws nothing: the one lookup of its id.
+    /// An id the table does not know is nobody's use and no error here: what is not drawn is not refused.
+    private mutating func mark(_ fill: Quad.Fill) {
+        switch fill {
+        case .color:
+            break
+        case .texture(let id), .region(let id, _, _):
+            stats.idLookups += 1
+            if let slot = table.index[id] {
+                used.insert(slot)
+            }
+        }
+    }
+
     /// One draw of `fill` over `rect`, or what the options say for a texture that is missing or not resident.
     private mutating func append(
         _ fill: Quad.Fill, _ rect: PixelRect, _ style: Style, _ options: RenderOptions
@@ -369,6 +398,7 @@ struct FramePlan {
             append(rect, slot: slot, resident.info, try shown(of: page, style), .nearest, style, options)
         case .region(let id, let name, let sampling):
             guard let (slot, resident) = try resolve(id, rect, style, options) else { return }
+            stats.regionLookups += 1
             guard let region = resident.info.regions[name] else {
                 guard options.missingTexture == .fallback else { throw .missingRegion(id, name) }
                 append(rect, color: RenderOptions.fallbackColor, style)
@@ -405,10 +435,13 @@ struct FramePlan {
     private mutating func resolve(
         _ id: TextureID, _ rect: PixelRect, _ style: Style, _ options: RenderOptions
     ) throws(EngineError) -> (Int, ResidentTexture)? {
+        stats.idLookups += 1
         switch table.lookup(id) {
         case .resident(let slot, let resident):
+            used.insert(slot)
             return (slot, resident)
-        case .nonResident:
+        case .nonResident(let slot):
+            used.insert(slot)
             if !nonResident.contains(id) {
                 nonResident.append(id)
             }

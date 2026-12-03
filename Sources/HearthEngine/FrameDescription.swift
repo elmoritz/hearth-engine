@@ -251,38 +251,46 @@ public struct Sprite: Sendable, Hashable {
             mirrorAxis: mirrorAxis, order: order)
     }
 
-    /// The layers this sprite draws, bottom first: the declared ones with every insert at its slot. Pure. Throws
-    /// for a slot declared twice, then for the first insert whose slot the stack does not declare.
+    /// Calls `body` with every layer this sprite draws, bottom first: the declared ones with every insert at its
+    /// slot. The one walk of a sprite's layers: it builds nothing, so a frame costs no array per sprite
+    /// (E-BATCH-6). An insert whose slot the stack does not declare is not visited; `checkSlots` refuses it.
+    func eachLayer<Failure: Error>(_ body: (SpriteLayer) throws(Failure) -> Void) throws(Failure) {
+        for element in stack {
+            switch element {
+            case .layer(let layer):
+                try body(layer)
+            case .slot(let name):
+                for insert in inserts where insert.slot == name {
+                    try body(insert.layer)
+                }
+            }
+        }
+    }
+
+    /// The rules on slots: throws for a slot declared twice, then for the first insert whose slot the stack does
+    /// not declare. Builds no set: a sprite has a handful of slots.
+    func checkSlots() throws(SpriteFault) {
+        for (index, element) in stack.enumerated() {
+            guard case .slot(let name) = element else { continue }
+            for case .slot(let earlier) in stack[..<index] where earlier == name {
+                throw .duplicateSlot(name)
+            }
+        }
+        for insert in inserts {
+            let declared = stack.contains { element in
+                if case .slot(let name) = element { name == insert.slot } else { false }
+            }
+            guard declared else { throw .unknownSlot(insert.slot) }
+        }
+    }
+
+    /// The layers this sprite draws, bottom first, as a list: `eachLayer` after `checkSlots`. Pure. For a scene
+    /// file and the tests; a frame walks the layers in place.
     func resolvedLayers() throws(SpriteFault) -> [SpriteLayer] {
+        try checkSlots()
         var layers = [SpriteLayer]()
         layers.reserveCapacity(stack.count + inserts.count)
-        var slots = 0
-        for element in stack {
-            switch element {
-            case .layer(let layer): layers.append(layer)
-            case .slot: slots += 1
-            }
-        }
-        // The common sprite declares no slot: its layers are its stack, and there is nothing to look up.
-        guard slots > 0 else {
-            if let stray = inserts.first { throw .unknownSlot(stray.slot) }
-            return layers
-        }
-        var names = Set<String>()
-        for case .slot(let name) in stack {
-            guard names.insert(name).inserted else { throw .duplicateSlot(name) }
-        }
-        if let stray = inserts.first(where: { !names.contains($0.slot) }) {
-            throw .unknownSlot(stray.slot)
-        }
-        layers.removeAll(keepingCapacity: true)
-        for element in stack {
-            switch element {
-            case .layer(let layer): layers.append(layer)
-            case .slot(let name):
-                for insert in inserts where insert.slot == name { layers.append(insert.layer) }
-            }
-        }
+        eachLayer { layers.append($0) }
         return layers
     }
 
@@ -401,10 +409,16 @@ public struct Sprite: Sendable, Hashable {
         return values
     }
 
-    /// The layers to draw, after every rule on the description: a finite rectangle, finite values, a canvas with
-    /// an area, slots that resolve, cells inside their sheet. A sprite that passes costs no name: one is built
-    /// only for the value that is refused.
+    /// The layers to draw as a list, after `check`.
     func checkedLayers() throws(SpriteFault) -> [SpriteLayer] {
+        try check()
+        return try resolvedLayers()
+    }
+
+    /// Every rule on the description: a finite rectangle, finite values, a canvas with an area, slots that
+    /// resolve, cells inside their sheet. A sprite that passes costs no name and no allocation: a name is built
+    /// only for the value that is refused.
+    func check() throws(SpriteFault) {
         guard rect.x.isFinite, rect.y.isFinite, (rect.x + rect.width).isFinite, (rect.y + rect.height).isFinite else {
             throw .rectNotFinite
         }
@@ -417,13 +431,12 @@ public struct Sprite: Sendable, Hashable {
         if let canvas {
             guard canvas.width > 0, canvas.height > 0 else { throw .canvasNotPositive }
         }
-        let layers = try resolvedLayers()
-        for layer in layers {
+        try checkSlots()
+        try eachLayer { (layer) throws(SpriteFault) in
             if case .cell(let column, let count) = layer.pose {
                 guard column >= 0, column < count else { throw .cellOutOfRange(column: column, count: count) }
             }
         }
-        return layers
     }
 
     /// A finite value from outside, clamped to `0...1`.

@@ -162,9 +162,15 @@ public final class TextureLibrary: Sendable {
 
     // MARK: Frames
 
-    /// The table a frame reads. Records the use of `ids` for LRU order; publishes nothing.
-    func pin(naming ids: Set<TextureID>) -> TextureTable {
-        state.withLock { $0.registry.pin(naming: ids) }
+    /// The table a frame reads. Records nothing and publishes nothing: what the frame used is known only once
+    /// its plan is built, and is recorded then (`recordUse`).
+    func pin() -> TextureTable {
+        state.withLock { $0.registry.table }
+    }
+
+    /// Records the slots of `table` a planned frame named, for LRU order and `purge(.unused)`.
+    func recordUse(_ used: SlotSet, of table: TextureTable) {
+        state.withLock { $0.registry.recordUse(used, of: table) }
     }
 
     /// How many tables were published (a probe: an idle frame publishes none).

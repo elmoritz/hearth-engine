@@ -15,7 +15,10 @@ import Testing
 
     static func plan(_ library: TextureLibrary, _ quads: [Quad], _ options: RenderOptions = RenderOptions()) throws -> FramePlan {
         let frame = FrameDescription(quads: quads)
-        return try FramePlan(frame: frame, target: target, options: options, table: library.pin(naming: FramePlan.named(frame)))
+        let table = library.pin()
+        let plan = try FramePlan(frame: frame, target: target, options: options, table: table)
+        library.recordUse(plan.used, of: table)
+        return plan
     }
 
     static func quad(_ id: TextureID) -> Quad {

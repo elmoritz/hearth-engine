@@ -56,10 +56,11 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
 - **Values** (`EngineTime.swift`, `PixelImage.swift`, `FrameDescription.swift`, `EngineError.swift`): plain `Sendable`
   values with no GPU object and no closure. A `Sprite` (HE-4) is one of them: a rectangle, a stack of
   `SpriteLayer`s and named slots (bottom first), the layers inserted into those slots, and what applies to the
-  whole instance (tint, alpha, fill mode). `Sprite.resolvedLayers()` is the pure function that puts every insert at
-  its slot; a slot nothing is inserted into is nothing (E-BLEND-6). `Sprite.checkedLayers()` adds the rules on the
+  whole instance (tint, alpha, fill mode). `Sprite.eachLayer` is the one walk that puts every insert at
+  its slot (`resolvedLayers()` is its list form); a slot nothing is inserted into is nothing (E-BLEND-6).
+  `Sprite.check()` holds the rules on the
   description (finite rectangle and values, slots declared once, no insert without its slot), each a `SpriteFault`.
-  It runs for every sprite of every frame, so a sprite that passes builds no name (`Sprite.eachUnitValue` walks the
+  It runs for every sprite of every frame, so a sprite that passes builds no name and no array (`Sprite.eachUnitValue` walks the
   values as `Sprite.UnitValue` places; a name is made for the one refused, and for a scene file's validation) and
   a sprite without slots resolves without a set or a search. `alpha` fades each layer, not the composited stack.
   Where a sprite is drawn (HE-5) is also in the description: its `canvas` (the units of pivots and of the mirror
@@ -141,8 +142,14 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   corners and not an affine: they are the `Float`s `SpriteTransform` produced, so batching moved no pixel.
   `sprites` holds one `SpriteSpan` per sprite in draw order (its index in the description and the range of its
   draws): with the batches' ranges it is what a frame report needs without a device (#27, E-RPT-3). Pure; every refusal (target size, format, a quad that is not finite, a
-  missing texture or region, an opaque quad after a blended one) is decided here, before a Metal call exists. Each
-  `TextureID` is resolved once to a slot. Per textured draw it computes the region's uv, the level of detail (from the canvas size over the quad size, clamped to the
+  missing texture or region, an opaque quad after a blended one) is decided here, before a Metal call exists. The
+  resolve step is the only place a name is looked up (E-BATCH-6): one lookup of the id per textured fill and one
+  of the region per region fill (`FramePlan.Stats` counts them); after it draws and batches hold slots and
+  numbers, and the back end sees no `TextureID`. A sprite is checked by `Sprite.check()` and its layers walked in
+  place by `eachLayer`, and the plan's arrays are reserved from the description, so planning allocates per frame
+  and never per quad; that is also why `SpriteOrder.drawOrder` sorts with its own in-place heap sort. `used` is a
+  bit per slot of the pinned table for every texture the frame names, whether or not it draws (a faded layer, a
+  quad without area, a page still loading), which the library records once the plan is built. Per textured draw it computes the region's uv, the level of detail (from the canvas size over the quad size, clamped to the
   region's `maxLevel`) and the clamp rectangle, per axis and never past half the region: linear sampling insets by half
   a texel of the coarsest level its footprint reads, nearest by half a level-0 texel (it reads the texel it falls
   in, which on an aligned region is always the region's own). Sprites are planned after every quad, in order, one
@@ -248,7 +255,10 @@ Texture rules the code holds:
   on its own. The host owns its sources: it reloads through `FrameLoop.textures`, and learns of a purge from
   `EngineEvent.texturesPurged`. An id the library never knew is still `missingTexture` (`frameRefused`).
 - **Frame boundary (D20).** A frame pins the table when its plan is built. Replace, eviction and purge publish a new
-  table; a pinned one keeps its pages alive until its frame completes.
+  table; a pinned one keeps its pages alive until its frame completes. `TextureLibrary.pin()` records nothing;
+  once the plan exists `recordUse(plan.used, of: table)` marks the ids of the used slots as most recently used
+  and as what `purge(.unused)` keeps, read against the pinned table (`TextureTable.ids`), not a later one. A
+  frame that is refused records no use.
 - **Accounting (E-MEM-1).** Bytes are `MTLTexture.allocatedSize`, counted from admission (before the upload) until
   release; a load that does not fit evicts least-recently-used residents, or throws `textureOverBudget` and evicts
   nothing. The registry keeps a file source's URL only, never a `.bytes` payload.

@@ -14,12 +14,15 @@ struct TextureTable: Sendable {
     /// Resident textures by slot; `nil` for a known id that is pending, evicted or failed.
     let slots: [ResidentTexture?]
     let index: [TextureID: Int]
+    /// The id of each slot: how a frame's used slots are read back against the table it pinned (E-BATCH-6).
+    let ids: [TextureID]
 
-    static let empty = TextureTable(slots: [], index: [:])
+    static let empty = TextureTable(slots: [], index: [:], ids: [])
 
-    init(slots: [ResidentTexture?], index: [TextureID: Int]) {
+    init(slots: [ResidentTexture?], index: [TextureID: Int], ids: [TextureID]) {
         self.slots = slots
         self.index = index
+        self.ids = ids
     }
 
     /// Known ids in name order, so slot numbers do not depend on dictionary order.
@@ -35,19 +38,45 @@ struct TextureTable: Sendable {
                 slots.append(nil)
             }
         }
-        self.init(slots: slots, index: index)
+        self.init(slots: slots, index: index, ids: ids)
     }
 
     enum Lookup {
         case unknown
-        case nonResident
+        case nonResident(slot: Int)
         case resident(slot: Int, ResidentTexture)
     }
 
     func lookup(_ id: TextureID) -> Lookup {
         guard let slot = index[id] else { return .unknown }
-        guard let resident = slots[slot] else { return .nonResident }
+        guard let resident = slots[slot] else { return .nonResident(slot: slot) }
         return .resident(slot: slot, resident)
+    }
+}
+
+/// The slots of one `TextureTable` a frame named: a bit per slot, so recording a use costs no hash and no
+/// allocation per quad (E-BATCH-6). It means something only beside the table it was made for.
+struct SlotSet: Sendable, Equatable {
+    private(set) var words: [UInt64]
+
+    /// An empty set over `count` slots.
+    init(count: Int) {
+        words = [UInt64](repeating: 0, count: (max(count, 0) + 63) / 64)
+    }
+
+    /// Adds `slot`; one outside the table is ignored.
+    mutating func insert(_ slot: Int) {
+        guard slot >= 0, slot / 64 < words.count else { return }
+        words[slot / 64] |= 1 << UInt64(slot % 64)
+    }
+
+    func contains(_ slot: Int) -> Bool {
+        slot >= 0 && slot / 64 < words.count && words[slot / 64] & (1 << UInt64(slot % 64)) != 0
+    }
+
+    /// The slots in the set, ascending.
+    var slots: [Int] {
+        (0..<words.count * 64).filter(contains)
     }
 }
 
@@ -97,8 +126,8 @@ struct TextureRegistry: Sendable {
     private(set) var table = TextureTable.empty
     /// How often a new table was published; a frame never publishes (challenge 5).
     private(set) var publishes = 0
-    /// The ids the last pinned frame named; `purge(.unused)` keeps them.
-    private(set) var lastPinned = Set<TextureID>()
+    /// The ids the last planned frame named; `purge(.unused)` keeps them.
+    private(set) var lastUsed = Set<TextureID>()
     private var reserved: [UInt64: Int] = [:]
     private var clock: UInt64 = 0
 
@@ -211,14 +240,17 @@ struct TextureRegistry: Sendable {
         publish()
     }
 
-    /// The table a frame reads, recording that it named `ids` (LRU use) without publishing anything.
-    mutating func pin(naming ids: Set<TextureID>) -> TextureTable {
+    /// Records that a frame planned against `table` named the slots in `used`: their ids are the most recently
+    /// used (LRU) and what `purge(.unused)` keeps. The slots are read against `table`, the one the frame pinned,
+    /// so a table published since does not move them to other ids. Publishes nothing.
+    mutating func recordUse(_ used: SlotSet, of table: TextureTable) {
         let now = tick()
-        for id in ids where entries[id] != nil {
+        lastUsed.removeAll(keepingCapacity: true)
+        for slot in used.slots where slot < table.ids.count {
+            let id = table.ids[slot]
+            lastUsed.insert(id)
             entries[id]?.lastUse = now
         }
-        lastPinned = ids
-        return table
     }
 
     enum PurgeLevel {
@@ -226,13 +258,13 @@ struct TextureRegistry: Sendable {
         case all
     }
 
-    /// Evicts every resident (`all`), or every resident the last pinned frame did not name (`unused`).
+    /// Evicts every resident (`all`), or every resident the last planned frame did not name (`unused`).
     /// Returns the bytes released.
     mutating func purge(_ level: PurgeLevel) -> Int {
         let before = bytes
         let victims = entries.compactMap { id, entry -> TextureID? in
             guard case .resident = entry.state else { return nil }
-            return level == .all || !lastPinned.contains(id) ? id : nil
+            return level == .all || !lastUsed.contains(id) ? id : nil
         }
         for id in victims {
             evict(id)

@@ -23,6 +23,37 @@ extension FramePlan {
 
     /// The index of each draw's first vertex in `vertices`.
     var firstVertices: [Int] { draws.indices.map { $0 * FramePlan.verticesPerQuad } }
+
+    /// The ids the plan marked used, read against the table it was built from.
+    var usedIDs: Set<TextureID> { Set(used.slots.map { table.ids[$0] }) }
+}
+
+extension TextureTable {
+    /// The slots of the ids this table knows among `ids`.
+    func slots(of ids: Set<TextureID>) -> SlotSet {
+        var set = SlotSet(count: slots.count)
+        for id in ids {
+            if let slot = index[id] { set.insert(slot) }
+        }
+        return set
+    }
+}
+
+/// A pin that also records a use of `ids`, as a frame naming them does once its plan is built: the form the
+/// library and registry tests written before HE-6 use.
+extension TextureLibrary {
+    func pin(naming ids: Set<TextureID>) -> TextureTable {
+        let table = pin()
+        recordUse(table.slots(of: ids), of: table)
+        return table
+    }
+}
+
+extension TextureRegistry {
+    mutating func pin(naming ids: Set<TextureID>) -> TextureTable {
+        recordUse(table.slots(of: ids), of: table)
+        return table
+    }
 }
 
 extension FramePlan.Draw {

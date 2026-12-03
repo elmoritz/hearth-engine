@@ -39,6 +39,7 @@ public struct SpriteOrder: Sendable, Hashable, Comparable {
         var order = [Int]()
         order.reserveCapacity(sprites.count)
         var keyed = [(key: SpriteOrder, index: Int)]()
+        keyed.reserveCapacity(sprites.count)
         for (index, sprite) in sprites.enumerated() {
             guard let key = sprite.order else {
                 order.append(index)
@@ -51,16 +52,43 @@ public struct SpriteOrder: Sendable, Hashable, Comparable {
         }
         if tieBreak {
             // Equal keys sort by index, so the pair reported is the same however the sort moves them.
-            keyed.sort { $0.key != $1.key ? $0.key < $1.key : $0.index < $1.index }
+            sort(&keyed) { $0.key != $1.key ? $0.key < $1.key : $0.index < $1.index }
             for (earlier, later) in zip(keyed, keyed.dropFirst()) where earlier.key == later.key {
                 throw .invalidSprite(index: later.index, .duplicateOrder(of: earlier.index))
             }
         } else {
-            keyed.sort { a, b in
+            sort(&keyed) { a, b in
                 (a.key.band, a.key.depth, a.index) < (b.key.band, b.key.depth, b.index)
             }
         }
         order.append(contentsOf: keyed.lazy.map(\.index))
         return order
+    }
+
+    private typealias Keyed = (key: SpriteOrder, index: Int)
+
+    /// Sorts in place, ascending by `precedes`, a strict total order (so that stability is not a question). A heap
+    /// sort: the standard library's sort allocates a number of buffers that grows with the count, and a frame
+    /// allocates per frame only (E-BATCH-6).
+    private static func sort(_ items: inout [Keyed], by precedes: (Keyed, Keyed) -> Bool) {
+        func sift(_ start: Int, below end: Int) {
+            var root = start
+            while 2 * root + 1 < end {
+                var child = 2 * root + 1
+                if child + 1 < end, precedes(items[child], items[child + 1]) {
+                    child += 1
+                }
+                guard precedes(items[root], items[child]) else { return }
+                items.swapAt(root, child)
+                root = child
+            }
+        }
+        for start in stride(from: items.count / 2 - 1, through: 0, by: -1) {
+            sift(start, below: items.count)
+        }
+        for end in stride(from: items.count - 1, to: 0, by: -1) {
+            items.swapAt(0, end)
+            sift(0, below: end)
+        }
     }
 }

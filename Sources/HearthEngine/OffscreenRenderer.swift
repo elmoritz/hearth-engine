@@ -86,9 +86,11 @@ public final class OffscreenRenderer {
     }
 
     func plan(_ frame: FrameDescription, target: RenderTarget, options: RenderOptions = RenderOptions()) throws(EngineError) -> FramePlan {
-        let table = textures.pin(naming: FramePlan.named(frame))
-        return try FramePlan(
+        let table = textures.pin()
+        let plan = try FramePlan(
             frame: frame, target: target, options: options, maxTextureSide: backend.capabilities.maxTextureSide,
             table: table)
+        textures.recordUse(plan.used, of: table)
+        return plan
     }
 }

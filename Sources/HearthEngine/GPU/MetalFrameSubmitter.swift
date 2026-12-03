@@ -43,9 +43,10 @@ final class MetalFrameSubmitter: FrameSubmitter {
         }
         let texture = metal.drawable.texture
         let target = RenderTarget(width: texture.width, height: texture.height, format: MetalFrameSubmitter.drawableFormat)
+        let table = textures.pin()
         let plan = try FramePlan(
-            frame: frame, target: target, options: options, maxTextureSide: maxTextureSide,
-            table: textures.pin(naming: FramePlan.named(frame)))
+            frame: frame, target: target, options: options, maxTextureSide: maxTextureSide, table: table)
+        textures.recordUse(plan.used, of: table)
         let slot = next % ring.count
         let instances = try instanceBuffer(for: plan, slot: slot)
         let queue = self.queue
