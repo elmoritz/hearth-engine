@@ -16,7 +16,7 @@ what and when; they point here for the rules, so a rule is written once.
 | `scripts/catalogue.py` | The catalogue as data: a ticket's ids, its **brief**, and the id-to-test **trace** |
 | `scripts/gate` | The only way to build and test. `fast` for the implementer's loop, `full` as the proof |
 | `scripts/lint.py` | The catalogue's "a lint fails on ..." rules, with `// lint:allow <rule> - <why>` |
-| `scripts/mutate.py` | Mutation check over the changed lines: would a test notice? |
+| `scripts/mutate.py` | Mutation check over the changed lines: would a test notice? When its unmutated run is red it names the tests that failed and the gate keeps the whole output in `<run>/mutation-baseline.log` (E-GATE-2) |
 | `scripts/perf.py` | Probes against `docs/perf/baseline.json`: a tripwire on the Mac, not the device budgets |
 | `scripts/land.sh` | Fast-forwards `main` to an approved branch and pushes it |
 | `scripts/loop-close.sh` | Posts the review, lands, and ships a ticket or leaves it waiting for the owner; a failed ticket write that left the ticket in its end state counts as done |
