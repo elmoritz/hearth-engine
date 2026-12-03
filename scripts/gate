@@ -281,11 +281,11 @@ def receipt_note(code, out, ticket):
     return "FAIL", error or "exit %s" % code, lines, unapproved
 
 
-def step_receipt(r):
-    """E-PROOF-2: every run that ran the tests leaves RUN_DIR/receipt.json, written by the harness from the test
-    step's results; with --ticket the harness's done-check on it decides the step."""
+def step_receipt(r, binary):
+    """E-PROOF-2: every run that ran the tests leaves RUN_DIR/receipt.json, written by the harness (`binary`,
+    None when the build left none) from the test step's results; with --ticket the harness's done-check on it
+    decides the step."""
     t = time.time()
-    binary = harness_binary()
     if not binary:
         r.note("receipt", "FAIL", "the build left no hearth-harness to write the receipt with")
         return
@@ -686,6 +686,17 @@ def idle(r):
     return 1 if red else 0
 
 
+def after_build(tier):
+    """The steps of a tier that need the build, in order: what a failed build skips."""
+    return [s for s in (STEPS_FULL if tier == "full" else STEPS_FAST) if s not in ("lint", "selftest", "build")]
+
+
+def after_red_tests(tier):
+    """What a failed test step skips: the steps after the build but the test step itself and the two that read
+    its results whatever they are, trace and receipt (a red run leaves its receipt too, E-PROOF-2)."""
+    return [s for s in after_build(tier) if s not in ("test", "trace", "receipt")]
+
+
 def steps(r, tier, gpu):
     """The steps of a fast or full run, in order. -> 0, or 3 when the infrastructure cannot run them."""
     code = 0
@@ -703,21 +714,20 @@ def steps(r, tier, gpu):
         built = step_build(r)
         if built == "infra":
             code = 3
-        later = [s for s in (STEPS_FULL if tier == "full" else STEPS_FAST) if s not in ("lint", "selftest", "build")]
         if built is True:
             green = step_test(r)
             step_trace(r)
             # A run that ran the tests leaves its receipt, green or red (E-PROOF-2).
-            step_receipt(r)
+            step_receipt(r, harness_binary())
             if tier == "full":
                 if green:
                     for fn in (step_validation, step_repeat, step_tsan, step_ios, step_diffcov, step_mutation, step_perf):
                         fn(r)
                 else:
-                    for s in later[3:]:
+                    for s in after_red_tests(tier):
                         r.note(s, "skip", "the test step failed")
         elif built is False:
-            for s in later:
+            for s in after_build(tier):
                 r.note(s, "skip", "the build failed")
     return code
 
@@ -840,6 +850,13 @@ def self_test():
         ("the receipt step runs after trace in both tiers, before anything the test step's failure skips",
          STEPS_FAST[-2:] == ["trace", "receipt"] and STEPS_FULL[STEPS_FULL.index("trace") + 1] == "receipt"
          and STEPS_FULL.index("receipt") == 5),
+        ("a red test step of a full run skips exactly validation to perf: trace and receipt still run",
+         after_red_tests("full") == ["validation", "repeat", "tsan", "ios", "diffcov", "mutation", "perf"]
+         and after_red_tests("full") == STEPS_FULL[STEPS_FULL.index("receipt") + 1:]
+         and not {"test", "trace", "receipt"} & set(after_red_tests("full"))),
+        ("a failed build skips test, trace, receipt and everything after; a fast run has nothing after its receipt",
+         after_build("full") == STEPS_FULL[STEPS_FULL.index("test"):] and after_build("fast") == ["test", "trace", "receipt"]
+         and after_red_tests("fast") == []),
         ("the receipt command hands the harness the results, the receipt, the commit, the references and the ids",
          receipt_command("/b/hearth-harness", "/runs/r1", "abc123", "clean", ["E-HAR-1", "E-HAR-5"])
          == ["/b/hearth-harness", "verify", "--results", "/runs/r1/results.json", "--receipt", "/runs/r1/receipt.json",
@@ -893,6 +910,20 @@ def self_test():
             f.write("E-HAR-1 local\nE-QUAL-7 device\n\nE-HAR-5\n")
         checks.append(("a ticket's local ids are what its receipt must show; device ids and a missing file give none",
                        local_ids(ids_file) == ["E-HAR-1", "E-HAR-5"] and local_ids(os.path.join(tmp, "absent.txt")) == []))
+
+        class Noted:
+            """A run that keeps what a step notes instead of printing it."""
+            def __init__(self, run_dir):
+                self.dir, self.ticket, self.results, self.summary, self.notes = run_dir, None, {}, {}, []
+
+            def note(self, *said):
+                self.notes.append(said)
+        bare = Noted(os.path.join(tmp, "bare"))
+        os.makedirs(bare.dir)
+        step_receipt(bare, None)
+        checks.append(("a build that left no harness fails the receipt step, and nothing is written or recorded for it",
+                       bare.notes == [("receipt", "FAIL", "the build left no hearth-harness to write the receipt with")]
+                       and os.listdir(bare.dir) == [] and bare.summary == {}))
 
         def mk(exit_code, **kv):
             d = tempfile.mkdtemp(dir=tmp)

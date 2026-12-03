@@ -15,12 +15,15 @@ import Testing
         #expect(gate.contains("STEPS_FULL = [\"lint\", \"selftest\", \"build\", \"test\", \"trace\", \"receipt\", \"validation\","))
         let steps = try #require(gate.range(of: "def steps(r, tier, gpu):"))
         let trace = try #require(gate.range(of: "step_trace(r)", range: steps.upperBound..<gate.endIndex))
-        let receipt = try #require(gate.range(of: "step_receipt(r)", range: trace.upperBound..<gate.endIndex))
+        let receipt = try #require(gate.range(of: "step_receipt(r, harness_binary())", range: trace.upperBound..<gate.endIndex))
         let full = try #require(gate.range(of: "if tier == \"full\":", range: trace.upperBound..<gate.endIndex))
         // Before the branch on the tier and on a green test step: a fast run and a red run leave one too.
         #expect(receipt.lowerBound < full.lowerBound)
+        // What a red test step skips is the list the self-test pins, and the receipt is not in it.
+        let skipped = try #require(gate.range(of: "for s in after_red_tests(tier):", range: full.upperBound..<gate.endIndex))
+        #expect(gate[skipped.upperBound...].hasPrefix("\n                        r.note(s, \"skip\", \"the test step failed\")"))
         // The receipt is the harness's, the ids are the ticket's, and a rejection fails a ticket's run.
-        let step = try #require(gate.range(of: "def step_receipt(r):"))
+        let step = try #require(gate.range(of: "def step_receipt(r, binary):"))
         let end = try #require(gate.range(of: "\n\n\n", range: step.upperBound..<gate.endIndex))
         let body = gate[step.upperBound..<end.lowerBound]
         #expect(body.contains("receipt_command(binary, r.dir, r.head, r.tree, ids)"))
@@ -32,6 +35,8 @@ import Testing
                     "a rejected receipt warns on a run without a ticket",
                     "a receipt that could not be written fails with or without a ticket",
                     "a harness that printed no object fails and shows what it printed",
+                    "a red test step of a full run skips exactly validation to perf: trace and receipt still run",
+                    "a build that left no harness fails the receipt step, and nothing is written or recorded for it",
                     "the receipt command never requires approval: a candidate lands and waits"] {
             #expect(gate.contains("(\"\(row)\""), "\(row)")
         }
