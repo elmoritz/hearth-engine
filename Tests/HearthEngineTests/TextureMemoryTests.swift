@@ -421,6 +421,82 @@ import Testing
         #expect(Self.replaceVerdict([.max, .max, .max, .max, .max, 0]) == .outside)
     }
 
+    @Test func `E-TEX-11 a climb behind a dip and its recovery is outside the limit`() {
+        let mib = Self.mib
+        // `each` bytes more in every reading after replace 5, with one dip of `dip` at replace 50 recovered at 51.
+        let climb = { (each: Int64, dip: Int64) -> [UInt64] in
+            var changes = Dictionary(uniqueKeysWithValues: (6...100).map { ($0, each) })
+            changes[50] = each - dip
+            changes[51] = each + dip
+            return Self.series(20 * mib, changes: changes)
+        }
+        // HE-77: 2.9 MiB of leak by replace 100, and a 2 MiB dip whose recovery is a rise of 2.03 MiB between two
+        // consecutive readings. Set aside as a step it would leave 0.87 MiB, within half the limit.
+        let leaking = climb(32_010, Int64(2 * mib))
+        #expect(leaking[99] - leaking[4] == 3_040_950 && leaking[50] - leaking[49] == 2 * mib + 32_010)
+        #expect(Self.replaceVerdict(leaking) == .outside)
+        // The most a recovery could hide: one of exactly twice the limit beside 4.89 MiB of climb.
+        let most = climb(54_000, Int64(4 * mib) - 54_000)
+        #expect(most[99] - most[4] == 5_130_000 && most[50] - most[49] == 4 * mib)
+        #expect(Self.replaceVerdict(most) == .outside)
+        // It is the climb that is refused, not the dip: the same dip on a flat series, and on a climb at the limit.
+        #expect(Self.replaceVerdict(climb(0, Int64(2 * mib))) == .flat)
+        #expect(Self.replaceVerdict(climb(22_075, Int64(2 * mib))) == .flat)
+        #expect(Self.replaceVerdict(climb(22_076, Int64(2 * mib))) == .outside)
+    }
+
+    @Test func `E-TEX-11 a rise is measured from the highest reading since the baseline`() {
+        let mib = Self.mib
+        let half = Int64(mib / 2)
+        let verdict = { (changes: [Int: Int64]) in Self.replaceVerdict(Self.series(20 * mib, changes: changes)) }
+        // A dip and its recovery are not a rise: alone they are flat, and beside a step the step is the one named.
+        #expect(verdict([50: -4 * half, 51: 4 * half]) == .flat)
+        #expect(verdict([30: 6 * half, 50: -4 * half, 51: 4 * half]) == .step(replace: 30, bytes: 3 * mib))
+        #expect(verdict([30: 5 * half, 50: -6 * half, 51: 6 * half]) == .step(replace: 30, bytes: 5 * mib / 2))
+        // A recovery to exactly the high adds nothing; one that ends above it adds what is above it.
+        #expect(verdict([30: -2 * half, 50: 2 * half, 70: 6 * half]) == .step(replace: 70, bytes: 3 * mib))
+        #expect(verdict([30: 6 * half, 50: -2 * half, 51: 4 * half]) == .step(replace: 30, bytes: 3 * mib))
+        #expect(verdict([30: 6 * half, 50: -2 * half, 51: 4 * half + 1]) == .outside)
+        // Two rises of 1.5 MiB with a dip between them are two rises, though the second reads as one jump of 2.5.
+        #expect(verdict([30: 3 * half, 40: -2 * half, 50: 5 * half]) == .outside)
+        // A jump after a fall counts from the high: the fall is not part of the step, and the bound of twice the
+        // limit is on what is above the high.
+        #expect(verdict([30: -2 * half, 50: 7 * half]) == .step(replace: 50, bytes: 5 * mib / 2))
+        #expect(verdict([30: -2 * half, 50: 10 * half]) == .step(replace: 50, bytes: 4 * mib))
+        #expect(verdict([30: -2 * half, 50: 10 * half + 1]) == .outside)
+        // A step inside a dip: what the recovery adds above the step is held to half the limit like any other rise.
+        #expect(verdict([6: -2 * half, 50: 6 * half, 100: 2 * half]) == .step(replace: 50, bytes: 2 * mib))
+        #expect(verdict([6: -2 * half, 50: 6 * half, 100: 2 * half + 1]) == .outside)
+        // The high starts at the reading after replace 5: a warm-up reading above it hides no later step.
+        let warm: [UInt64] = Array(repeating: 30 * mib, count: 4) + (5...100).map { 20 * mib + ($0 >= 50 ? 3 * mib : 0) }
+        #expect(Self.replaceVerdict(warm) == .step(replace: 50, bytes: 3 * mib))
+    }
+
+    @Test func `E-TEX-11 property a climb with one dip and its recovery is outside the limit`() {
+        let mib = Self.mib
+        var generator = SplitMix64(seed: 0x4845_3737)
+        for _ in 0..<1000 {
+            let baseline = UInt64.random(in: 8 * mib...600 * mib, using: &generator)
+            let limit = Self.footprintLimit(baseline)
+            // One dip of up to twice the limit, 1 to 8 readings long, anywhere after the baseline, recovered in full.
+            let dip = UInt64.random(in: 1...2 * limit, using: &generator)
+            let length = Int.random(in: 1...8, using: &generator)
+            let from = Int.random(in: 6...100 - length, using: &generator)
+            let dipped = { (each: UInt64) -> [UInt64] in
+                (1...100).map { (replace: Int) -> UInt64 in
+                    let climbed = baseline + UInt64(max(0, replace - 5)) * each
+                    return (from..<from + length).contains(replace) ? climbed - dip : climbed
+                }
+            }
+            // On a uniform climb past the limit the recovery excuses nothing.
+            let leak = UInt64.random(in: limit / 95 + 1...limit / 30, using: &generator)
+            #expect(Self.replaceVerdict(dipped(leak)) == .outside)
+            // The control: the same dip on a climb the limit accepts is flat.
+            let creep = UInt64.random(in: 0...limit / 95, using: &generator)
+            #expect(Self.replaceVerdict(dipped(creep)) == .flat)
+        }
+    }
+
     @Test func `E-TEX-11 the footprint limit is the one E-MEM-2 applies`() {
         let mib = Self.mib
         for base in [0, 1, 20 * mib, 100 * mib - 50, 100 * mib, 100 * mib + 49, 100 * mib + 50, 500 * mib] as [UInt64] {
