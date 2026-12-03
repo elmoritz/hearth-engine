@@ -409,15 +409,19 @@ def step_mutation(r):
         r.note("mutation", "skip", "no --base")
         return
     t = time.time()
-    out_json = os.path.join(r.dir, "mutation.json")
-    # E-GATE-2: a red unmutated baseline leaves its whole output in the run directory.
-    code, out = sh([sys.executable, "-I", os.path.join(ROOT, "scripts", "mutate.py"), "--base", r.base, "--out", out_json,
-                    "--baseline-out", os.path.join(r.dir, "mutation-baseline.log"),
-                    "--max", os.environ.get("GATE_MUTANTS", "24"), "--seconds", os.environ.get("GATE_MUTATION_SECONDS", "600")],
-                   r.log("mutation"), timeout=7200)
+    code, out = sh(mutation_command(r.base, r.dir, os.environ), r.log("mutation"), timeout=7200)
     status, detail, lines, surv = mutation_note(code, out)
     r.summary["survivors"] = surv
     r.note("mutation", status, detail, lines, time.time() - t)
+
+
+def mutation_command(base, run_dir, env):
+    """The mutate.py call of the mutation step. E-GATE-2: `--baseline-out` names a file in the run directory, so
+    a red unmutated baseline leaves its whole output beside the step's own log."""
+    return [sys.executable, "-I", os.path.join(ROOT, "scripts", "mutate.py"), "--base", base,
+            "--out", os.path.join(run_dir, "mutation.json"),
+            "--baseline-out", os.path.join(run_dir, "mutation-baseline.log"),
+            "--max", env.get("GATE_MUTANTS", "24"), "--seconds", env.get("GATE_MUTATION_SECONDS", "600")]
 
 
 def mutation_note(code, out):
@@ -712,6 +716,8 @@ def covers(run_dir, rev, ticket, changed=None):
 
 def self_test():
     import tempfile
+    # The argument that follows an option in a command, or None when the option is not there or is last.
+    after = lambda cmd, option: dict(zip(cmd, cmd[1:])).get(option)
     checks = [
         ("docs are docs-only", bool(DOCS_ONLY.search("docs/process/README.md")) and bool(DOCS_ONLY.search("CLAUDE.md"))
          and bool(DOCS_ONLY.search(".claude/agents/x.md"))),
@@ -744,7 +750,17 @@ def self_test():
              ["SURVIVED a.swift:1 [x] `a` -> `b`"], ["SURVIVED a.swift:1 [x] `a` -> `b`"])),
         ("no survivors is ok with no lines", mutation_note(0, "mutation: 1 of 1 possible mutants run (1 planned, 9s): 1 killed, 0 survived, 0 invalid\n")
          == ("ok", "1 of 1 possible mutants run (1 planned, 9s): 1 killed, 0 survived, 0 invalid", [], [])),
-        ("no banner means not validated",validation_messages("Test passed\n") == ([], set())),
+        ("the mutation step keeps a red baseline in the run directory", after(
+            mutation_command("abc123", "/runs/r1", {}), "--baseline-out") == "/runs/r1/mutation-baseline.log"),
+        ("the mutation step's command is mutate.py over the base with its results in the run directory",
+         mutation_command("abc123", "/runs/r1", {})[1:3] == ["-I", os.path.join(ROOT, "scripts", "mutate.py")]
+         and after(mutation_command("abc123", "/runs/r1", {}), "--base") == "abc123"
+         and after(mutation_command("abc123", "/runs/r1", {}), "--out") == "/runs/r1/mutation.json"),
+        ("the mutation step's limits are 24 mutants and 600 seconds unless the environment says",
+         [after(mutation_command("b", "/r", {}), o) for o in ("--max", "--seconds")] == ["24", "600"]
+         and [after(mutation_command("b", "/r", {"GATE_MUTANTS": "3", "GATE_MUTATION_SECONDS": "60"}), o)
+              for o in ("--max", "--seconds")] == ["3", "60"]),
+        ("no banner means not validated", validation_messages("Test passed\n") == ([], set())),
         ("the GPU banner alone is not the API layer", validation_messages("x Metal GPU Validation Enabled\n") == ([], {"GPU"})),
         ("the API banner alone is not shader validation", validation_messages("x Metal API Validation Enabled\n") == ([], {"API"})),
         ("validation messages are counted", validation_messages(
