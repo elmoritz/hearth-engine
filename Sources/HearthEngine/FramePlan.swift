@@ -1,7 +1,7 @@
 import Foundation
 
-/// A validated frame, ready for any GPU back end: what to clear with, the vertices and one draw per visible quad,
-/// opaque draws first.
+/// A validated frame, ready for any GPU back end: what to clear with, one draw per visible quad or layer in draw
+/// order, opaque draws first, and the batches that draw them instanced (E-BATCH-1).
 ///
 /// Building a plan is pure, so every refusal (target size, format, a quad that is not finite, a sprite's layer
 /// drawn where no `Float` reaches, a missing texture or region) is decided on the CPU, before a Metal call exists that validation could object to. A plan reads one
@@ -17,7 +17,7 @@ struct FramePlan {
             slot: 0, TexturedDraw(clampMin: .zero, clampMax: .one, lod: 0, linear: false, multiplyAlpha: false))
     }
 
-    /// Per-draw sampling data (per instance once quads are batched, #6): one textured path for every texture.
+    /// How a textured draw samples: one textured path for every texture, carried per instance.
     struct TexturedDraw: Equatable {
         /// The uv rectangle sampling is clamped to: the region inset by half a texel of the coarsest level read.
         var clampMin: SIMD2<Float>
@@ -28,8 +28,8 @@ struct FramePlan {
         var multiplyAlpha: Bool
     }
 
-    /// What a draw does to its source's colour before it is blended, in linear light (E-BLEND-2, -3, -5, -7):
-    /// per-draw data today, per instance once quads are batched (#6). The shader's `shade` reads it in this
+    /// What a draw does to its source's colour before it is blended, in linear light (E-BLEND-2, -3, -5, -7),
+    /// carried per instance. The shader's `shade` reads it in this
     /// order: a glow drops its alpha; a silhouette becomes `flat * alpha`, anything else moves toward its
     /// luminance by `desaturate`; the result is multiplied by `multiplier` on all four channels.
     struct Shading: Equatable {
@@ -69,22 +69,115 @@ struct FramePlan {
         return shading
     }
 
+    /// What one visible quad or layer draws. Its place is `places` at the same index.
     struct Draw: Equatable {
-        /// Index of the first of this quad's six vertices.
-        var firstVertex: Int
         var source: Source
         var blend: Quad.Blend
         var shading = Shading.identity
     }
 
-    /// Floats per vertex: position x, y in target pixels, then texture u, v.
-    static let floatsPerVertex = 4
-    static let verticesPerQuad = 6
+    /// Where a draw lands: its four corners in target pixels, as they are rasterised, and the uv rectangle
+    /// (u0, v0, u1, v1) whose corners stay with them. Corners, not an origin and two edges: these are the
+    /// `Float`s `SpriteTransform` produced, and rebuilding the far corner in the shader could move it by an ulp.
+    struct Placement: Equatable {
+        var topLeft: SIMD2<Float>
+        var topRight: SIMD2<Float>
+        var bottomLeft: SIMD2<Float>
+        var bottomRight: SIMD2<Float>
+        var uv: SIMD4<Float>
+    }
+
+    /// One instanced draw: a run of draws of one blend whose textures fit the bound set (D15).
+    struct Batch: Equatable {
+        var draws: Range<Int>
+        var blend: Quad.Blend
+        /// The table slots of the pages the batch binds, in the order first used: a draw's slot index is its
+        /// page's place here.
+        var textures: [Int]
+
+        /// A batch with a page uses the textured stage, where a colour draws as its colour; one without, the solid.
+        var stage: PipelineKey.Stage { textures.isEmpty ? .solid : .textured }
+    }
+
+    /// The draws of one sprite, in draw order: what a frame report needs to name a draw's sprite (#27). The range
+    /// is empty for a sprite with nothing to draw.
+    struct SpriteSpan: Equatable {
+        /// The sprite's index in `FrameDescription.sprites`.
+        var sprite: Int
+        var draws: Range<Int>
+    }
+
+    /// The length of the shader's texture array, and so the most pages one draw can bind (D15). Provisional: the
+    /// floor device fixes it (D-BATCH-1).
+    static let textureSetCapacity = 16
+    static let verticesPerInstance = 6
+
+    /// One draw as the shader reads it (`Instance` in `Quad.metal`): 128 bytes. `layer` is D15's array-layer
+    /// byte; `mask` and `reserved` are D24's room for a mask slot and a per-instance colour. All three are 0 and
+    /// nothing reads them.
+    struct Instance: Equatable {
+        static let linear: UInt8 = 1
+        static let multiplyAlpha: UInt8 = 2
+        static let silhouette: UInt8 = 4
+        static let glow: UInt8 = 8
+        static let textured: UInt8 = 16
+
+        var topLeft: SIMD2<Float>
+        var topRight: SIMD2<Float>
+        var bottomLeft: SIMD2<Float>
+        var bottomRight: SIMD2<Float>
+        var uv: SIMD4<Float>
+        /// The clamp rectangle: minimum u, v, then maximum u, v.
+        var clamp = SIMD4<Float>(0, 0, 1, 1)
+        var multiplier: SIMD4<Float>
+        var flat: SIMD4<Float>
+        /// The source of an instance without a texture, as the scene holds it.
+        var color = SIMD4<Float>.zero
+        var lod: Float = 0
+        var desaturate: Float
+        /// The index into the batch's bound set.
+        var slot: UInt8 = 0
+        var layer: UInt8 = 0
+        var flags: UInt8 = 0
+        var mask: UInt8 = 0
+        var reserved: UInt32 = 0
+
+        init(_ draw: Draw, _ place: Placement, slot: UInt8) {
+            topLeft = place.topLeft
+            topRight = place.topRight
+            bottomLeft = place.bottomLeft
+            bottomRight = place.bottomRight
+            uv = place.uv
+            multiplier = draw.shading.multiplier
+            flat = draw.shading.flat
+            desaturate = draw.shading.desaturate
+            if draw.shading.silhouette { flags |= Instance.silhouette }
+            if draw.shading.glow { flags |= Instance.glow }
+            switch draw.source {
+            case .color(let value):
+                color = ColorPipeline.sceneColor(value)
+            case .texture(_, let textured):
+                self.slot = slot
+                clamp = SIMD4(textured.clampMin.x, textured.clampMin.y, textured.clampMax.x, textured.clampMax.y)
+                lod = textured.lod
+                flags |= Instance.textured
+                if textured.linear { flags |= Instance.linear }
+                if textured.multiplyAlpha { flags |= Instance.multiplyAlpha }
+            }
+        }
+    }
 
     let table: TextureTable
     var clearColor: RGBA8
-    var vertices: [Float] = []
+    /// One per visible quad or layer, in draw order; `places` runs beside it.
     var draws: [Draw] = []
+    var places: [Placement] = []
+    /// The instanced draws, in order: a partition of `draws`.
+    var batches: [Batch] = []
+    /// One per sprite of the frame, in draw order.
+    var sprites: [SpriteSpan] = []
+    /// Whether an instance carries its slot index. Off only in E-BATCH-4's control.
+    let slotIndexed: Bool
     /// Known textures the frame named that were not resident, in the order first named. The frame loop (#9)
     /// decides whether to load them.
     var nonResident: [TextureID] = []
@@ -125,6 +218,7 @@ struct FramePlan {
         self.table = table
         clearColor = frame.clearColor
         output = options.controls.outputEncode ? ColorPipeline.output : .identity
+        slotIndexed = options.controls.slotIndex
         var blended = false
         for (index, quad) in frame.quads.enumerated() {
             let rect = quad.rect
@@ -148,6 +242,8 @@ struct FramePlan {
             } catch {
                 throw .invalidSprite(index: index, error)
             }
+            let first = draws.count
+            defer { sprites.append(SpriteSpan(sprite: index, draws: first..<draws.count)) }
             guard sprite.rect.width > 0, sprite.rect.height > 0 else { continue }
             for (position, layer) in layers.enumerated() {
                 // The layer's pose and the instance's mirror move the corners of its quad and nothing else: the
@@ -166,6 +262,74 @@ struct FramePlan {
                 try append(layer.fill, sprite.rect, style, options)
             }
         }
+        batches = FramePlan.batches(
+            of: draws, limit: options.controls.batchTextures, instancesPerDraw: options.controls.instancesPerDraw)
+    }
+
+    /// The instanced draws of `draws`: maximal runs, in order, of one blend whose pages fit a set of `limit`
+    /// (E-BATCH-1, -5). A run ends where the blend changes, where a draw needs a page that would be one more
+    /// than the limit, or after `instancesPerDraw` draws. A function of the draws in their order and of nothing
+    /// else, so the split does not depend on slot numbers or on how the frame was submitted. `limit` is clamped
+    /// to `1...textureSetCapacity`, `instancesPerDraw` to at least 1.
+    static func batches(of draws: [Draw], limit: Int, instancesPerDraw: Int = .max) -> [Batch] {
+        let limit = min(max(limit, 1), textureSetCapacity)
+        let length = max(instancesPerDraw, 1)
+        var batches = [Batch]()
+        var start = 0
+        var set = [Int]()
+        for (index, draw) in draws.enumerated() {
+            var page: Int?
+            if case .texture(let slot, _) = draw.source, !set.contains(slot) {
+                page = slot
+            }
+            if index > start {
+                let overflows = page != nil && set.count == limit
+                if overflows || draw.blend != draws[start].blend || index - start == length {
+                    batches.append(Batch(draws: start..<index, blend: draws[start].blend, textures: set))
+                    start = index
+                    set.removeAll(keepingCapacity: true)
+                    if case .texture(let slot, _) = draw.source {
+                        page = slot
+                    }
+                }
+            }
+            if let page {
+                set.append(page)
+            }
+        }
+        if start < draws.count {
+            batches.append(Batch(draws: start..<draws.count, blend: draws[start].blend, textures: set))
+        }
+        return batches
+    }
+
+    /// The bytes `write(to:)` needs.
+    var instanceBytes: Int { draws.count * MemoryLayout<Instance>.stride }
+
+    /// Writes every draw as an `Instance`, in draw order, each with its place in its batch's set. `memory` holds
+    /// at least `instanceBytes`; a shorter one is left as it is.
+    func write(to memory: UnsafeMutableRawBufferPointer) {
+        guard memory.count >= instanceBytes else { return }
+        for batch in batches {
+            for index in batch.draws {
+                memory.storeBytes(
+                    of: instance(index, in: batch), toByteOffset: index * MemoryLayout<Instance>.stride, as: Instance.self)
+            }
+        }
+    }
+
+    /// Draw `index` as the shader reads it inside `batch`.
+    func instance(_ index: Int, in batch: Batch) -> Instance {
+        var slot = 0
+        if slotIndexed, case .texture(let page, _) = draws[index].source {
+            slot = batch.textures.firstIndex(of: page) ?? 0
+        }
+        return Instance(draws[index], places[index], slot: UInt8(truncatingIfNeeded: slot))
+    }
+
+    /// Every instance, in draw order: what `write(to:)` writes.
+    var instances: [Instance] {
+        batches.flatMap { batch in batch.draws.map { instance($0, in: batch) } }
     }
 
     /// The column of a sheet a layer draws (E-XF-4), and the sprite to name when the sheet refuses it.
@@ -252,9 +416,7 @@ struct FramePlan {
     }
 
     private mutating func append(_ rect: PixelRect, color: RGBA8, _ style: Style) {
-        draws.append(Draw(
-            firstVertex: vertices.count / FramePlan.floatsPerVertex, source: .color(color), blend: style.blend,
-            shading: style.shading))
+        draws.append(Draw(source: .color(color), blend: style.blend, shading: style.shading))
         appendQuad(
             left: rect.x, top: rect.y, right: rect.x + rect.width, bottom: rect.y + rect.height, uv: SIMD4(0, 0, 1, 1),
             style.transform)
@@ -265,20 +427,17 @@ struct FramePlan {
         _ style: Style, _ options: RenderOptions
     ) {
         let geometry = FramePlan.geometry(rect, info, region, sampling, regionClamp: options.controls.regionClamp)
-        draws.append(Draw(
-            firstVertex: vertices.count / FramePlan.floatsPerVertex, source: .texture(slot: slot, geometry.draw),
-            blend: style.blend, shading: style.shading))
+        draws.append(Draw(source: .texture(slot: slot, geometry.draw), blend: style.blend, shading: style.shading))
         appendQuad(
             left: geometry.left, top: geometry.top, right: geometry.right, bottom: geometry.bottom, uv: geometry.uv,
             style.transform)
     }
 
-    /// Two triangles over the rectangle, its corners moved by `transform` when there is one. The uv stay with
-    /// their corners, so a turned or mirrored layer shows the same texels, elsewhere.
+    /// The place of the draw just appended: the rectangle's corners, moved by `transform` when there is one. The
+    /// uv stay with their corners, so a turned or mirrored layer shows the same texels, elsewhere.
     private mutating func appendQuad(
         left: Float, top: Float, right: Float, bottom: Float, uv: SIMD4<Float>, _ transform: SpriteTransform?
     ) {
-        let (u0, v0, u1, v1) = (uv.x, uv.y, uv.z, uv.w)
         var topLeft = SIMD2(left, top)
         var topRight = SIMD2(right, top)
         var bottomLeft = SIMD2(left, bottom)
@@ -289,14 +448,8 @@ struct FramePlan {
             bottomLeft = transform.apply(bottomLeft)
             bottomRight = transform.apply(bottomRight)
         }
-        vertices += [
-            topLeft.x, topLeft.y, u0, v0,
-            topRight.x, topRight.y, u1, v0,
-            bottomLeft.x, bottomLeft.y, u0, v1,
-            topRight.x, topRight.y, u1, v0,
-            bottomRight.x, bottomRight.y, u1, v1,
-            bottomLeft.x, bottomLeft.y, u0, v1,
-        ]
+        places.append(Placement(
+            topLeft: topLeft, topRight: topRight, bottomLeft: bottomLeft, bottomRight: bottomRight, uv: uv))
     }
 
     struct Geometry: Equatable {

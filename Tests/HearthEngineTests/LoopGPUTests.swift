@@ -108,13 +108,14 @@ import Testing
             }
             #expect(outcome == .completed)
             #expect(submitter.backend.counters.renderPasses == 1)
-            #expect(submitter.backend.counters.draws == frame.quads.count + 1)
+            #expect(submitter.backend.counters.instances == frame.quads.count)
         }
         // A bigger frame grows the ring slot; an empty one needs no vertices.
         for quads in [Array(repeating: Quad(x: 0, y: 0, width: 2, height: 2, color: .red), count: 200), []] {
             let drawable = try #require(surface.nextDrawable())
             _ = try submitter.submit(FrameDescription(quads: quads), to: drawable, presentAfter: nil)
-            #expect(submitter.backend.counters.draws == quads.count + 1)
+            #expect(submitter.backend.counters.instances == quads.count)
+            #expect(submitter.backend.counters.draws == (quads.isEmpty ? 1 : 2))
         }
     }
 

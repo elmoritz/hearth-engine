@@ -7,39 +7,47 @@ using namespace metal;
 // Blending is the pipeline's (E-PASS-3). The scene holds premultiplied linear light (D1, provisional): colours
 // arrive decoded, sRGB pages are decoded by their format, and the final stage encodes once (E-COL-1).
 
-struct QuadVertexIn {
-    float2 position [[attribute(0)]];
-    float2 uv [[attribute(1)]];
+// One quad or sprite layer (FramePlan.Instance, 128 bytes; a test holds the two layouts together). Every draw is
+// instanced: one draw call per batch, six vertices per instance, the corner chosen by the vertex id. The four
+// corners are the positions as the CPU computed them, so a pixel is covered exactly as it was before batching.
+// `slot` selects the instance's page in the bound set (D15). `layer` (an array layer, D15), `mask` and `reserved`
+// (a mask slot and a per-instance colour, D24) are room: written 0, read by nothing.
+struct Instance {
+    float2 topLeft;
+    float2 topRight;
+    float2 bottomLeft;
+    float2 bottomRight;
+    float4 uv;          // u0, v0, u1, v1
+    float4 clampRect;   // minimum u, v, maximum u, v
+    float4 multiplier;
+    float4 flat;
+    float4 color;       // the source of an instance without a texture
+    float lod;
+    float desaturate;
+    uchar slot;
+    uchar layer;
+    uchar flags;
+    uchar mask;
+    uint reserved;
 };
+
+constant uchar instance_linear = 1;
+constant uchar instance_multiply_alpha = 2;
+constant uchar instance_silhouette = 4;
+constant uchar instance_glow = 8;
+constant uchar instance_textured = 16;
+
+// The length of the bound set: FramePlan.textureSetCapacity (a test reads it from the pipeline's reflection).
+#define TEXTURE_SET_CAPACITY 16
 
 struct QuadVertexOut {
     float4 position [[position]];
     float2 uv;
+    uint instance [[flat]];
 };
 
 struct QuadFrameUniforms {
     float2 targetSize;
-};
-
-// One textured path for every texture (FramePlan.TexturedDraw): per-draw data today, per instance with batching.
-struct TexturedDraw {
-    float2 clampMin;
-    float2 clampMax;
-    float lod;
-    uint linear;
-    uint multiplyAlpha;
-    uint unused;
-};
-
-// What a draw does to its source before it is blended (FramePlan.Shading): per-draw data today, per instance with
-// batching. A quad's is the identity.
-struct Shading {
-    float4 multiplier;
-    float4 flat;
-    float desaturate;
-    uint silhouette;
-    uint glow;
-    uint unused;
 };
 
 // Rec. 709 luminance weights, in linear light.
@@ -50,55 +58,73 @@ constant float3 luminance_weights = float3(0.2126, 0.7152, 0.0722);
 // adds it (E-BLEND-2). A silhouette is the flat colour at the source's coverage; otherwise the colour moves toward
 // its luminance (E-BLEND-7). Tint, instance alpha, layer intensity and dim arrive as one factor on all four
 // channels (E-BLEND-3, -5). With the identity (multiplier 1, desaturate 0) the source leaves as it came, bit for bit.
-static float4 shade(float4 color, constant Shading &shading) {
-    if (shading.glow != 0) {
+static float4 shade(float4 color, const device Instance &instance) {
+    if ((instance.flags & instance_glow) != 0) {
         color.a = 0.0;
     }
-    if (shading.silhouette != 0) {
-        color = shading.flat * color.a;
+    if ((instance.flags & instance_silhouette) != 0) {
+        color = instance.flat * color.a;
     } else {
-        color.rgb = mix(color.rgb, float3(dot(color.rgb, luminance_weights)), shading.desaturate);
+        color.rgb = mix(color.rgb, float3(dot(color.rgb, luminance_weights)), instance.desaturate);
     }
-    return color * shading.multiplier;
+    return color * instance.multiplier;
 }
 
-vertex QuadVertexOut quad_vertex(QuadVertexIn in [[stage_in]], constant QuadFrameUniforms &frame [[buffer(1)]]) {
+// Two triangles per instance, in the order the quads were always drawn: top-left, top-right, bottom-left, then
+// top-right, bottom-right, bottom-left. The instance buffer is bound at the batch's first instance, so the instance
+// id counts from 0 in every draw.
+vertex QuadVertexOut quad_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
+                                 const device Instance *instances [[buffer(0)]],
+                                 constant QuadFrameUniforms &frame [[buffer(1)]]) {
+    const device Instance &instance = instances[iid];
+    bool right = vid == 1 || vid == 3 || vid == 4;
+    bool bottom = vid == 2 || vid == 4 || vid == 5;
+    float2 position = bottom ? (right ? instance.bottomRight : instance.bottomLeft)
+                             : (right ? instance.topRight : instance.topLeft);
     QuadVertexOut out;
-    float2 ndc = in.position / frame.targetSize * 2.0 - 1.0;
+    float2 ndc = position / frame.targetSize * 2.0 - 1.0;
     out.position = float4(ndc.x, -ndc.y, 0.0, 1.0);
-    out.uv = in.uv;
+    out.uv = float2(right ? instance.uv.z : instance.uv.x, bottom ? instance.uv.w : instance.uv.y);
+    out.instance = iid;
     return out;
 }
 
 // Two-pass scene stages: the scene texture is attachment 0.
 
-fragment float4 quad_solid_fragment(QuadVertexOut in [[stage_in]], constant float4 &color [[buffer(0)]],
-                                    constant Shading &shading [[buffer(1)]]) {
-    return shade(color, shading);
+fragment float4 quad_solid_fragment(QuadVertexOut in [[stage_in]], const device Instance *instances [[buffer(0)]]) {
+    const device Instance &instance = instances[in.instance];
+    return shade(instance.color, instance);
 }
 
 // The one textured path. Sampling is clamped inside the region (FramePlan.clampInset: half a texel of the coarsest
 // level a linear footprint reads, half a level-0 texel for nearest), at an explicit level, so no footprint reaches a texel outside the region (E-TEX-3). A straight page is premultiplied
 // after sampling, a premultiplied one never (TexturePolicy.sampling, provisional with D1); an sRGB page is
 // decoded by its format, before filtering, so filtering and the multiply happen in linear light.
-static float4 sample_textured(float2 uv, texture2d<float> source, sampler nearest, sampler filtered,
-                              constant TexturedDraw &draw) {
-    float2 clamped = clamp(uv, draw.clampMin, draw.clampMax);
-    float4 color = draw.linear != 0 ? source.sample(filtered, clamped, level(draw.lod))
-                                    : source.sample(nearest, clamped, level(draw.lod));
-    if (draw.multiplyAlpha != 0) {
+// The page is the instance's slot of the bound set: pages of any size and format share a draw (E-BATCH-4). An
+// instance without a texture in a textured batch outputs its colour, so a colour between two textures does not
+// split the batch.
+static float4 sample_textured(float2 uv, array<texture2d<float>, TEXTURE_SET_CAPACITY> sources, sampler nearest,
+                              sampler filtered, const device Instance &instance) {
+    if ((instance.flags & instance_textured) == 0) {
+        return instance.color;
+    }
+    float2 clamped = clamp(uv, instance.clampRect.xy, instance.clampRect.zw);
+    texture2d<float> source = sources[instance.slot];
+    float4 color = (instance.flags & instance_linear) != 0 ? source.sample(filtered, clamped, level(instance.lod))
+                                                           : source.sample(nearest, clamped, level(instance.lod));
+    if ((instance.flags & instance_multiply_alpha) != 0) {
         color.rgb *= color.a;
     }
     return color;
 }
 
 fragment float4 quad_textured_fragment(QuadVertexOut in [[stage_in]],
-                                       texture2d<float> source [[texture(0)]],
+                                       array<texture2d<float>, TEXTURE_SET_CAPACITY> sources [[texture(0)]],
                                        sampler nearest [[sampler(0)]],
                                        sampler filtered [[sampler(1)]],
-                                       constant TexturedDraw &draw [[buffer(0)]],
-                                       constant Shading &shading [[buffer(1)]]) {
-    return shade(sample_textured(in.uv, source, nearest, filtered, draw), shading);
+                                       const device Instance *instances [[buffer(0)]]) {
+    const device Instance &instance = instances[in.instance];
+    return shade(sample_textured(in.uv, sources, nearest, filtered, instance), instance);
 }
 
 // Single-pass scene stages: the scene is attachment 1; attachment 0 (the target) is not written.
@@ -107,18 +133,19 @@ struct SceneOut {
     float4 scene [[color(1)]];
 };
 
-fragment SceneOut quad_solid_scene_fragment(QuadVertexOut in [[stage_in]], constant float4 &color [[buffer(0)]],
-                                            constant Shading &shading [[buffer(1)]]) {
-    return SceneOut{shade(color, shading)};
+fragment SceneOut quad_solid_scene_fragment(QuadVertexOut in [[stage_in]],
+                                            const device Instance *instances [[buffer(0)]]) {
+    const device Instance &instance = instances[in.instance];
+    return SceneOut{shade(instance.color, instance)};
 }
 
 fragment SceneOut quad_textured_scene_fragment(QuadVertexOut in [[stage_in]],
-                                               texture2d<float> source [[texture(0)]],
+                                               array<texture2d<float>, TEXTURE_SET_CAPACITY> sources [[texture(0)]],
                                                sampler nearest [[sampler(0)]],
                                                sampler filtered [[sampler(1)]],
-                                               constant TexturedDraw &draw [[buffer(0)]],
-                                               constant Shading &shading [[buffer(1)]]) {
-    return SceneOut{shade(sample_textured(in.uv, source, nearest, filtered, draw), shading)};
+                                               const device Instance *instances [[buffer(0)]]) {
+    const device Instance &instance = instances[in.instance];
+    return SceneOut{shade(sample_textured(in.uv, sources, nearest, filtered, instance), instance)};
 }
 
 // The final stage: one triangle covering the whole target, so every target pixel is written.

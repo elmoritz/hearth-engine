@@ -32,7 +32,12 @@ struct PipelineKey: Sendable, Hashable, CustomStringConvertible {
         case .color: stage = .solid
         case .texture: stage = .textured
         }
-        return PipelineKey(stage: stage, blend: blend, layout: layout, targetFormat: layout == .singlePass ? targetFormat : nil)
+        return scene(stage, blend: blend, layout: layout, targetFormat: targetFormat)
+    }
+
+    /// The key of a scene stage: a batch's.
+    static func scene(_ stage: Stage, blend: Quad.Blend, layout: PassLayout, targetFormat: PixelFormat) -> PipelineKey {
+        PipelineKey(stage: stage, blend: blend, layout: layout, targetFormat: layout == .singlePass ? targetFormat : nil)
     }
 
     static func final(layout: PassLayout, targetFormat: PixelFormat) -> PipelineKey {

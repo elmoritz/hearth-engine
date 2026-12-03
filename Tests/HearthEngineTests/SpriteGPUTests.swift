@@ -229,12 +229,12 @@ import Testing
                 #expect(scene.rgbBlendOperation == .add && scene.alphaBlendOperation == .add)
             }
             _ = try renderer.render(Self.frame(layers), target: Self.target)
-            // Four layers and the final stage; one scene pipeline and the final one; nothing built.
-            #expect(renderer.counters.draws == 5 && renderer.counters.pipelineBinds == 2)
+            // Four layers in one draw, and the final stage; one scene pipeline and the final one; nothing built.
+            #expect(renderer.counters.instances == 4 && renderer.counters.draws == 2 && renderer.counters.pipelineBinds == 2)
             #expect(renderer.counters.pipelinesCreated == warmed)
             // Colour layers are the solid pipeline, glow or not: still one bind for them.
             _ = try renderer.render(Self.frame([Self.color(Self.brick), Self.color(Self.lamp, .glow), Self.color(Self.glass)]), target: Self.target)
-            #expect(renderer.counters.draws == 4 && renderer.counters.pipelineBinds == 2)
+            #expect(renderer.counters.instances == 3 && renderer.counters.draws == 2 && renderer.counters.pipelineBinds == 2)
             #expect(renderer.counters.pipelinesCreated == warmed)
         }
     }
@@ -357,7 +357,7 @@ import Testing
                 // The frame's only draw is the final stage.
                 #expect(renderer.counters.draws == 1)
                 #expect(try renderer.render(Self.frame(layers, clear: clear, alpha: 1), target: Self.target) != background)
-                #expect(renderer.counters.draws == 5)
+                #expect(renderer.counters.instances == 4)
             }
         }
     }
@@ -389,7 +389,7 @@ import Testing
         let background = try renderer.render(FrameDescription(clearColor: Self.ground), target: Self.target)
         #expect(try renderer.render(Self.frame(Self.declared + [Self.texture(.glow)], tint: .clear), target: Self.target) == background)
         // It is drawn, as zeros: only alpha and intensity make a layer absent.
-        #expect(renderer.counters.draws == 5)
+        #expect(renderer.counters.instances == 4)
     }
 
     @Test(.requiresGPU) func `E-BLEND-5 control a tinted sprite fails the identity comparison`() async throws {
@@ -448,7 +448,7 @@ import Testing
             #expect(removed.sha256 == original.sha256)
             // A slot nothing is inserted into is nothing: the bytes of the stack without it.
             #expect(original == (try renderer.render(Self.frame([Self.color(Self.brick), Self.texture()]), target: Self.target)))
-            #expect(renderer.counters.draws == 3)
+            #expect(renderer.counters.instances == 2)
         }
     }
 
@@ -556,7 +556,7 @@ import Testing
                 #expect(try Self.passes(try renderer.render(frame, target: Self.target), try Self.reference(frame)), "\(amount)")
             }
             let lit = try renderer.render(Self.frame(layers, mode: .silhouette(Self.flat)), target: Self.target)
-            #expect(renderer.counters.draws == 4)
+            #expect(renderer.counters.instances == 3)
             #expect(lit == (try renderer.render(Self.frame(Self.declared, mode: .silhouette(Self.flat)), target: Self.target)))
             #expect(try Self.passes(lit, try Self.reference(Self.frame(layers, mode: .silhouette(Self.flat)))))
         }

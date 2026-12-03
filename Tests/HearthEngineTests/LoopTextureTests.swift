@@ -62,7 +62,8 @@ struct ScreenRig {
     }
 
     /// Draws calls of the last frame: its quads plus the final stage.
-    var draws: Int { submitter.backend.counters.draws }
+    /// Quads the last frame drew (one draw call holds them since HE-6, so the tests count instances).
+    var instances: Int { submitter.backend.counters.instances }
 }
 
 @MainActor
@@ -104,12 +105,12 @@ struct ScreenRig {
         // The upload is held at the gate until after this frame completed: a frame that waited for it never would.
         #expect(await rig.draw() == .completed)
         #expect(textures.usage.pendingCount == 1 && textures.usage.residentCount == 0)
-        #expect(rig.draws == 2)
+        #expect(rig.instances == 1)
         #expect(rig.events.isEmpty)
         gate.open()
         _ = try await load.value
         #expect(await rig.draw() == .completed)
-        #expect(rig.draws == 3)
+        #expect(rig.instances == 2)
     }
 
     @Test(.requiresGPU) func `E-TEX-5 on screen the caller's placeholder is drawn`() async throws {
@@ -124,7 +125,7 @@ struct ScreenRig {
         rig.source.quads = [Self.textured("late"), Self.blue]
         #expect(await rig.draw() == .completed)
         #expect(textures.usage.pendingCount == 1)
-        #expect(rig.draws == 3)
+        #expect(rig.instances == 2)
         gate.open()
         _ = try await load.value
     }
@@ -136,7 +137,7 @@ struct ScreenRig {
         }
         rig.source.quads = [Self.textured("a"), Self.blue]
         #expect(await rig.draw() == .completed)
-        #expect(rig.draws == 2)
+        #expect(rig.instances == 1)
         #expect(rig.events.isEmpty)
     }
 
@@ -158,7 +159,7 @@ struct ScreenRig {
         await gate.arrived(1)
         rig.source.quads = [Self.textured("late"), Self.textured("late")]
         #expect(await rig.draw() == .completed)
-        #expect(rig.draws == 1)
+        #expect(rig.instances == 0)
         #expect(textures.usage.pendingCount == 1)
         gate.open()
         _ = try await load.value
@@ -260,7 +261,7 @@ struct ScreenRig {
         #expect(rig.pages.census.live == 1)
         #expect(rig.events == [.texturesPurged(.unused, bytes: unused)])
         #expect(await rig.draw() == .completed)
-        #expect(rig.draws == 2)
+        #expect(rig.instances == 1)
     }
 
     @Test(.requiresGPU) func `E-MEM-3 on screen critical pressure purges all and the next frame draws placeholders`() async throws {
@@ -275,7 +276,7 @@ struct ScreenRig {
         #expect(rig.pages.census.live == 0 && rig.pages.idleStagingBytes == 0)
         #expect(rig.events == [.texturesPurged(.all, bytes: bytes)])
         #expect(await rig.draw() == .completed)
-        #expect(rig.draws == 2)
+        #expect(rig.instances == 1)
         // Purged textures come back through the loop's library.
         _ = try await textures.load("used", from: try Self.flat(.green))
         #expect(textures.usage.bytes == bytes)

@@ -31,10 +31,18 @@ protocol SubmittedFrame {
 public struct GPUCounters: Sendable, Hashable {
     /// Render passes in the last frame (E-PASS-2: 1 on the reference path, 2 on the fallback).
     public var renderPasses = 0
-    /// Draw calls in the last frame, the final stage included.
+    /// Draw calls in the last frame, the final stage included (E-BATCH-1).
     public var draws = 0
+    /// Quads and sprite layers drawn in the last frame, however many draw calls held them (E-BATCH-2).
+    public var instances = 0
     /// Pipeline binds in the last frame.
     public var pipelineBinds = 0
+    /// Texture pages bound in the last frame: one for each index of the bound set whose page changed (D15). A
+    /// page that is still bound where a later draw needs it is not bound again.
+    public var textureBinds = 0
+    /// Indices of the bound set filled once per frame so that none is left unbound. A constant of the frame, not
+    /// of its content: the set's capacity less the first textured draw's pages.
+    public var texturePads = 0
     /// Pipelines built since the renderer was made: the warm-up's, and nothing after (E-PSO-1).
     public var pipelinesCreated = 0
     /// Pipelines built on the main thread (E-PSO-3: 0).

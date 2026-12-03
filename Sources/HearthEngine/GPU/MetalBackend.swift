@@ -189,7 +189,8 @@ final class MetalBackend: GPUBackend {
         }
     }
 
-    /// The pipeline descriptor of a key: functions, vertex layout, and each attachment's format, write mask and blend.
+    /// The pipeline descriptor of a key: functions, and each attachment's format, write mask and blend. No vertex
+    /// layout: a scene stage reads its instances from a buffer by index.
     static func describe(
         _ key: PipelineKey, library: MTLLibrary, functions: FunctionTable = { $0.functions }
     ) throws(EngineError) -> MTLRenderPipelineDescriptor {
@@ -198,17 +199,6 @@ final class MetalBackend: GPUBackend {
         descriptor.label = key.description
         descriptor.vertexFunction = try requireGPU(names.vertex) { library.makeFunction(name: names.vertex) }
         descriptor.fragmentFunction = try requireGPU(names.fragment) { library.makeFunction(name: names.fragment) }
-        if key.stage != .final {
-            let layout = MTLVertexDescriptor()
-            layout.attributes[0].format = .float2
-            layout.attributes[0].offset = 0
-            layout.attributes[0].bufferIndex = 0
-            layout.attributes[1].format = .float2
-            layout.attributes[1].offset = MemoryLayout<Float>.stride * 2
-            layout.attributes[1].bufferIndex = 0
-            layout.layouts[0].stride = MemoryLayout<Float>.stride * FramePlan.floatsPerVertex
-            descriptor.vertexDescriptor = layout
-        }
         for (index, attachment) in key.attachments.enumerated() {
             let color = descriptor.colorAttachments[index]
             color?.pixelFormat = attachment.format.metal
@@ -226,15 +216,15 @@ final class MetalBackend: GPUBackend {
         return descriptor
     }
 
-    /// A shared buffer holding the plan's vertices, or nil for a plan with none.
-    func vertexBuffer(for plan: FramePlan) throws(EngineError) -> MTLBuffer? {
-        guard !plan.vertices.isEmpty else { return nil }
+    /// A shared buffer holding the plan's instances, or nil for a plan with none.
+    func instanceBuffer(for plan: FramePlan) throws(EngineError) -> MTLBuffer? {
+        guard !plan.draws.isEmpty else { return nil }
         let device = self.device
-        return try requireGPU("vertex buffer") {
-            plan.vertices.withUnsafeBytes { raw in
-                raw.baseAddress.flatMap { device.makeBuffer(bytes: $0, length: raw.count, options: .storageModeShared) }
-            }
+        let buffer = try requireGPU("instance buffer") {
+            device.makeBuffer(length: plan.instanceBytes, options: .storageModeShared)
         }
+        plan.write(to: UnsafeMutableRawBufferPointer(start: buffer.contents(), count: buffer.length))
+        return buffer
     }
 
     func submit(_ plan: FramePlan, target: RenderTarget) throws(EngineError) -> any SubmittedFrame {
@@ -246,7 +236,7 @@ final class MetalBackend: GPUBackend {
         let queue = self.queue
         let texture = try door.make(TexturePolicy.target(target), label: "render target")
         let commands = try requireGPU("command buffer") { queue.makeCommandBuffer() }
-        try encode(plan, into: texture, format: target.format, commands: commands, vertices: vertexBuffer(for: plan))
+        try encode(plan, into: texture, format: target.format, commands: commands, instances: instanceBuffer(for: plan))
 
         let rowBytes = target.width * 4
         let byteCount = rowBytes * target.height
@@ -264,15 +254,24 @@ final class MetalBackend: GPUBackend {
         return Submitted(commands: commands, readback: readback, target: target, plan: plan)
     }
 
-    /// Encodes one frame into `target` (an offscreen texture or a drawable's), in this device's pass layout.
+    /// Encodes one frame into `target` (an offscreen texture or a drawable's), in this device's pass layout: one
+    /// instanced draw per batch, then the final stage. `instances` holds what `FramePlan.write(to:)` wrote.
+    ///
+    /// Per batch it binds only the indices of the texture set whose page differs from what the encoder already
+    /// has there; an index past the batch's set keeps its page, which the pinned table keeps alive (D20). An index
+    /// nothing was ever bound to is filled once, with the first textured batch's first page, so no element of the
+    /// shader's array is unbound.
     func encode(
         _ plan: FramePlan, into target: MTLTexture, format: PixelFormat, commands: MTLCommandBuffer,
-        vertices: MTLBuffer?, vertexOffset: Int = 0
+        instances: MTLBuffer?
     ) throws(EngineError) {
         var frame = counters
         frame.renderPasses = 0
         frame.draws = 0
+        frame.instances = 0
         frame.pipelineBinds = 0
+        frame.textureBinds = 0
+        frame.texturePads = 0
         let layout = passLayout
         let scene = try sceneTexture(width: target.width, height: target.height, layout: layout)
         let passes = layout.passes
@@ -297,31 +296,45 @@ final class MetalBackend: GPUBackend {
                 frame.pipelineBinds += 1
             }
         }
-        if let vertices, !plan.draws.isEmpty {
-            encoder.setVertexBuffer(vertices, offset: vertexOffset, index: 0)
+        if let instances, !plan.batches.isEmpty {
+            encoder.setVertexBuffer(instances, offset: 0, index: 0)
+            encoder.setFragmentBuffer(instances, offset: 0, index: 0)
             var targetSize = size
             encoder.setVertexBytes(&targetSize, length: MemoryLayout<SIMD2<Float>>.stride, index: 1)
             encoder.setFragmentSamplerState(nearest, index: 0)
             encoder.setFragmentSamplerState(filtered, index: 1)
-            for draw in plan.draws {
-                try bind(.scene(draw.source, blend: draw.blend, layout: layout, targetFormat: format), on: encoder)
-                switch draw.source {
-                case .color(let color):
-                    var value = ColorPipeline.sceneColor(color)
-                    encoder.setFragmentBytes(&value, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
-                case .texture(let slot, let textured):
-                    guard let page = plan.table.slots[slot]?.page as? MetalPage else {
+            // What the encoder has at each index of the texture set.
+            var set = [(any TexturePage)?](repeating: nil, count: FramePlan.textureSetCapacity)
+            for batch in plan.batches {
+                try bind(.scene(batch.stage, blend: batch.blend, layout: layout, targetFormat: format), on: encoder)
+                for (index, slot) in batch.textures.enumerated() {
+                    let page = plan.table.slots[slot]?.page
+                    if page === set[index] { continue }
+                    guard let metal = page as? MetalPage else {
                         encoder.endEncoding()  // cov:allow - a plan names only resident slots of Metal pages
                         throw .gpuFailure("texture slot \(slot) is not a Metal page")
                     }
-                    var uniforms = ShaderTexturedDraw(textured)
-                    encoder.setFragmentTexture(page.texture, index: 0)
-                    encoder.setFragmentBytes(&uniforms, length: MemoryLayout<ShaderTexturedDraw>.stride, index: 0)
+                    let texture = metal.texture
+                    encoder.setFragmentTexture(texture, index: index)
+                    set[index] = page
+                    frame.textureBinds += 1
                 }
-                var shading = ShaderShading(draw.shading)
-                encoder.setFragmentBytes(&shading, length: MemoryLayout<ShaderShading>.stride, index: 1)
-                encoder.drawPrimitives(type: .triangle, vertexStart: draw.firstVertex, vertexCount: FramePlan.verticesPerQuad)
+                // Sets fill from index 0, so what was never bound is a tail; after the first textured batch
+                // there is none.
+                if let first = set.firstIndex(where: { $0 == nil }), first > 0, let page = set[0] as? MetalPage {
+                    let rest = first..<set.count
+                    encoder.setFragmentTextures([MTLTexture?](repeating: page.texture, count: rest.count), range: rest)
+                    set.replaceSubrange(rest, with: repeatElement(page, count: rest.count))
+                    frame.texturePads += rest.count
+                }
+                let offset = batch.draws.lowerBound * MemoryLayout<FramePlan.Instance>.stride
+                encoder.setVertexBufferOffset(offset, index: 0)
+                encoder.setFragmentBufferOffset(offset, index: 0)
+                encoder.drawPrimitives(
+                    type: .triangle, vertexStart: 0, vertexCount: FramePlan.verticesPerInstance,
+                    instanceCount: batch.draws.count)
                 frame.draws += 1
+                frame.instances += batch.draws.count
             }
         }
         var finalEncoder = encoder
@@ -378,42 +391,6 @@ final class MetalBackend: GPUBackend {
                 red: Double(linear.x), green: Double(linear.y), blue: Double(linear.z), alpha: Double(linear.w))
         }
         return descriptor
-    }
-}
-
-/// `TexturedDraw` in `Quad.metal`'s layout.
-struct ShaderTexturedDraw {
-    var clampMin: SIMD2<Float>
-    var clampMax: SIMD2<Float>
-    var lod: Float
-    var linear: UInt32
-    var multiplyAlpha: UInt32
-    var unused: UInt32 = 0
-
-    init(_ draw: FramePlan.TexturedDraw) {
-        clampMin = draw.clampMin
-        clampMax = draw.clampMax
-        lod = draw.lod
-        linear = draw.linear ? 1 : 0
-        multiplyAlpha = draw.multiplyAlpha ? 1 : 0
-    }
-}
-
-/// `Shading` in `Quad.metal`'s layout.
-struct ShaderShading {
-    var multiplier: SIMD4<Float>
-    var flat: SIMD4<Float>
-    var desaturate: Float
-    var silhouette: UInt32
-    var glow: UInt32
-    var unused: UInt32 = 0
-
-    init(_ shading: FramePlan.Shading) {
-        multiplier = shading.multiplier
-        flat = shading.flat
-        desaturate = shading.desaturate
-        silhouette = shading.silhouette ? 1 : 0
-        glow = shading.glow ? 1 : 0
     }
 }
 

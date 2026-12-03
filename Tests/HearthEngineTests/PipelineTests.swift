@@ -190,8 +190,9 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-PSO-3 a pipeline Metal refuses fails init with gpuFailure naming the key`() async throws {
-        // The final stage's vertex function swapped for one that needs a vertex layout the final stage has none of.
-        let mismatched: FunctionTable = { key in key.stage == .final ? ("quad_vertex", key.functions.fragment) : key.functions }
+        // The final stage's fragment function swapped for one that reads inputs the final stage's vertex function
+        // does not write (since HE-6 no scene stage has a vertex layout to miss).
+        let mismatched: FunctionTable = { key in key.stage == .final ? (key.functions.vertex, "quad_solid_fragment") : key.functions }
         let text = await Self.gpuFailureText { _ = try await Self.backend(restrictions: .floor, functions: mismatched) }
         #expect(text?.hasPrefix("pipeline final/opaque/twoPass/") == true)
     }

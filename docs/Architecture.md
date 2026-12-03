@@ -118,7 +118,20 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   what an `RGBA8` means today (invariant 10): a file written before HE-3 is not converted and does not reproduce
   its pre-HE-3 pixels (D18 amendment; `Fixtures/scene-v1-blend.json` pins the rendering, E-SER-4).
 - **`FramePlan`** (internal): a frame validated against a target and one pinned `TextureTable`, turned into
-  vertices and draws, opaque draws first. Pure; every refusal (target size, format, a quad that is not finite, a
+  draws and batches, opaque draws first. Since HE-6 it holds one `Draw` (source, blend, shading) and one
+  `Placement` (four corners in target pixels and the uv rectangle) per visible quad or layer, in draw order, and
+  `batches`: the instanced draws, from the pure `FramePlan.batches(of:limit:)`. A batch is a maximal run of one
+  blend whose pages fit a bound set of `textureSetCapacity` (16, provisional until D-BATCH-1 measures it); its
+  `textures` are table slots in the order first used, and a draw's slot index is its page's place there (D15). A
+  batch with a page is drawn by the textured stage, where a colour draws as its colour, so a colour between two
+  textures splits nothing. The split depends on the draws in their order and on nothing else (E-BATCH-5).
+  `FramePlan.Instance` is a draw as the shader reads it, 128 bytes: corners, uv, clamp, multiplier, flat colour,
+  source colour, level, desaturation and the bytes `slot`, `layer`, `flags`, `mask`, then four reserved bytes.
+  `layer` (D15's array layer), `mask` and `reserved` (D24's mask slot and per-instance colour) are written 0 and
+  read by nothing. Instances are not kept: `write(to:)` packs them straight into the instance buffer. Four
+  corners and not an affine: they are the `Float`s `SpriteTransform` produced, so batching moved no pixel.
+  `sprites` holds one `SpriteSpan` per sprite in draw order (its index in the description and the range of its
+  draws): with the batches' ranges it is what a frame report needs without a device (#27, E-RPT-3). Pure; every refusal (target size, format, a quad that is not finite, a
   missing texture or region, an opaque quad after a blended one) is decided here, before a Metal call exists. Each
   `TextureID` is resolved once to a slot. Per textured draw it computes the region's uv, the level of detail (from the canvas size over the quad size, clamped to the
   region's `maxLevel`) and the clamp rectangle, per axis and never past half the region: linear sampling insets by half
@@ -152,9 +165,18 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   is a `gpuFailure`, never a build (E-PSO-1). `build` is the engine's only caller of `makeRenderPipelineState`
   and every build is counted in one place. One `encode` serves the offscreen target (then a blit readback) and a
   drawable, so the goldens prove the on-screen encode; offscreen, `submit` commits and returns and the frame holds
-  its plan (and so its pages) until it completes. `GPUCounters` (passes, draws, binds per frame; pipelines ever
-  built, and on the main thread) back the audits and the PERF probes. Every allocation goes through `requireGPU`,
-  so a refusal is an `EngineError.gpuFailure`; Metal encoding runs in an autorelease pool (`drained`).
+  its plan (and so its pages) until it completes. `encode` issues one instanced draw per batch (six vertices per
+  instance, the instance buffer bound at the batch's first instance for the vertex and the fragment function, no
+  vertex descriptor). Per batch it binds only the indices of the texture set whose page differs from what the
+  encoder already has there, by page identity, so the cast to a Metal page and its handle's lock happen once per
+  bound page and never per instance; an index past a batch's set keeps its stale page (a valid binding the
+  pinned table keeps alive), and an index never bound is padded once per frame, at the first textured batch.
+  `GPUCounters` (passes, draws, instances, pipeline binds, texture binds and pads per frame; pipelines ever
+  built, and on the main thread) back the audits and the PERF probes (E-BATCH-2). `textureBinds` counts pages of
+  scene batches, not the pads and not the two-pass layout's scene attachment. Every allocation goes through
+  `requireGPU`, so a refusal is an `EngineError.gpuFailure`. The offscreen `submit` runs in an autorelease pool
+  (`drained`), since its caller may be a thread without one; the on-screen encode runs inside the main run
+  loop's turn, whose pool drains it.
 - **`GPU/PageBackend`** is the texture half of the boundary; **`GPU/MetalPageBackend`** fills private pages from a
   shared staging buffer (one kept idle for reuse, released by `purge`) with one blit per level, on its own queue,
   and refuses a side past a probed limit below 8192 (`textureTooLarge`). **`GPU/TexturePolicy`** (pure) audits
@@ -195,9 +217,12 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   link firing for an owner that is gone. Command-buffer failures carry the activation they were submitted in; one
   from before the latest return to `.active` is logged and does not pause the loop.
 - **`Shaders/Quad.metal`**: compiled by the build into the target's bundle. Nothing compiles shader source at run
-  time. One textured fragment function for every texture: per-draw data carries the clamp rectangle, the level, the
-  sampling mode (both samplers bound once) and whether to multiply by alpha. One function, `shade`, decides what
-  a draw outputs from its source and its `Shading` block (fragment buffer 1), for the solid and the textured path
+  time. Every scene draw is instanced: the vertex function picks one of the instance's four corners by vertex id
+  and passes the instance index flat; the fragment function reads its `Instance` from the same buffer. One
+  textured fragment function for every texture: the instance carries its slot in
+  `array<texture2d<float>, 16>`, the clamp rectangle, the level, the sampling mode (both samplers bound once)
+  and whether to multiply by alpha. One function, `shade`, decides what
+  a draw outputs from its source and its instance, for the solid and the textured path
   of both pass layouts, in linear light: a glow's alpha becomes 0, so the premultiplied blend adds it; a
   silhouette becomes `flat * alpha`, anything else moves toward its Rec. 709 luminance by `desaturate`; the result
   is multiplied by `multiplier` on all four channels. The identity leaves the source bit for bit, so a quad draws
@@ -364,9 +389,13 @@ Inside `HearthHarness`:
   host reaches it as `FrameLoop.textures`. The viewer's hot reload (#30) calls `replace`. A reload-on-use policy
   would read `FramePlan.nonResident` (what a frame named and could not draw) inside the loop; today the host
   reloads. Array textures are
-  refused (`arraysUnsupported`) until a ticket needs them. Batching (#6) moves the per-draw `TexturedDraw` and
-  `Shading` into per-instance data; the shader already has one textured path for both pass layouts, and every
-  sprite layer is one blend group.
+  refused (`arraysUnsupported`) until a ticket needs them; the instance's `layer` byte is where their index goes
+  (D15).
+- **Batching**: the capacity of the bound set is `FramePlan.textureSetCapacity` and `TEXTURE_SET_CAPACITY` in
+  the shader, changed together (a test reads the array's length from the pipeline's reflection); D-BATCH-1's
+  sweep lowers the limit per render through `RenderOptions.Controls.batchTextures`. A per-instance value is a
+  field of `FramePlan.Instance` and of the shader's struct, at the same offset (a test holds them together);
+  `mask` and `reserved` are the room D24 left for a mask slot and a per-instance colour (#14, #42).
 - **Sprites**: what a layer outputs is `FramePlan.shading(of:in:)` on the CPU and `shade` in the shader, and
   nowhere else. A new per-instance effect is a field of `Shading` and a line of `shade` whose identity value leaves
   the source untouched; a new layer kind is a `SpriteLayer.Kind` (and a spelling in the scene file). Tweens (#10)
@@ -374,10 +403,8 @@ Inside `HearthHarness`:
   order given: depth order across sprites is the sort's (#24), and a sprite's layers stay contiguous (E-SORT-7).
   Where a layer is drawn is `SpriteTransform` and nowhere else: whatever must follow a sprite's parts (a rig's
   mirror, a hit shape, an emitter in canvas coordinates) maps its points through it, and a new kind of placement is
-  a term of that map. Today the transform is applied on the CPU, per corner, and a draw carries nothing for it.
-  That holds for batching (#6) only while vertices stay expanded on the CPU: E-BATCH-1 asks for one instanced draw
-  per blend group, and an instanced quad then carries the layer's affine (its rectangle composed with
-  `SpriteTransform`, six numbers) in place of a rectangle, with `isFinite(over:)` still asked on the CPU.
+  a term of that map. The transform is applied on the CPU, per corner, and an instance carries the four corners
+  it produced, so the shader computes no position (HE-6); `isFinite(over:)` is asked on the CPU.
 - **Time**: on screen, time enters through `FrameContext.clock`, from the link's target timestamps; offscreen,
   through `HarnessScene.frame`. `render` takes no time while the engine has no animated value of its own. Part
   motion (HE-5) keeps it that way: `PartMotion` is evaluated by whoever builds the frame, at the frame's time, and

@@ -135,7 +135,7 @@ import Testing
         let quads = [Quad(x: 0, y: 0, width: 16, height: 16, color: .magenta), Quad(x: 1, y: 1, width: 1, height: 1, color: cyan, blend: Self.over)]
         let plan = try Self.plan(sprites, quads: quads)
         #expect(Self.colors(plan) == [.magenta, cyan, .red, .green, .blue, .white, .black])
-        #expect(plan.draws.map(\.firstVertex) == [0, 6, 12, 18, 24, 30, 36])
+        #expect(plan.firstVertices == [0, 6, 12, 18, 24, 30, 36])
         #expect(plan.draws.map(\.blend) == [.opaque, Self.over, Self.over, Self.over, Self.over, Self.over, Self.over])
         // Every layer covers the sprite's rectangle.
         try #require(plan.vertices.count == 7 * 24)
@@ -247,7 +247,7 @@ import Testing
                 }
             }
             #expect(Self.colors(plan) == expected)
-            #expect(plan.draws.map(\.firstVertex) == expected.indices.map { $0 * 6 })
+            #expect(plan.firstVertices == expected.indices.map { $0 * 6 })
             #expect(plan.vertices.count == expected.count * 24)
             drawn += expected.count
         }

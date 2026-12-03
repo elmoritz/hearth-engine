@@ -43,7 +43,7 @@ import Testing
 
     /// The corners of a plan's draw as drawn: top-left, top-right, bottom-left, bottom-right of the rest pose.
     static func corners(_ plan: FramePlan, draw: Int = 0) -> [SIMD2<Float>] {
-        let first = plan.draws[draw].firstVertex * FramePlan.floatsPerVertex
+        let first = plan.firstVertices[draw] * FramePlan.floatsPerVertex
         return [0, 1, 2, 4].map { vertex in
             SIMD2(plan.vertices[first + vertex * FramePlan.floatsPerVertex], plan.vertices[first + vertex * FramePlan.floatsPerVertex + 1])
         }
@@ -51,7 +51,7 @@ import Testing
 
     /// The uv of the same four corners.
     static func uvs(_ plan: FramePlan, draw: Int = 0) -> [SIMD2<Float>] {
-        let first = plan.draws[draw].firstVertex * FramePlan.floatsPerVertex
+        let first = plan.firstVertices[draw] * FramePlan.floatsPerVertex
         return [0, 1, 2, 4].map { vertex in
             SIMD2(plan.vertices[first + vertex * FramePlan.floatsPerVertex + 2], plan.vertices[first + vertex * FramePlan.floatsPerVertex + 3])
         }

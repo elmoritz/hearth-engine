@@ -3,7 +3,7 @@ import Metal
 import QuartzCore
 
 /// The on-screen half of the Metal back end: plans a frame, encodes it into the drawable with the same encoder as
-/// the offscreen path, presents and commits. Vertices go through a ring of three buffers, one per frame in flight;
+/// the offscreen path, presents and commits. Instances go through a ring of three buffers, one per frame in flight;
 /// nothing waits for the GPU (`research/performance-and-power.md` 2). Each frame pins the texture table of
 /// `textures` when its plan is built and holds it until its command buffer completes (E-TEX-10).
 @MainActor
@@ -47,10 +47,10 @@ final class MetalFrameSubmitter: FrameSubmitter {
             frame: frame, target: target, options: options, maxTextureSide: maxTextureSide,
             table: textures.pin(naming: FramePlan.named(frame)))
         let slot = next % ring.count
-        let vertices = try vertexBuffer(for: plan, slot: slot)
+        let instances = try instanceBuffer(for: plan, slot: slot)
         let queue = self.queue
         let commands = try requireGPU("command buffer") { queue.makeCommandBuffer() }
-        try backend.encode(plan, into: texture, format: MetalFrameSubmitter.drawableFormat, commands: commands, vertices: vertices)
+        try backend.encode(plan, into: texture, format: MetalFrameSubmitter.drawableFormat, commands: commands, instances: instances)
         if let presentAfter {
             commands.present(metal.drawable, afterMinimumDuration: presentAfter)
         } else {
@@ -76,21 +76,18 @@ final class MetalFrameSubmitter: FrameSubmitter {
         onCompletion?(id, outcome)
     }
 
-    /// The ring slot's buffer, grown when the plan needs more, filled with the plan's vertices.
-    private func vertexBuffer(for plan: FramePlan, slot: Int) throws(EngineError) -> MTLBuffer? {
-        guard !plan.vertices.isEmpty else { return nil }
-        let length = plan.vertices.count * MemoryLayout<Float>.stride
+    /// The ring slot's buffer, grown when the plan needs more, with the plan's instances written into it.
+    private func instanceBuffer(for plan: FramePlan, slot: Int) throws(EngineError) -> MTLBuffer? {
+        guard !plan.draws.isEmpty else { return nil }
+        let length = plan.instanceBytes
         if (ring[slot]?.length ?? 0) < length {
             let device = backend.device
-            ring[slot] = try requireGPU("vertex buffer") { device.makeBuffer(length: length, options: .storageModeShared) }
+            ring[slot] = try requireGPU("instance buffer") { device.makeBuffer(length: length, options: .storageModeShared) }
         }
-        let buffer = ring[slot]
-        plan.vertices.withUnsafeBytes { raw in
-            if let base = raw.baseAddress, let contents = buffer?.contents() {
-                contents.copyMemory(from: base, byteCount: raw.count)
-            }
+        if let buffer = ring[slot] {
+            plan.write(to: UnsafeMutableRawBufferPointer(start: buffer.contents(), count: buffer.length))
         }
-        return buffer
+        return ring[slot]
     }
 }
 

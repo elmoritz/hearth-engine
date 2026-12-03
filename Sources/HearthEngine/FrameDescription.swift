@@ -478,6 +478,15 @@ public struct RenderOptions: Sendable, Hashable {
         /// Encode the scene at the final stage (E-COL-1). Off only in the colour tests' controls, where the
         /// scene's linear values are written as they are.
         var outputEncode = true
+        /// The most pages one draw binds, clamped to `1...FramePlan.textureSetCapacity` (D15). Lowered by the
+        /// split tests, and by the device sweep that fixes the capacity (D-BATCH-1).
+        var batchTextures = FramePlan.textureSetCapacity
+        /// The most instances one draw holds. 1 is one draw per quad or layer: the reference the batched frame
+        /// is held to (E-BATCH-4, -5).
+        var instancesPerDraw = Int.max
+        /// Each instance selects its page by its slot index (E-BATCH-4). Off only in that test's control, where
+        /// every instance reads the first page of its batch.
+        var slotIndex = true
     }
 
     /// Applies to unknown textures and unknown regions.
