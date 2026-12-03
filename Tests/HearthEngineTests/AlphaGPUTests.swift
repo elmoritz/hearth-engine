@@ -747,6 +747,16 @@ import Testing
         let lit = try PixelImage(width: 2, height: 2, filledWith: RGBA8(200, 100, 0, 0))
         #expect(try MipChain.build(lit, levels: 2, colorSpace: .linear)[1][0, 0] == .clear)
         #expect(try MipChain.build(lit, levels: 2, colorSpace: .sRGB)[1][0, 0] == .clear)
+        // The page as it ships holds the clamped chain; a page left straight holds the plain average, whose
+        // colour is a straight colour and no light (a quarter of white, at a coverage that rounds to none).
+        let straight = try TextureFixtures.image(width: 2, height: 2) { x, y in x == 0 && y == 0 ? RGBA8(255, 255, 255, 1) : .clear }
+        func level1(_ file: Data) throws -> [UInt8] {
+            let container = try TextureContainer(data: file)
+            #expect(container.levelCount == 2)
+            return Array(container.data[container.levels[1]])
+        }
+        #expect(try level1(try TextureFixtures.alphaPage(straight, levels: 2)) == [0, 0, 0, 0])
+        #expect(try level1(try TextureFixtures.alphaPage(straight, levels: 2, flag: .straight, premultiply: false)) == [137, 137, 137, 0])
     }
 
     @Test func `E-ALPHA-3 control mips quantised without the clamp carry light at no coverage`() throws {
