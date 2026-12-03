@@ -349,11 +349,17 @@ Texture rules the code holds:
   pages ship premultiplied, with mips averaged in linear light and no texel brighter than its quantised coverage
   (E-ALPHA-1, E-ALPHA-3). The engine does not check a page for that: it is the mip builder's rule (the kit's,
   offline; in the harness `MipChain`).
-- **The kit's contract for atlases.** Mips are built per region (offline, D6), and a region is aligned to 2^L for
+- **The kit's contract for atlases** (D6, atlas part, decided on HE-43). Mips are built per region, offline: a
+  texel of any level inside a region takes light only from that region's level 0, so no filter wider than 2x2
+  crosses a region border. A region is aligned to 2^L for
   the levels it should use, on a page whose sides are multiples of 2^L too (levels floor, so on any other page level
-  L's grid does not line up); an unaligned region samples level 0 only. A trimmed region's rectangle and offset, and
+  L's grid does not line up); a region is sampled no deeper than the level it is aligned to (`maxLevel`), an odd one
+  at level 0 only. A trimmed region's rectangle and offset, and
   its page's sides, are multiples of 2^(levelCount - 1) (the reader refuses others) and keep a transparent margin of that width, so it
-  renders as its full canvas does at every level (E-TEX-4).
+  renders as its full canvas does at every level (E-TEX-4). A cell of a sheet is drawn as a region of its own
+  (`FramePlan.cell`), so the first two rules hold per cell. The engine holds the alignment half (the level cap, the
+  reader's refusal); what the mips and the margin contain it never reads, and a page that breaks that half loads
+  and bleeds.
 
 Inside `HearthHarness`:
 

@@ -250,7 +250,41 @@ clamped), ground tiles rendered at native resolution and painted 1-2 px past the
 fallback for glow, fog and gradients. Replaces today's single 512 px PNG per asset and 1 px/pt tiles.
 Container part decided (owner, 2026-11-26): the engine reads a strict KTX2 subset (2D, one face, no supercompression,
 RGBA8 and ASTC 4x4, colour-space and premultiplied flags in the DFD, regions in the key/value block), built in HE-2.
-Output sizes, offline mips and the ASTC gate stay open with the kit.
+Atlas part decided (supervisor, under the owner's grant of 2026-12-02; HE-43, 2026-12-03; the owner can overrule):
+the kit's side of the contract behind E-TEX-3 and E-TEX-4. The engine builds no mips (E-TEX-2) and reads a page's
+region table but never its texels, so what the mips hold is the packer's to get right. A *region* below is whatever
+the engine draws as a region of its own: a named region, and each cell of a sheet drawn by column and row.
+
+1. **Mips are built per region.** A texel of level L inside a region takes light only from that region's level-0
+   texels: each level is filtered from the region's own level 0, premultiplied and in linear light, with the
+   region's edge as the filter's edge, never over the whole page. No filter wider than 2x2 crosses a region border.
+   A whole-page Lanczos or Mitchell puts the neighbours' colour into a region's border texels at every level below
+   0, and the engine's clamp, which only keeps the sampling footprint inside the region, cannot take it out again.
+   The "Lanczos/Mitchell" of the recommendation above therefore applies inside a region only. "Clamped" includes
+   E-ALPHA-3's rule: no colour channel of a mip texel brighter than its quantised coverage allows.
+2. **A region is aligned to 2^L for every level L it should use, on a page whose sides are multiples of 2^L too**
+   (x, y, width and height; levels floor, so on any other page level L's grid does not line up with the region).
+   Otherwise the engine stops that region at the deepest level it is aligned to, level 0 for an odd rectangle, and
+   it loses its shipped mips below that: it shimmers when minified. A region that is the whole page may use every
+   level.
+3. **A trimmed cell's rectangle and offset, and its page's sides, are multiples of 2^(levelCount - 1), and the cell
+   keeps a transparent margin of that width.** The reader refuses an unaligned trim (`trimNotAligned`). A page with
+   trimmed cells therefore ships no more levels than its alignment pays for.
+
+What the engine holds and what it cannot: rule 2 is computed per region at draw time (`TextureContainer.maxLevel`)
+and degrades silently, by design; rule 3's alignment is refused at load; rule 1 and rule 3's margin are mip and
+texel content, which nothing in the engine checks. A page that breaks them loads and draws, with bleed at the
+borders. The kit tests them on its own output.
+Why: E-TEX-3 (foreign contribution at most 1/255 at every zoom) and E-TEX-4 (a trimmed sheet renders as its full
+canvas) hold only on pages built this way; the engine's tests prove its half on synthetic pages and show the other
+half failing (a whole-page wide-filter chain bleeds). Left open, the mip-content half would surface late, as
+image-quality defects on real assets with every engine test green. Building mips in the engine at load instead
+contradicts the container part above (offline mips; `levelCount` 0 is refused) and costs load time.
+Cost: alignment padding costs atlas area, and page sides are constrained with it (a page that is not a multiple of
+the alignment needs padding).
+Output sizes and the ASTC gate stay open with the kit, and with them: how many levels a page ships and which level
+each region should reach (it sets the alignment), and whether two regions that share an ASTC 4x4 block of a level
+(a block of level L spans 4 * 2^L level-0 texels) stay within E-TEX-3's 1/255 or need that alignment.
 
 **D7. Ground drawing.** Recommendation: opaque quads clipped by diamond geometry with shared integer-derived
 vertices (no alpha on internal edges); a baked ground layer per chunk as the fallback if overdraw or seams fail.
