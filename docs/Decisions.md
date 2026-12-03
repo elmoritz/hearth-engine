@@ -267,24 +267,33 @@ the engine draws as a region of its own: a named region, and each cell of a shee
    Otherwise the engine stops that region at the deepest level it is aligned to, level 0 for an odd rectangle, and
    it loses its shipped mips below that: it shimmers when minified. A region that is the whole page may use every
    level.
-3. **A trimmed cell's rectangle and offset, and its page's sides, are multiples of 2^(levelCount - 1), and the cell
-   keeps a transparent margin of that width.** The reader refuses an unaligned trim (`trimNotAligned`). A page with
-   trimmed cells therefore ships no more levels than its alignment pays for.
+3. **A trimmed region's rectangle and offset, and its page's sides, are multiples of 2^(levelCount - 1), and the
+   trimmed rectangle includes a transparent margin of that width around the content** (inside the rectangle: the
+   clamp never samples outside it, so a gutter between rectangles does nothing). The reader refuses an unaligned
+   trim (`trimNotAligned`). A page with trimmed regions therefore ships no more levels than its alignment pays for.
+4. **A region drawn by column and row ships untrimmed, with its width divisible by its columns and its height by
+   its rows.** The engine refuses the others at draw time (`FramePlan.cell`): `sheetTrimmed`, `sheetNotDivisible`,
+   `sheetRowsNotDivisible`. A sheet whose cells are trimmed is packed as one named region per cell, each with its
+   own trim under rule 3 (E-TEX-4's trimmed sheet is that), and is not drawn by column and row.
 
 What the engine holds and what it cannot: rule 2 is computed per region at draw time (`TextureContainer.maxLevel`)
-and degrades silently, by design; rule 3's alignment is refused at load; rule 1 and rule 3's margin are mip and
-texel content, which nothing in the engine checks. A page that breaks them loads and draws, with bleed at the
-borders. The kit tests them on its own output.
+and degrades silently, by design; rule 3's alignment is refused at load and rule 4 at draw time; rule 1 and rule
+3's margin are mip and texel content, which nothing in the engine checks. A page that breaks them loads and draws,
+with bleed at the borders. The kit tests them on its own output.
 Why: E-TEX-3 (foreign contribution at most 1/255 at every zoom) and E-TEX-4 (a trimmed sheet renders as its full
 canvas) hold only on pages built this way; the engine's tests prove its half on synthetic pages and show the other
 half failing (a whole-page wide-filter chain bleeds). Left open, the mip-content half would surface late, as
 image-quality defects on real assets with every engine test green. Building mips in the engine at load instead
-contradicts the container part above (offline mips; `levelCount` 0 is refused) and costs load time.
+contradicts E-TEX-2 (use the shipped mips, never generate them on art) and the recommendation above (offline mips),
+and costs load time; the reader refuses a `levelCount` of 0.
 Cost: alignment padding costs atlas area, and page sides are constrained with it (a page that is not a multiple of
 the alignment needs padding).
 Output sizes and the ASTC gate stay open with the kit, and with them: how many levels a page ships and which level
 each region should reach (it sets the alignment), and whether two regions that share an ASTC 4x4 block of a level
 (a block of level L spans 4 * 2^L level-0 texels) stay within E-TEX-3's 1/255 or need that alignment.
+Per-cell trim of a region drawn by column and row also stays open: it needs the kit's word on how a sheet's regions
+are written (one strip region, or one region per cell) and then either nothing from the engine but a way to name a
+column's region, or a per-cell trim in the region table and in `FramePlan.cell`. Until then rule 4 holds.
 
 **D7. Ground drawing.** Recommendation: opaque quads clipped by diamond geometry with shared integer-derived
 vertices (no alpha on internal edges); a baked ground layer per chunk as the fallback if overdraw or seams fail.
