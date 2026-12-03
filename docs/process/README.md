@@ -132,7 +132,13 @@ supervisor, who published it, confirms the five fields and the two pictures befo
 **Submit**, when a ticket lands with candidates. The loop writes a manifest of them from the implementer's Evidence,
 `scripts/references.py stage` lays out what to upload (the candidate as the owner is to see it, the render it came
 from, and for a changed reference the old image and the diff), the loop uploads those to the gallery's asset store and writes the rows that
-`scripts/references.py rows` prints: always `in_review`, never a decision field. The ticket waits in review and the
+`scripts/references.py rows` prints: always `in_review`, never a decision field. `stage` leaves a staging report
+beside the manifest (`<manifest>.staged.json`: per row id the stored file's hash and the row fields a file was laid
+out for), and `rows` reads it from there (HE-81): a row's `sha256` is the report's, so the hash an approval records
+is the hash of the image whose pictures were uploaded. `rows` refuses when the report is missing, when an image is
+no longer those bytes in the checkout (the answer is to stage and upload again, never to run `rows` alone), and
+when the URLs do not fill exactly the staged fields. `stage` refuses a changed reference without its `diff`. The
+ticket waits in review and the
 loop goes on. A new round replaces the row, with `round` one higher. A headless run has no gallery tools: it leaves
 the staged files and a note in `.build/auto-loop/gallery-outbox/`, and the supervisor uploads and writes the rows
 after the run.
