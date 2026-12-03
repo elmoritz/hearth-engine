@@ -46,7 +46,8 @@ import Testing
     static let footprintFloor: UInt64 = 2 << 20
 
     /// Whether every reading lies within 2% or 2 MiB of the first, whichever is larger, in either direction
-    /// (E-MEM-2, E-TEX-11). Integer arithmetic, so the boundary is exact.
+    /// (E-MEM-2). Integer arithmetic, so the boundary is exact. E-TEX-11 applies the same limit, as
+    /// `footprintLimit`, to the two ends of its series through `replaceVerdict`, which may set one step aside.
     static func withinFootprintLimit(_ readings: [UInt64]) -> Bool {
         guard let first = readings.first else { return false }
         return readings.allSatisfy { reading in
@@ -198,7 +199,8 @@ import Testing
     enum ReplaceVerdict: Equatable {
         /// The last reading is within the limit of the baseline.
         case flat
-        /// It is not, because of one rise of `bytes` in the reading after replace `replace`; without that rise it is.
+        /// It is not, because the reading after replace `replace` rose `bytes` above the highest reading before it;
+        /// without that rise it is.
         case step(replace: Int, bytes: UInt64)
         /// The footprint grew, or fell, past the limit.
         case outside
@@ -207,12 +209,17 @@ import Testing
     /// The verdict on the readings after each replace, or `nil` when there are fewer than the warm-up.
     ///
     /// The baseline is the reading after replace `replaceWarmup` and the limit is `footprintLimit` of it. A series
-    /// whose last reading is past the limit is still steady when one rise between two consecutive readings after
-    /// the baseline, of at most twice the limit, accounts for it: the last reading within half the limit of the
-    /// baseline plus that rise. The Metal driver takes memory on the process's graphics ledger once, at a replace
-    /// nothing in the engine chooses and in no engine resource (HE-62: up to 2.5 MB when many processes share the
-    /// GPU). A leak per replace is a slope: with one of its 95 rises set aside the other 94 must fit in half the
-    /// limit, so it is held to the limit exactly as before.
+    /// whose last reading is past the limit is still steady when one rise, of at most twice the limit, accounts for
+    /// it: the last reading within half the limit of the baseline plus that rise. The Metal driver takes memory on
+    /// the process's graphics ledger once, at a replace nothing in the engine chooses and in no engine resource
+    /// (HE-62: up to 2.5 MB when many processes share the GPU).
+    ///
+    /// A rise is what a reading adds above the highest reading since the baseline, the baseline included, so the
+    /// rises add up to how far the series got above its baseline. The recovery from a dip adds nothing and is no
+    /// rise (HE-77: measured against the reading before it, a recovery was set aside as the step and hid a climb
+    /// of its own size), and a jump that follows a fall counts from the high, not from the fall. A leak per
+    /// replace is a slope: with one of its rises set aside the others must fit in half the limit, so it is held
+    /// to the limit exactly as without the rule.
     static func replaceVerdict(_ readings: [UInt64]) -> ReplaceVerdict? {
         guard let (baseline, last) = steadyState(readings) else { return nil }
         let limit = footprintLimit(baseline)
@@ -223,8 +230,10 @@ import Testing
         // A fall past the limit is not a step: a rise on the way only puts the last reading further from it.
         guard last > baseline else { return .outside }
         var step: (replace: Int, bytes: UInt64)?
-        for index in replaceWarmup..<readings.count where readings[index] > readings[index - 1] {
-            let rise = readings[index] - readings[index - 1]
+        var high = baseline
+        for index in replaceWarmup..<readings.count where readings[index] > high {
+            let rise = readings[index] - high
+            high = readings[index]
             let rest = change > rise ? change - rise : rise - change
             if rise <= 2 * limit, rest <= limit / 2, rise > step?.bytes ?? 0 {
                 step = (index + 1, rise)
