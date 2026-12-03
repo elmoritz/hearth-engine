@@ -10,7 +10,8 @@ pipelines warmed at init, one render pass per frame or the two-pass fallback. Si
 written to and read from a versioned scene file (D18). Textures load from the engine's own container into a texture
 library that accounts, evicts, purges and replaces them; since HE-47 the frame loop hands its library to the host and
 purges it on a memory warning. Since HE-3 the scene is composited in linear light and encoded once, by the final
-stage (D1, provisional until #49).
+stage (D1, provisional until #49). Since HE-4 a frame also holds sprites: stacks of layers with named slots, glow,
+intensity, tint, alpha and fill modes, all through the one premultiplied blend state.
 
 ## Invariants
 
@@ -52,7 +53,11 @@ One package (`Package.swift`: Swift 6 language mode and warnings as errors on ev
 The engine imports nothing of the harness. Inside `HearthEngine`:
 
 - **Values** (`EngineTime.swift`, `PixelImage.swift`, `FrameDescription.swift`, `EngineError.swift`): plain `Sendable`
-  values with no GPU object and no closure.
+  values with no GPU object and no closure. A `Sprite` (HE-4) is one of them: a rectangle, a stack of
+  `SpriteLayer`s and named slots (bottom first), the layers inserted into those slots, and what applies to the
+  whole instance (tint, alpha, fill mode). `Sprite.resolvedLayers()` is the pure function that puts every insert at
+  its slot; a slot nothing is inserted into is nothing (E-BLEND-6). `Sprite.checkedLayers()` adds the rules on the
+  description (finite rectangle and values, slots declared once, no insert without its slot), each a `SpriteFault`.
 - **`ColorPipeline.swift`**: `SRGB` (the exact piecewise transfer functions, clamped, a table for bytes),
   `RGBA8.premultiplied()` and, internal, `ColorPipeline` and `OutputTransfer`: where D1 lives outside the page
   mapping. An `RGBA8` the engine draws or reads back is sRGB-encoded and premultiplied in linear light
@@ -60,7 +65,7 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   quads and the clear colour. Decode, float16 and encode are the identity on all 256 values, so an opaque draw
   reads back the bytes it was given.
 - **`SceneFile`** (`SceneFile.swift`, `SceneJSON.swift`): the scene file of D18. A scene is a list of tile layers
-  and a list of views (D24); a view is a name, a `RenderTarget` and a `FrameDescription`. Versions 1 and 2 name their
+  and a list of views (D24); a view is a name, a `RenderTarget` and a `FrameDescription`. Versions 1 to 3 name their
   layers and hold nothing else of them; their content is D16's (#25) and comes as a later version. The bytes are UTF-8
   JSON with one spelling (E-SER-3): keys sorted by UTF-8 bytes, two-space indent, a container that is empty or holds
   only scalars on one line, `Float` as Swift's shortest round-trip decimal without a trailing `.0`. `SceneJSON` is
@@ -71,6 +76,10 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   same rules (names non-empty and unique, target sides in range, rectangles finite), so whatever encodes decodes.
   Textures are named, never embedded: a fill is a colour or a texture by name, and from version 2 (HE-2, which
   writes it) a named region of one (`region`: `texture`, `name`, `sampling`); version 1 reads as HE-21 wrote it.
+  Version 3 (HE-4) adds `frame.sprites`: per sprite `alpha`, `inserts` (`layer`, `slot`), `mode` (exactly one of
+  `plain`, `silhouette`, `desaturated`), `rect`, `stack` (each element exactly one of `layer` and `slot`) and
+  `tint`; a layer is `fill`, `intensity`, `kind`. A frame of version 1 or 2 has no `sprites` key. A sprite's
+  numbers must be finite; its slots are written whether they resolve or not, and a value outside `0...1` as it is.
   Names compare as `String`s (canonical equivalence) while the bytes follow
   the scalars, so `==` scenes may encode differently; one value always encodes the same. `RenderOptions` are not
   in the file: they are the replaying caller's choice. Colour bytes are read as written in every version and mean
@@ -82,7 +91,14 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   `TextureID` is resolved once to a slot. Per textured draw it computes the region's uv, the level of detail (from the canvas size over the quad size, clamped to the
   region's `maxLevel`) and the clamp rectangle, per axis and never past half the region: linear sampling insets by half
   a texel of the coarsest level its footprint reads, nearest by half a level-0 texel (it reads the texel it falls
-  in, which on an aligned region is always the region's own).
+  in, which on an aligned region is always the region's own). Sprites are planned after every quad, in order, one
+  draw per layer, bottom first, every one `.premultipliedOver`: the one blend state of E-BLEND-2. Each draw
+  carries a `Shading` (`.identity` for a quad): one premultiplied `multiplier` (the tint through
+  `ColorPipeline.sceneColor`, times alpha, times the layer's intensity, with dim on rgb), the silhouette's `flat`
+  colour, `desaturate`, and whether the layer is a glow. Values from outside clamp to `0...1` and are refused
+  when not finite (`invalidSprite`). A layer with nothing left of it (alpha times intensity 0), and a glow under a
+  silhouette, is absent: no draw, its texture not resolved. A missing or non-resident texture of a layer draws
+  what the options say, shaded like the layer.
 - **`Textures/`**: `TextureContainer` and `KTX2Reader` (the container of D6: a strict KTX2 subset, parsed without
   touching texels; nothing else knows the byte format), `TextureRegistry` (internal, pure: entries, accounting, LRU
   by a counter, the published `TextureTable`) and `TextureLibrary` (the concurrency shell: one lock over the
@@ -140,7 +156,12 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   from before the latest return to `.active` is logged and does not pause the loop.
 - **`Shaders/Quad.metal`**: compiled by the build into the target's bundle. Nothing compiles shader source at run
   time. One textured fragment function for every texture: per-draw data carries the clamp rectangle, the level, the
-  sampling mode (both samplers bound once) and whether to multiply by alpha. The Metal Toolchain it needs is checked
+  sampling mode (both samplers bound once) and whether to multiply by alpha. One function, `shade`, decides what
+  a draw outputs from its source and its `Shading` block (fragment buffer 1), for the solid and the textured path
+  of both pass layouts, in linear light: a glow's alpha becomes 0, so the premultiplied blend adds it; a
+  silhouette becomes `flat * alpha`, anything else moves toward its Rec. 709 luminance by `desaturate`; the result
+  is multiplied by `multiplier` on all four channels. The identity leaves the source bit for bit, so a quad draws
+  as it did before HE-4. No pipeline was added for any of it. The Metal Toolchain it needs is checked
   by `scripts/metal-toolchain` before every build (B-TOOL-1).
 
 Texture rules the code holds:
@@ -215,7 +236,7 @@ Inside `HearthHarness`:
 - **`Footprint`**: the process's `phys_footprint`.
 - **`HarnessScene`**: a named scene, its textures and its frame as a function of `EngineTime`. `catalogue()` is the
   scene catalogue of D19; `postcard` is its smoke-test scene and stays opaque; `overlay` holds what is blended
-  (alpha ramp, soft sprite, a moving half-transparent bar, a light) over the swatch chart.
+  (alpha ramp, soft sprite, a moving half-transparent bar, a light, three sprites) over the swatch chart.
 - **`SplitMix64`**: the seeded generator of every property test. **`PixelImage.sha256`**: size and pixels.
 
 ## Public surface
@@ -235,6 +256,14 @@ Inside `HearthHarness`:
   top-left, y down) filled with an `RGBA8`, a whole texture (nearest) or `.region(TextureID, name, Sampling)`, with
   a `Blend`: `.opaque` (blending off, the default) or `.premultipliedOver`. Opaque quads come first (E-PASS-3).
   A colour is sRGB-encoded and premultiplied in linear light; an opaque quad reads back the bytes it was given.
+  `FrameDescription.sprites`: an ordered list of `Sprite`, drawn after every quad.
+- `Sprite`: `rect`, `stack` (`Sprite.Element`: `.layer(SpriteLayer)` or `.slot(String)`, bottom first), `inserts`
+  (`Sprite.Insert`: a slot's name and a layer; several into one slot keep their order), `tint` (default `.white`,
+  a multiplier), `alpha` (default 1) and `mode` (`Sprite.FillMode`: `.plain`, `.silhouette(RGBA8)`: rgb replaced,
+  alpha kept, or `.desaturated(amount:dim:)`). `SpriteLayer`: a `Quad.Fill`, a `Kind` (`.surface` or `.glow`:
+  light with alpha 0, added) and an `intensity`. `alpha`, `intensity`, `amount` and `dim` clamp to `0...1`.
+  `SpriteFault` (`rectNotFinite`, `valueNotFinite`, `duplicateSlot`, `unknownSlot`) says what
+  `EngineError.invalidSprite` refused.
 - `SRGB` (`linear(fromEncoded:)`, `encoded(fromLinear:)`, `linear(fromByte:)`, `byte(fromLinear:)`) and
   `RGBA8.premultiplied()`, which turns a straight colour into the form the engine composites.
 - `RenderTarget` (size and `PixelFormat`), `RenderOptions` (`missingTexture`: throw, the default, or draw the
@@ -258,7 +287,8 @@ Inside `HearthHarness`:
 - `EngineError`: `noDevice`, `missingTexture`, `malformedAssetHeader`, `unsupportedFormat`, `invalidTargetSize`,
   `invalidQuad`, `opaqueAfterBlended`, `textureTooLarge`, `gpuFailure`, `malformedContainer`, `texturePageTooLarge`,
   `textureOverBudget`, `missingRegion`, `textureDescriptorRefused`, `unreadableAsset`, `unsupportedTextureEncoding`,
-  `invalidSceneFile(path:reason:)`, `unsupportedSceneVersion`. Every throwing function is `throws(EngineError)`.
+  `invalidSceneFile(path:reason:)`, `unsupportedSceneVersion`, `invalidSprite(index:_:)`. Every throwing function
+  is `throws(EngineError)`.
 
 `HearthHarness`:
 
@@ -286,14 +316,21 @@ Inside `HearthHarness`:
   host reaches it as `FrameLoop.textures`. The viewer's hot reload (#30) calls `replace`. A reload-on-use policy
   would read `FramePlan.nonResident` (what a frame named and could not draw) inside the loop; today the host
   reloads. Array textures are
-  refused (`arraysUnsupported`) until a ticket needs them. Batching (#6) moves the per-draw `TexturedDraw` into
-  per-instance data; the shader already has one textured path for both pass layouts.
+  refused (`arraysUnsupported`) until a ticket needs them. Batching (#6) moves the per-draw `TexturedDraw` and
+  `Shading` into per-instance data; the shader already has one textured path for both pass layouts, and every
+  sprite layer is one blend group.
+- **Sprites**: what a layer outputs is `FramePlan.shading(of:in:)` on the CPU and `shade` in the shader, and
+  nowhere else. A new per-instance effect is a field of `Shading` and a line of `shade` whose identity value leaves
+  the source untouched; a new layer kind is a `SpriteLayer.Kind` (and a spelling in the scene file). Tweens (#10)
+  write `alpha`, `tint` and `intensity`; overshoot is clamped, not refused. Sprites draw after the quads in the
+  order given: depth order across sprites is the sort's (#24), and a sprite's layers stay contiguous (E-SORT-7).
 - **Time**: on screen, time enters through `FrameContext.clock`, from the link's target timestamps; offscreen,
   through `HarnessScene.frame`. `render` takes no time while the engine has no animated value of its own. Tweens
   and particles (#10) reset cosmetic state on `FrameClock.discontinuity`.
 - **Frame-rate policy**: `FramePolicy.rate(for:)` is the whole table; a new input is a `FrameConditions` field.
 - **Scenes**: a new subsystem adds a `HarnessScene` to `catalogue()` and its parts to `postcard`, or to `overlay`
-  when they are blended (blended quads come last, and tests add opaque quads to the postcard).
+  when they are blended (blended quads come last, and tests add opaque quads to the postcard). `overlay` holds
+  three sprites since HE-4.
 - **The final stage**: grade and dither (#11) are fields of `FinalStage` and lines of `final_color`, set from the
   frame plan; both pass layouts get them at once.
 - **The compositing space**: `ColorPipeline` and `TexturePolicy.sampling`. D1-B is reproducible today for a
