@@ -23,7 +23,8 @@ full (once per review round, started by the loop) adds:
   diffcov     changed lines under Sources/ that no test executed (needs --base; below GATE_DIFFCOV_MIN,
               default 90, the step fails; `// cov:allow - why` exempts a line)
   mutation    scripts/mutate.py over the changed lines (needs --base); survivors are evidence for the
-              reviewer, never a failure by themselves
+              reviewer, never a failure by themselves. When the unmutated tests are red the step names
+              the tests that failed and RUN_DIR/mutation-baseline.log holds the whole output (E-GATE-2)
   perf        scripts/perf.py check: probes against docs/perf/baseline.json
 
 Before Package.swift exists only lint and selftest run and the rest report `skip`.
@@ -409,14 +410,28 @@ def step_mutation(r):
         return
     t = time.time()
     out_json = os.path.join(r.dir, "mutation.json")
+    # E-GATE-2: a red unmutated baseline leaves its whole output in the run directory.
     code, out = sh([sys.executable, "-I", os.path.join(ROOT, "scripts", "mutate.py"), "--base", r.base, "--out", out_json,
+                    "--baseline-out", os.path.join(r.dir, "mutation-baseline.log"),
                     "--max", os.environ.get("GATE_MUTANTS", "24"), "--seconds", os.environ.get("GATE_MUTATION_SECONDS", "600")],
                    r.log("mutation"), timeout=7200)
-    head = next((l for l in out.splitlines() if l.startswith("mutation:") or l.startswith("mutate:")), "")
-    surv = [l for l in out.splitlines() if l.startswith("SURVIVED")]
+    status, detail, lines, surv = mutation_note(code, out)
     r.summary["survivors"] = surv
-    status = "FAIL" if code != 0 else ("warn" if surv else "ok")
-    r.note("mutation", status, head.split(": ", 1)[-1], surv if code == 0 else out.strip().splitlines()[-6:], time.time() - t)
+    r.note("mutation", status, detail, lines, time.time() - t)
+
+
+def mutation_note(code, out):
+    """(status, detail, lines, survivors) of the mutation step from mutate.py's exit code and output. A run that
+    failed shows what follows its head line: for a red baseline (E-GATE-2) the tests that failed, which are
+    twelve lines at most, the number a step prints. Of more than twelve the last are shown: a tree that was not
+    restored is said at the end, after the survivors."""
+    all_lines = out.strip().splitlines()
+    head = next((l for l in all_lines if l.startswith("mutation:") or l.startswith("mutate:")), "")
+    surv = [l for l in all_lines if l.startswith("SURVIVED")]
+    if code == 0:
+        return ("warn" if surv else "ok"), head.split(": ", 1)[-1], surv, surv
+    rest = all_lines[all_lines.index(head) + 1:] if head else all_lines
+    return "FAIL", head.split(": ", 1)[-1], rest[-12:], surv
 
 
 def step_perf(r):
@@ -709,7 +724,27 @@ def self_test():
         ("error lines", error_lines("a\nx.swift:3:1: error: no\nb\nx.swift:3:1: error: no\n") == ["x.swift:3:1: error: no"]),
         ("validation banner is not a message", validation_messages(
             "12:00 helper[1:2] Metal API Validation Enabled\n12:00 helper[1:2] Metal GPU Validation Enabled\nTest passed\n") == ([], {"API", "GPU"})),
-        ("no banner means not validated", validation_messages("Test passed\n") == ([], set())),
+        ("a red baseline shows what follows its head line", mutation_note(
+            1, "mutate: the unmutated tests do not pass; fix that first\nmutate: the whole output is in F\n"
+               "mutate: 1 test failed:\n  Test \"a\": 1 issue, first at A.swift:1:1: no\nTest run with 2 tests failed after 1s.\n")
+         == ("FAIL", "the unmutated tests do not pass; fix that first",
+             ["mutate: the whole output is in F", "mutate: 1 test failed:", "  Test \"a\": 1 issue, first at A.swift:1:1: no",
+              "Test run with 2 tests failed after 1s."], [])),
+        ("a failed mutation run with no head line shows every line", mutation_note(3, "Traceback\n  boom\n")
+         == ("FAIL", "", ["Traceback", "  boom"], [])),
+        ("a failed mutation run that is only its head line shows none", mutation_note(1, "mutate: no Package.swift; nothing to mutate\n")
+         == ("FAIL", "no Package.swift; nothing to mutate", [], [])),
+        ("a failed mutation run of twelve lines shows all, of thirteen the last twelve",
+         mutation_note(1, "mutate: x\n" + "\n".join("l%d" % i for i in range(12)))[2] == ["l%d" % i for i in range(12)]
+         and mutation_note(3, "mutation: x\n" + "\n".join("SURVIVED %d" % i for i in range(12)) + "\nmutate: TREE NOT RESTORED:")[2]
+         == ["SURVIVED %d" % i for i in range(1, 12)] + ["mutate: TREE NOT RESTORED:"]),
+        ("survivors warn and are the lines", mutation_note(
+            0, "mutation: 2 of 2 possible mutants run (2 planned, 9s): 1 killed, 1 survived, 0 invalid\nSURVIVED a.swift:1 [x] `a` -> `b`\n")
+         == ("warn", "2 of 2 possible mutants run (2 planned, 9s): 1 killed, 1 survived, 0 invalid",
+             ["SURVIVED a.swift:1 [x] `a` -> `b`"], ["SURVIVED a.swift:1 [x] `a` -> `b`"])),
+        ("no survivors is ok with no lines", mutation_note(0, "mutation: 1 of 1 possible mutants run (1 planned, 9s): 1 killed, 0 survived, 0 invalid\n")
+         == ("ok", "1 of 1 possible mutants run (1 planned, 9s): 1 killed, 0 survived, 0 invalid", [], [])),
+        ("no banner means not validated",validation_messages("Test passed\n") == ([], set())),
         ("the GPU banner alone is not the API layer", validation_messages("x Metal GPU Validation Enabled\n") == ([], {"GPU"})),
         ("the API banner alone is not shader validation", validation_messages("x Metal API Validation Enabled\n") == ([], {"API"})),
         ("validation messages are counted", validation_messages(
