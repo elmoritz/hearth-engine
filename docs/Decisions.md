@@ -164,7 +164,9 @@ Each sprite's intended quad must agree with its observed bounding box. The repor
 schema, deterministic output and a queryable, summarised form. It is not a second source of truth: the catalogue
 states per test which evidence it needs, and the PNG stays the only thing a human approves. Rules:
 1. Reference images are human-approved only. An agent proposes a candidate with a diff; the owner approves in the
-   viewer's review mode, which records the image hash; a commit that changes a reference without that record fails.
+   review gallery, which records the hash of the image the owner saw; `scripts/references.py decide` writes the
+   approval record (`<image>.approval.json`, schema `hearth.reference-approval/1`) from that row and from nothing
+   else; a commit that changes a reference without a record whose hash matches the image fails.
 2. Skipped is not passed. Every run writes a receipt (commit, GPU, ids run, passed and skipped, image hashes); a
    ticket is done only with a receipt showing zero skips on a real GPU.
 3. Every golden test has a negative control: with the feature broken the test must fail.
@@ -174,6 +176,12 @@ A model looking at an image is triage, never a gate. Limits: the device suite ne
 sessions have no GPU and can run only pure tests and the intended half of the report. Relates to D8. Catalogue: a
 harness suite (report schema and determinism, intended against observed, receipts, negative controls); E-HAR-5
 gains the receipt rule; a new evidence kind for report-based tests.
+
+**D22 amendment (2026-12-03): who writes the approval record.** Rule 1 named the viewer's review mode as the place
+the owner approves and the writer of the record. The viewer has no review mode: since the owner's decision of
+2026-12-01 (HE-50) the owner approves in the review gallery, and `scripts/references.py decide` is the one writer
+of the record. Rule 1 is reworded to say so (HE-52), and E-PROOF-1's pass column with it; the harness reads the
+record and never writes it (HE-28).
 
 ### D24: which games the engine is for
 
