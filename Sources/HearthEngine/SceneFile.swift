@@ -36,9 +36,10 @@ public struct SceneTileLayer: Sendable, Hashable {
 /// nothing the format does not define. Textures are named, never embedded.
 ///
 /// Encoding and decoding check the same rules, so whatever encodes decodes: names not empty and unique among the
-/// views and among the layers, target sides in `1...PixelImage.maximumDimension`, every quad's rectangle finite
-/// (JSON has no NaN or infinity). Anything else a frame holds is written as it is, so a replay meets the renderer's
-/// own refusal.
+/// views and among the layers, target sides in `1...PixelImage.maximumDimension`, every quad's rectangle and every
+/// number of a sprite finite (JSON has no NaN or infinity). Anything else a frame holds is written as it is (a
+/// value outside `0...1`, a sprite's slots whether they resolve or not), so a replay meets the renderer's own
+/// clamp or refusal.
 ///
 /// Names and texture names are `String`s, so equality, and the uniqueness of names, is Unicode canonical
 /// equivalence: `"\u{E9}"` and `"e\u{301}"` are one name. The bytes follow the scalars, so two scenes that are `==`
@@ -47,8 +48,8 @@ public struct SceneFile: Sendable, Hashable {
     /// The `format` member of every scene file.
     public static let format = "hearth-scene"
     /// The version this build writes. Version 2 adds region fills (`Quad.Fill.region`) to version 1, which reads
-    /// as HE-21 wrote it.
-    public static let version = 2
+    /// as HE-21 wrote it; version 3 adds a frame's sprites (`FrameDescription.sprites`, HE-4) to version 2.
+    public static let version = 3
     /// The versions this build reads (E-SER-2). Each has a fixture in the tests that must keep decoding.
     /// Colour bytes are read as written in every version and mean what an `RGBA8` means today: a file written
     /// before HE-3 is not converted on read (Decisions D18 amendment, E-SER-4).
@@ -104,6 +105,16 @@ public struct SceneFile: Sendable, Hashable {
                     throw .invalidSceneFile(path: "\(path).frame.quads[\(quadIndex)].rect.\(field)", reason: "not a finite number")
                 }
             }
+            // A sprite's slots are written as they are (a replay meets the renderer's refusal); its numbers must
+            // be ones JSON can hold.
+            for (spriteIndex, sprite) in view.frame.sprites.enumerated() {
+                let rect = sprite.rect
+                let values = [("rect.x", rect.x), ("rect.y", rect.y), ("rect.width", rect.width), ("rect.height", rect.height)]
+                    + sprite.unitValues.map { ($0.name, $0.value) }
+                for (field, value) in values where !value.isFinite {
+                    throw .invalidSceneFile(path: "\(path).frame.sprites[\(spriteIndex)].\(field)", reason: "not a finite number")
+                }
+            }
         }
     }
 
@@ -149,6 +160,16 @@ extension Quad.Blend {
     }
 }
 
+extension SpriteLayer.Kind {
+    /// The spelling in a scene file.
+    var sceneName: String {
+        switch self {
+        case .surface: "surface"
+        case .glow: "glow"
+        }
+    }
+}
+
 /// The mapping between `SceneFile` and its JSON, by version.
 enum SceneFileCodec {
     static func encode(_ scene: SceneFile) -> SceneJSON {
@@ -171,8 +192,53 @@ enum SceneFileCodec {
             "frame": .object([
                 "clearColor": encode(view.frame.clearColor),
                 "quads": .array(view.frame.quads.map(encode)),
+                "sprites": .array(view.frame.sprites.map(encode)),
             ]),
         ])
+    }
+
+    private static func encode(_ sprite: Sprite) -> SceneJSON {
+        let mode: SceneJSON =
+            switch sprite.mode {
+            case .plain: .object(["plain": .object([:])])
+            case .silhouette(let color): .object(["silhouette": encode(color)])
+            case .desaturated(let amount, let dim):
+                .object(["desaturated": .object(["amount": .float(amount), "dim": .float(dim)])])
+            }
+        return .object([
+            "alpha": .float(sprite.alpha),
+            "inserts": .array(sprite.inserts.map { .object(["layer": encode($0.layer), "slot": .string($0.slot)]) }),
+            "mode": mode,
+            "rect": encode(sprite.rect),
+            "stack": .array(sprite.stack.map { element in
+                switch element {
+                case .layer(let layer): .object(["layer": encode(layer)])
+                case .slot(let name): .object(["slot": .string(name)])
+                }
+            }),
+            "tint": encode(sprite.tint),
+        ])
+    }
+
+    private static func encode(_ layer: SpriteLayer) -> SceneJSON {
+        .object([
+            "fill": encode(layer.fill), "intensity": .float(layer.intensity), "kind": .string(layer.kind.sceneName),
+        ])
+    }
+
+    private static func encode(_ rect: PixelRect) -> SceneJSON {
+        .object(["x": .float(rect.x), "y": .float(rect.y), "width": .float(rect.width), "height": .float(rect.height)])
+    }
+
+    private static func encode(_ fill: Quad.Fill) -> SceneJSON {
+        switch fill {
+        case .color(let color): .object(["color": encode(color)])
+        case .texture(let id): .object(["texture": .string(id.name)])
+        case .region(let id, let name, let sampling):
+            .object(["region": .object([
+                "name": .string(name), "sampling": .string(sampling.sceneName), "texture": .string(id.name),
+            ])])
+        }
     }
 
     private static func encode(_ color: RGBA8) -> SceneJSON {
@@ -180,23 +246,7 @@ enum SceneFileCodec {
     }
 
     private static func encode(_ quad: Quad) -> SceneJSON {
-        let fill: SceneJSON =
-            switch quad.fill {
-            case .color(let color): .object(["color": encode(color)])
-            case .texture(let id): .object(["texture": .string(id.name)])
-            case .region(let id, let name, let sampling):
-                .object(["region": .object([
-                    "name": .string(name), "sampling": .string(sampling.sceneName), "texture": .string(id.name),
-                ])])
-            }
-        return .object([
-            "blend": .string(quad.blend.sceneName),
-            "fill": fill,
-            "rect": .object([
-                "x": .float(quad.rect.x), "y": .float(quad.rect.y),
-                "width": .float(quad.rect.width), "height": .float(quad.rect.height),
-            ]),
-        ])
+        .object(["blend": .string(quad.blend.sceneName), "fill": encode(quad.fill), "rect": encode(quad.rect)])
     }
 
     static func decode(_ bytes: [UInt8]) throws(EngineError) -> SceneFile {
@@ -215,7 +265,8 @@ enum SceneFileCodec {
         return scene
     }
 
-    /// Versions 1 and 2 share their shape; a fill of version 1 is a colour or a texture, version 2 adds a region.
+    /// The versions share their shape; a fill of version 1 is a colour or a texture, version 2 adds a region, and
+    /// version 3 a frame's sprites.
     private static func decodeBody(_ root: SceneValue, version: Int) throws(EngineError) -> SceneFile {
         let members = try root.members(exactly: ["format", "version", "layers", "views"])
         var layers = [SceneTileLayer]()
@@ -237,15 +288,24 @@ enum SceneFileCodec {
         guard let format = PixelFormat.allCases.first(where: { $0.sceneName == formatName }) else {
             throw formatValue.failure("unknown pixel format \"\(formatName)\"")
         }
-        let frame = try members.value("frame").members(exactly: ["clearColor", "quads"])
+        // A frame of version 1 or 2 has no sprites, and says so by not having the key.
+        let hasSprites = version >= 3
+        let frame = try members.value("frame").members(
+            exactly: hasSprites ? ["clearColor", "quads", "sprites"] : ["clearColor", "quads"])
         var quads = [Quad]()
         for quad in try frame.value("quads").elements() {
             quads.append(try decodeQuad(quad, version: version))
         }
+        var sprites = [Sprite]()
+        if hasSprites {
+            for sprite in try frame.value("sprites").elements() {
+                sprites.append(try decodeSprite(sprite, version: version))
+            }
+        }
         return SceneView(
             name: try members.value("name").string(),
             target: RenderTarget(width: try target.value("width").int(), height: try target.value("height").int(), format: format),
-            frame: FrameDescription(clearColor: try decodeColor(try frame.value("clearColor")), quads: quads))
+            frame: FrameDescription(clearColor: try decodeColor(try frame.value("clearColor")), quads: quads, sprites: sprites))
     }
 
     private static func decodeQuad(_ value: SceneValue, version: Int) throws(EngineError) -> Quad {
@@ -255,7 +315,71 @@ enum SceneFileCodec {
         guard let blend = Quad.Blend.allCases.first(where: { $0.sceneName == blendName }) else {
             throw blendValue.failure("unknown blend \"\(blendName)\"")
         }
-        let fillValue = try members.value("fill")
+        let fill = try decodeFill(try members.value("fill"), version: version)
+        return Quad(rect: try decodeRect(try members.value("rect")), fill: fill, blend: blend)
+    }
+
+    private static func decodeSprite(_ value: SceneValue, version: Int) throws(EngineError) -> Sprite {
+        let members = try value.members(exactly: ["alpha", "inserts", "mode", "rect", "stack", "tint"])
+        var stack = [Sprite.Element]()
+        for element in try members.value("stack").elements() {
+            let content = try element.members()
+            if content.members.count == 1, let layer = content["layer"] {
+                stack.append(.layer(try decodeLayer(layer, version: version)))
+            } else if content.members.count == 1, let slot = content["slot"] {
+                stack.append(.slot(try slot.string()))
+            } else {
+                throw element.failure("expected exactly one of \"layer\" and \"slot\"")
+            }
+        }
+        var inserts = [Sprite.Insert]()
+        for insert in try members.value("inserts").elements() {
+            let content = try insert.members(exactly: ["layer", "slot"])
+            inserts.append(Sprite.Insert(
+                slot: try content.value("slot").string(), layer: try decodeLayer(try content.value("layer"), version: version)))
+        }
+        return Sprite(
+            rect: try decodeRect(try members.value("rect")), stack: stack, inserts: inserts,
+            tint: try decodeColor(try members.value("tint")), alpha: try members.value("alpha").float(),
+            mode: try decodeMode(try members.value("mode")))
+    }
+
+    private static func decodeLayer(_ value: SceneValue, version: Int) throws(EngineError) -> SpriteLayer {
+        let members = try value.members(exactly: ["fill", "intensity", "kind"])
+        let kindValue = try members.value("kind")
+        let kindName = try kindValue.string()
+        guard let kind = SpriteLayer.Kind.allCases.first(where: { $0.sceneName == kindName }) else {
+            throw kindValue.failure("unknown kind \"\(kindName)\"")
+        }
+        return SpriteLayer(
+            fill: try decodeFill(try members.value("fill"), version: version), kind: kind,
+            intensity: try members.value("intensity").float())
+    }
+
+    private static func decodeMode(_ value: SceneValue) throws(EngineError) -> Sprite.FillMode {
+        let members = try value.members()
+        if members.members.count == 1, let plain = members["plain"] {
+            _ = try plain.members(exactly: [])
+            return .plain
+        }
+        if members.members.count == 1, let color = members["silhouette"] {
+            return .silhouette(try decodeColor(color))
+        }
+        if members.members.count == 1, let desaturated = members["desaturated"] {
+            let content = try desaturated.members(exactly: ["amount", "dim"])
+            return .desaturated(amount: try content.value("amount").float(), dim: try content.value("dim").float())
+        }
+        throw value.failure("expected exactly one of \"plain\", \"silhouette\" and \"desaturated\"")
+    }
+
+    private static func decodeRect(_ value: SceneValue) throws(EngineError) -> PixelRect {
+        let rect = try value.members(exactly: ["x", "y", "width", "height"])
+        return PixelRect(
+            x: try rect.value("x").float(), y: try rect.value("y").float(),
+            width: try rect.value("width").float(), height: try rect.value("height").float())
+    }
+
+    private static func decodeFill(_ fillValue: SceneValue, version: Int) throws(EngineError) -> Quad.Fill {
         let fillMembers = try fillValue.members()
         let fill: Quad.Fill
         let kinds = version == 1 ? ["color", "texture"] : ["color", "texture", "region"]
@@ -272,12 +396,7 @@ enum SceneFileCodec {
         case "texture": fill = .texture(TextureID(try content.string()))
         default: fill = try decodeRegion(content)
         }
-        let rect = try members.value("rect").members(exactly: ["x", "y", "width", "height"])
-        return Quad(
-            rect: PixelRect(
-                x: try rect.value("x").float(), y: try rect.value("y").float(),
-                width: try rect.value("width").float(), height: try rect.value("height").float()),
-            fill: fill, blend: blend)
+        return fill
     }
 
     private static func decodeRegion(_ value: SceneValue) throws(EngineError) -> Quad.Fill {
