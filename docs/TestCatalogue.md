@@ -171,7 +171,7 @@ The comparison itself is code, so it has tests: a comparison that cannot fail pr
 | E-XF-1 | Pivot convention: canvas px from top-left, y down | G | A numbered synthetic part turned 90 degrees lands where the analytic reference puts it (the kit's rotated reference is C-COMP-2) |
 | E-XF-2 | `spin`: angle = speed x t, counter-clockwise on screen; speed from data or caller | P | Exact against the formula |
 | E-XF-3 | `sway`: `amplitude_deg * sin(2π(t/period_s + phase))` (also covers "rock" parts such as the brewery lid, IdleVillage #538) | P | Exact to 1e-6 against the formula for sampled amplitudes, periods and phases (the woodlot's numbers are C-XF-1) |
-| E-XF-4 | `frames`: column `floor(frames * ((t/period_s) mod 1))`, never rotated | P+G | Column sequence of a synthetic 8-cell numbered sheet over one second; each column shows its cell (the sawmill's `layercheck` renders are C-COMP-2) |
+| E-XF-4 | `frames`: column `floor(frames * ((t/period_s) mod 1))`, never rotated. The engine computes it as `EngineTime.frameIndex` at `frames / period_s` columns per second, so with E-TIME-1's epsilon: a time within 1e-6 of a column before a boundary is already the next column | P+G | Column sequence of a synthetic 8-cell numbered sheet over one second; each column shows its cell (the sawmill's `layercheck` renders are C-COMP-2) |
 | E-XF-5 | Moved to C-MAN-3 (D21): "missing `motion` means `spin`" is a kit manifest rule | - | - |
 | E-XF-6 | Mirroring about the anchor (critter rows), light flips with it | G | Mirrored `left` lands at the `right` placement, anchor fixed |
 | E-XF-7 | Runtime amplitude scaling (gust x1.5, Reduce Motion) keeps period and phase | P | Zero crossings unchanged |

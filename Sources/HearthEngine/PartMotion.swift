@@ -8,7 +8,9 @@ import Foundation
 ///
 /// A motion never gives a value that is not finite. Where there is nothing to compute (a time, a speed, an
 /// amplitude or a phase that is not finite; a period that is not positive and finite) the part stands still:
-/// angle 0, column 0.
+/// angle 0, column 0. A flipbook without a sheet (a `count` below 1) is the exception to "stands still": its
+/// column is 0 and its pose keeps the count, a cell of no sheet, which the renderer refuses
+/// (`SpriteFault.cellOutOfRange`) rather than draw something the caller did not describe.
 public enum PartMotion: Sendable, Hashable {
     /// A steady turn: `angle = degreesPerSecond * t`, counter-clockwise on screen for a positive speed (E-XF-2).
     case spin(degreesPerSecond: Double)
@@ -16,7 +18,8 @@ public enum PartMotion: Sendable, Hashable {
     /// `phase` in turns (E-XF-3). A part that rocks is a sway.
     case sway(amplitudeDegrees: Double, period: Double, phase: Double)
     /// A flipbook: column `floor(count * ((t / period) mod 1))` of a sheet of `count` columns, once through per
-    /// `period` seconds. Never rotated (E-XF-4).
+    /// `period` seconds, with `EngineTime.frameIndex`'s epsilon at a boundary (`column(at:)`). Never rotated
+    /// (E-XF-4). A `count` below 1 is no sheet: the pose it gives is refused when drawn.
     case frames(count: Int, period: Double)
 
     /// The part's angle at `time` in degrees, counter-clockwise on screen, not wrapped. 0 for a flipbook.
@@ -40,7 +43,8 @@ public enum PartMotion: Sendable, Hashable {
     /// The flipbook's column at `time`, in `0..<count`. 0 for a spin or a sway.
     ///
     /// `EngineTime.frameIndex` at `count / period` columns per second: a time exactly on a boundary is that column
-    /// at any uptime.
+    /// at any uptime, and so is a time within E-TIME-1's epsilon (1e-6 of a column) before it, where a bare
+    /// `floor` would still give the column before.
     public func column(at time: EngineTime) -> Int {
         guard case .frames(let count, let period) = self else { return 0 }
         return time.frameIndex(framesPerSecond: Double(count) / period, count: count)
