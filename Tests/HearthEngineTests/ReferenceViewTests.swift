@@ -454,13 +454,10 @@ import Testing
         #expect([UInt8](try Data(contentsOf: URL(fileURLWithPath: try #require(solidUploads["reference_url"])))) == PNGEncoder.encode(solid))
         #expect(plan[1]["labels"] as? [String: String] == [:])
 
-        var urls = [String: [String: String]]()
-        for entry in plan {
-            let id = try #require(entry["id"] as? String)
-            let fields = try #require(entry["uploads"] as? [String: String]).keys
-            urls[id] = Dictionary(uniqueKeysWithValues: fields.map { ($0, "https://example.invalid/\(id)/\($0)") })
-        }
-        let urlFile = try checkout.writeJSON(".build/urls.json", urls)
+        // The URLs file names the staging run its uploads came from, as the report names it (HE-87).
+        let run = try Self.stagingRun(in: checkout)
+        #expect(run.count == 64 && run.allSatisfy { $0.isHexDigit && !$0.isUppercase })
+        let urlFile = try checkout.writeJSON(".build/urls.json", try Self.urls(for: plan, run: run))
         let listed = try checkout.references([
             "rows", "--ticket", "7", "--round", "1", "--manifest", manifest.path, "--urls", urlFile.path, "--now", "2026-12-02T09:00:00Z",
         ])
@@ -473,6 +470,75 @@ import Testing
         #expect(rows[0]["path"] as? String == "\(Self.references)/E-ALPHA-1-edge.png")
         #expect(rows[1]["reference_label"] == nil && rows[1]["reference_light_url"] == nil)
         #expect(rows[1]["sha256"] as? String == ReferenceView.sha256(PNGEncoder.encode(solid)))
+    }
+
+    /// The staging run `stage` wrote into the report beside `.build/manifest.json`.
+    static func stagingRun(in checkout: ScratchCheckout) throws -> String {
+        let data = try Data(contentsOf: checkout.root.appendingPathComponent(".build/manifest.staged.json"))
+        let report = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        return try #require(report["staging_run"] as? String)
+    }
+
+    /// A URLs file for what `stage` printed: one URL per staged field, and the staging run when one is given.
+    static func urls(for plan: [[String: Any]], run: String?) throws -> [String: Any] {
+        var urls = [String: Any]()
+        for entry in plan {
+            let id = try #require(entry["id"] as? String)
+            let fields = try #require(entry["uploads"] as? [String: String]).keys
+            urls[id] = Dictionary(uniqueKeysWithValues: fields.map { ($0, "https://example.invalid/\(id)/\($0)") })
+        }
+        urls["staging_run"] = run
+        return urls
+    }
+
+    /// HE-87: image A is staged and its uploads get URLs; image B is then recorded under the same name and staged.
+    /// The report and the checkout agree on B, so only the staging run holds A's URLs file off B's row.
+    @Test func `E-GOLD-7 rows refuses the URLs of an earlier staging and a URLs file without its staging run`() throws {
+        let checkout = try ScratchCheckout("restaged")
+        defer { checkout.remove() }
+        let staged = checkout.root.appendingPathComponent(".build/staged")
+        func stage(_ image: PixelImage) throws -> (plan: [[String: Any]], run: String) {
+            let manifest = try checkout.writeJSON(".build/manifest.json", [try Self.candidate("solid", image, in: checkout)])
+            let result = try checkout.references(["stage", "--ticket", "7", "--base", "main", "--manifest", manifest.path, "--out", staged.path])
+            try #require(result.code == 0, "\(result.output)")
+            let plan = try #require(try JSONSerialization.jsonObject(with: Data(result.output.utf8)) as? [[String: Any]])
+            return (plan, try Self.stagingRun(in: checkout))
+        }
+        func rows(_ urls: [String: Any]) throws -> (code: Int32, output: String) {
+            let file = try checkout.writeJSON(".build/urls.json", urls)
+            return try checkout.references([
+                "rows", "--ticket", "7", "--round", "1", "--manifest", checkout.root.appendingPathComponent(".build/manifest.json").path,
+                "--urls", file.path, "--now", "2026-12-03T09:00:00Z",
+            ])
+        }
+
+        let first = try PixelImage(width: 2, height: 2, filledWith: RGBA8(10, 200, 30))
+        let second = try PixelImage(width: 2, height: 2, filledWith: RGBA8(200, 10, 30))
+        let a = try stage(first)
+        let urlsOfA = try Self.urls(for: a.plan, run: a.run)
+        #expect(try rows(urlsOfA).code == 0)
+
+        let b = try stage(second)
+        #expect(a.run != b.run)
+        let stale = try rows(urlsOfA)
+        #expect(stale.code == 2)
+        #expect(stale.output == "references: the urls are of staging run \(a.run), and this manifest was staged as run \(b.run); "
+            + "upload what stage laid out and write the URLs again\n")
+
+        // A URLs file written the way it was before HE-87, without the run, is refused too.
+        let unnamed = try rows(try Self.urls(for: b.plan, run: nil))
+        #expect(unnamed.code == 2)
+        #expect(unnamed.output == "references: the urls name no staging run (staging_run, as the staging report names it)\n")
+
+        // The control: the URLs of the second staging give the second image's row.
+        let listed = try rows(try Self.urls(for: b.plan, run: b.run))
+        #expect(listed.code == 0, "\(listed.output)")
+        let made = try #require(try JSONSerialization.jsonObject(with: Data(listed.output.utf8)) as? [[String: Any]])
+        #expect(made.count == 1 && made.first?["sha256"] as? String == ReferenceView.sha256(PNGEncoder.encode(second)))
+
+        // The same bytes staged again are the same run: the first image back, and its first URLs file holds.
+        #expect(try stage(first).run == a.run)
+        #expect(try rows(urlsOfA).code == 0)
     }
 
     @Test func `E-GOLD-7 a view made for other bytes is refused by stage and nothing is copied`() throws {
