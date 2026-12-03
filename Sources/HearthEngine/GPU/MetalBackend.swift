@@ -308,15 +308,15 @@ final class MetalBackend: GPUBackend {
             for batch in plan.batches {
                 try bind(.scene(batch.stage, blend: batch.blend, layout: layout, targetFormat: format), on: encoder)
                 for (index, slot) in batch.textures.enumerated() {
-                    let page = plan.table.slots[slot]?.page
-                    if page === set[index] { continue }
-                    guard let metal = page as? MetalPage else {
+                    // The guard comes first: no page at an index never bound would compare equal to nothing.
+                    guard let metal = plan.table.slots[slot]?.page as? MetalPage else {
                         encoder.endEncoding()  // cov:allow - a plan names only resident slots of Metal pages
                         throw .gpuFailure("texture slot \(slot) is not a Metal page")
                     }
+                    if metal === set[index] { continue }
                     let texture = metal.texture
                     encoder.setFragmentTexture(texture, index: index)
-                    set[index] = page
+                    set[index] = metal
                     frame.textureBinds += 1
                 }
                 // Sets fill from index 0, so what was never bound is a tail; after the first textured batch

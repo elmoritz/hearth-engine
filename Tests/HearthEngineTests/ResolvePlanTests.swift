@@ -208,7 +208,31 @@ struct ResolvePlanTests {
         #expect(SlotSet(count: 64).words.count == 1 && SlotSet(count: 65).words.count == 2 && SlotSet(count: 1).words.count == 1)
     }
 
-    @Test func `E-BATCH-6 a sprite with slots is walked once and builds no array`() throws {
+    @Test func `E-BATCH-6 an id unloaded between the pin and the record is not recorded`() async throws {
+        let (library, _) = TextureLibrary.fake()
+        for id in ["a", "b", "c"] {
+            _ = try await library.load(TextureID(id), from: try TextureLibraryTests.flat(.red))
+        }
+        let pinned = library.pin()
+        let used = pinned.slots(of: ["a", "b"])
+        library.unload("a")
+        library.recordUse(used, of: pinned)
+        // The pinned table still names it; the registry no longer holds it, so only the other is in use.
+        #expect(pinned.index["a"] != nil && library.registry.lastUsed == ["b"])
+        // The name loaded again is another texture, which no frame has named: a purge of the unused takes it,
+        // with the one the frame did not name, and keeps the one it did.
+        _ = try await library.load("a", from: try TextureLibraryTests.flat(.blue))
+        #expect(library.usage.residentCount == 3 && library.registry.lastUsed == ["b"])
+        #expect(library.purge(.unused) > 0)
+        #expect(library.info("a") == nil && library.info("b") != nil && library.info("c") == nil && library.usage.residentCount == 1)
+        // Every used id unloaded: nothing is in use, and the purge takes what is left.
+        let again = library.pin()
+        library.unload("b")
+        library.recordUse(again.slots(of: ["b"]), of: again)
+        #expect(library.registry.lastUsed.isEmpty)
+    }
+
+    @Test func `E-BATCH-6 a sprite with slots is checked and then walked in place and builds no array`() throws {
         var random = SplitMix64(seed: 0xBA7C_6001)
         let names = ["a", "b", "c"]
         for _ in 0..<1000 {

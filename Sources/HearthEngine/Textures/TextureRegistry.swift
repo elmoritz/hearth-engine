@@ -242,12 +242,14 @@ struct TextureRegistry: Sendable {
 
     /// Records that a frame planned against `table` named the slots in `used`: their ids are the most recently
     /// used (LRU) and what `purge(.unused)` keeps. The slots are read against `table`, the one the frame pinned,
-    /// so a table published since does not move them to other ids. Publishes nothing.
+    /// so a table published since does not move them to other ids. An id unloaded since the pin is not recorded:
+    /// a later load under its name is another texture, which no frame has named. Publishes nothing.
     mutating func recordUse(_ used: SlotSet, of table: TextureTable) {
         let now = tick()
         lastUsed.removeAll(keepingCapacity: true)
         for slot in used.slots where slot < table.ids.count {
             let id = table.ids[slot]
+            guard entries[id] != nil else { continue }
             lastUsed.insert(id)
             entries[id]?.lastUse = now
         }
