@@ -69,6 +69,13 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   refuses a pose, canvas or axis that is not finite, a canvas without area and a cell outside its sheet;
   `Sprite.eachPlacementValue` is the one list of the numbers that must be finite, as `eachUnitValue` is for the
   clamped ones.
+- **`PartMotion.swift`**: `PartMotion`, how a part moves, as pure maths from an `EngineTime` to a pose: `spin`
+  (`speed * t`, the one product, so exact, E-XF-2), `sway` (`amplitude * sin(2π(t / period + phase))`, the time
+  wrapped into the period first, E-XF-3) and `frames` (a flipbook's column, `EngineTime.frameIndex` at
+  `count / period` columns per second, E-XF-4). `scaled(amplitude:)` multiplies a sway's amplitude and keeps its
+  period and phase (E-XF-7). `pose(at:pivot:)` wraps the angle to one turn in `Double` before it becomes a `Float`.
+  A motion never gives a value that is not finite: where there is nothing to compute the part stands still. The
+  engine holds no motion and no time (invariant 2): the caller evaluates one and writes the pose into the frame.
 - **`SpriteTransform.swift`** (internal, pure): the affine map from a layer's rest position in target pixels to
   where it is drawn, in `Double`: the layer's turn on the canvas, then the instance's mirror, with the canvas scaled
   into the rectangle. The one place a pose and a mirror axis become positions. With one scale on both axes a turn is
@@ -288,6 +295,9 @@ Inside `HearthHarness`:
   the canvas, in canvas pixels from the top-left, y down.
   `SpriteFault` (`rectNotFinite`, `valueNotFinite`, `duplicateSlot`, `unknownSlot`, `canvasNotPositive`,
   `cellOutOfRange`, `sheetNotDivisible`, `sheetTrimmed`) says what `EngineError.invalidSprite` refused.
+- `PartMotion`: `.spin(degreesPerSecond:)`, `.sway(amplitudeDegrees:period:phase:)`, `.frames(count:period:)`;
+  `angle(at:)`, `column(at:)`, `scaled(amplitude:)` and `pose(at:pivot:)`, which gives the `SpriteLayer.Pose` of a
+  layer that moves this way at an `EngineTime`.
 - `SRGB` (`linear(fromEncoded:)`, `encoded(fromLinear:)`, `linear(fromByte:)`, `byte(fromLinear:)`) and
   `RGBA8.premultiplied()`, which turns a straight colour into the form the engine composites.
 - `RenderTarget` (size and `PixelFormat`), `RenderOptions` (`missingTexture`: throw, the default, or draw the
@@ -353,7 +363,10 @@ Inside `HearthHarness`:
   a term of that map. The transform is applied on the CPU, per corner, so batching (#6) needs nothing per instance
   for it.
 - **Time**: on screen, time enters through `FrameContext.clock`, from the link's target timestamps; offscreen,
-  through `HarnessScene.frame`. `render` takes no time while the engine has no animated value of its own. Tweens
+  through `HarnessScene.frame`. `render` takes no time while the engine has no animated value of its own. Part
+  motion (HE-5) keeps it that way: `PartMotion` is evaluated by whoever builds the frame, at the frame's time, and
+  the description holds the resulting pose. A new kind of motion is a case of `PartMotion` and, when it draws
+  differently, of `SpriteLayer.Pose`; a calm variant (E-ANIM-7) or a gust is `scaled(amplitude:)`. Tweens
   and particles (#10) reset cosmetic state on `FrameClock.discontinuity`.
 - **Frame-rate policy**: `FramePolicy.rate(for:)` is the whole table; a new input is a `FrameConditions` field.
 - **Scenes**: a new subsystem adds a `HarnessScene` to `catalogue()` and its parts to `postcard`, or to `overlay`
