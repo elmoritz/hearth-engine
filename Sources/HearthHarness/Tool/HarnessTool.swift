@@ -31,9 +31,17 @@ public enum HarnessTool {
     public static func run(
         _ arguments: [String], gpu: HarnessGPU.Availability = HarnessGPU.current
     ) async -> HarnessResult {
+        await run(arguments, gpu: gpu, renderer: nil)
+    }
+
+    /// `run` for a caller in this process that runs more than one command: `renderer`, a capturing renderer it
+    /// warmed once (`HarnessGPU.makeCapturingRenderer`), draws in place of one made and warmed per command. The
+    /// scene's textures are installed into it under their names, replacing what was there, and stay; whatever
+    /// else it holds is the caller's. It is used only where `gpu` has a device.
+    static func run(_ arguments: [String], gpu: HarnessGPU.Availability, renderer: OffscreenRenderer?) async -> HarnessResult {
         var outcome = Outcome()
         do throws(HarnessError) {
-            outcome = try await perform(try ToolArguments(arguments), gpu)
+            outcome = try await perform(try ToolArguments(arguments), Device(gpu: gpu, renderer: renderer))
         } catch {
             outcome.failure = error
         }
@@ -61,7 +69,13 @@ public enum HarnessTool {
         var failure: HarnessError?
     }
 
-    static func perform(_ arguments: ToolArguments, _ gpu: HarnessGPU.Availability) async throws(HarnessError) -> Outcome {
+    /// What a command draws with: whether there is a device, and a renderer the caller already warmed on it.
+    struct Device {
+        var gpu: HarnessGPU.Availability
+        var renderer: OffscreenRenderer?
+    }
+
+    static func perform(_ arguments: ToolArguments, _ gpu: Device) async throws(HarnessError) -> Outcome {
         switch arguments.command {
         case .render: try await render(arguments, gpu)
         case .report: try await report(arguments, gpu)
@@ -185,9 +199,10 @@ public enum HarnessTool {
     /// Draws `loaded` where there is a device and describes it where there is none; `needsGPU` makes the lack of
     /// one `noGPU` instead.
     static func frame(
-        _ loaded: LoadedScene, _ gpu: HarnessGPU.Availability, needsGPU: Bool, stem: String
+        _ loaded: LoadedScene, _ device: Device, needsGPU: Bool, stem: String
     ) async throws(HarnessError) -> Frame {
         let target = loaded.scene.target
+        let gpu = device.gpu
         guard gpu.isAvailable else {
             guard !needsGPU else { throw .noGPU }
             let library = TextureLibrary.described()
@@ -198,10 +213,14 @@ public enum HarnessTool {
             return Frame(report: FrameReport(scene: loaded.scene, intended: IntendedReport(list, target: target)))
         }
         let renderer: OffscreenRenderer
-        do throws(EngineError) {
-            renderer = try await HarnessGPU.makeCapturingRenderer(gpu)
-        } catch {
-            throw .engine(error)  // cov:allow - with a device the warm-up does not fail from a test
+        if let warmed = device.renderer {
+            renderer = warmed
+        } else {
+            do throws(EngineError) {
+                renderer = try await HarnessGPU.makeCapturingRenderer(gpu)
+            } catch {
+                throw .engine(error)  // cov:allow - with a device the warm-up does not fail from a test
+            }
         }
         try await fill(renderer.textures, loaded)
         let capture = try HarnessError.engine { () throws(EngineError) in try renderer.capture(loaded.frame, target: target) }
@@ -260,19 +279,42 @@ public enum HarnessTool {
         }
     }
 
-    /// Writes `files` into `directory`, all or none: a file that cannot be written removes those before it.
+    /// Why `write` refuses a name: a file cannot take the name of a directory.
+    struct NameOfDirectory: LocalizedError {
+        let name: String
+        var errorDescription: String? { "\(name) is a directory" }
+    }
+
+    /// What a file is called while `write` holds it beside its name.
+    static let stagingSuffix = ".writing"
+
+    /// Writes `files` into `directory`, all or none. Each is first written beside its name (`<name>.writing`) and
+    /// takes its name, replacing what was there, only when every one is written: a file that cannot be written
+    /// leaves the directory's files as they were, those of an earlier run included. A name that is a directory's
+    /// is refused before any file takes its name.
     static func write(_ files: [(name: String, bytes: Data)], to directory: URL) throws(HarnessError) -> [ObservedReport.File] {
-        var written = [URL]()
+        var staged = [(held: URL, name: URL)]()
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             for file in files {
                 let url = directory.appendingPathComponent(file.name)
-                try file.bytes.write(to: url, options: .atomic)
-                written.append(url)
+                var isDirectory: ObjCBool = false
+                if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue {
+                    throw NameOfDirectory(name: file.name)
+                }
+                let held = directory.appendingPathComponent(file.name + stagingSuffix)
+                staged.append((held, url))
+                try file.bytes.write(to: held)
+            }
+            for (held, name) in staged {
+                // rename(2) replaces a file in one step: a reader sees the old file or the new one.
+                guard rename(held.path, name.path) == 0 else {
+                    throw CocoaError(.fileWriteUnknown)  // cov:allow - both are files of one directory, written a moment ago
+                }
             }
         } catch {
-            for url in written {
-                try? FileManager.default.removeItem(at: url)
+            for (held, _) in staged {
+                try? FileManager.default.removeItem(at: held)
             }
             throw .writeFailed("\(directory.lastPathComponent): \(error.localizedDescription)")
         }
@@ -281,7 +323,7 @@ public enum HarnessTool {
 
     // MARK: Commands
 
-    static func render(_ arguments: ToolArguments, _ gpu: HarnessGPU.Availability) async throws(HarnessError) -> Outcome {
+    static func render(_ arguments: ToolArguments, _ gpu: Device) async throws(HarnessError) -> Outcome {
         let directory = URL(fileURLWithPath: try arguments.required("out"), isDirectory: true)
         let loaded = try scene(arguments)
         let name = try stem(arguments, loaded.scene)
@@ -302,7 +344,7 @@ public enum HarnessTool {
 
     /// The report `--from` names, or the frame of the scene the flags name.
     static func source(
-        _ arguments: ToolArguments, _ gpu: HarnessGPU.Availability, needsGPU: Bool
+        _ arguments: ToolArguments, _ gpu: Device, needsGPU: Bool
     ) async throws(HarnessError) -> (frame: Frame, folder: URL?) {
         guard let from = arguments["from"] else {
             let loaded = try scene(arguments)
@@ -322,7 +364,7 @@ public enum HarnessTool {
         ])
     }
 
-    static func report(_ arguments: ToolArguments, _ gpu: HarnessGPU.Availability) async throws(HarnessError) -> Outcome {
+    static func report(_ arguments: ToolArguments, _ gpu: Device) async throws(HarnessError) -> Outcome {
         let measuring = arguments.given(["probe", "region", "reference"])
         if arguments["from"] != nil, let flag = measuring.first {
             throw .usage("--\(flag) measures a frame; a report read with --from is not rendered again")
@@ -380,7 +422,7 @@ public enum HarnessTool {
         return Outcome(outputs: outputs, result: result)
     }
 
-    static func pick(_ arguments: ToolArguments, _ gpu: HarnessGPU.Availability) async throws(HarnessError) -> Outcome {
+    static func pick(_ arguments: ToolArguments, _ gpu: Device) async throws(HarnessError) -> Outcome {
         guard let at = try arguments.numbers("at", count: 2) else { throw .usage("pick needs --at x,y") }
         let (found, folder) = try await source(arguments, gpu, needsGPU: false)
         let report = found.report
@@ -419,7 +461,7 @@ public enum HarnessTool {
         return PixelRect(x: Float(rect[0]), y: Float(rect[1]), width: Float(rect[2]), height: Float(rect[3]))
     }
 
-    static func probe(_ arguments: ToolArguments, _ gpu: HarnessGPU.Availability) async throws(HarnessError) -> Outcome {
+    static func probe(_ arguments: ToolArguments, _ gpu: Device) async throws(HarnessError) -> Outcome {
         let at = try arguments.integers("at", count: 2)
         let region = try area(arguments, "region")
         guard (at == nil) != (region == nil) else { throw .usage("probe needs one of --at x,y and --region x,y,w,h") }

@@ -411,9 +411,17 @@ enum FrameReportCodec {
             maxY: try members.value("maxY").int())
     }
 
+    /// A file beside the report. Whoever reads the report joins the name to the report's folder, and a report
+    /// can be written by hand: a name that is not a plain file name (a separator, `..`) is refused here, so no
+    /// reader opens or hashes a file anywhere else.
     private static func decodeFile(_ value: SceneValue) throws(EngineError) -> ObservedReport.File {
         let members = try value.members(exactly: ["file", "sha256"])
-        return ObservedReport.File(file: try members.value("file").string(), sha256: try members.value("sha256").string())
+        let nameValue = try members.value("file")
+        let name = try nameValue.string()
+        guard GoldenCheck.fileStem(name) == name, name != ".", name != ".." else {
+            throw nameValue.failure("expected a file name of letters, digits, '-', '_' and '.', beside the report")
+        }
+        return ObservedReport.File(file: name, sha256: try members.value("sha256").string())
     }
 
     private static func decodeObserved(_ value: SceneValue) throws(EngineError) -> ObservedReport {

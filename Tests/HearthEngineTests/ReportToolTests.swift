@@ -50,8 +50,12 @@ import Testing
     static let schema = Result { try ReportSchema.parse(try ReportSchema.data()) }
 
     /// Runs the tool. Whatever it prints is one object of the published shape, in the canonical spelling.
-    static func run(_ arguments: [String], gpu: HarnessGPU.Availability = ReportFixtures.noGPU) async throws -> Ran {
-        let result = await HarnessTool.run(arguments, gpu: gpu)
+    /// `renderer` is a capturing renderer the test warmed once: a test that draws several frames and only reads
+    /// what they show hands it to every run, since each run would otherwise warm twelve pipelines of its own.
+    static func run(
+        _ arguments: [String], gpu: HarnessGPU.Availability = ReportFixtures.noGPU, renderer: OffscreenRenderer? = nil
+    ) async throws -> Ran {
+        let result = await HarnessTool.run(arguments, gpu: gpu, renderer: renderer)
         try ReportSchema.validate(result.output, as: .toolOutput, schema: try schema.get())
         let json = try SceneJSON.parse([UInt8](result.output))
         #expect(Data(json.written()) == result.output, "the output is not canonical")
@@ -94,18 +98,38 @@ import Testing
 
     static let stack: [ReportObservedTests.Rect] = [(4, 4, 12, 12), (10, 10, 12, 12), (30, 4, 6, 6)]
 
+    /// A SHA-256 as the harness writes one: 64 hexadecimal digits.
+    static let hashShape = "[0-9a-fA-F]{64}"
+
+    /// The first thing in `text` shaped like a date (a year from 1900 to 2099, a month and a day, with `-` or `/`
+    /// between them or run together) or, when there is none, like a time of day (`hh:mm`). Hashes are left out
+    /// first: 64 digits that mean nothing, of which any eight can look like a date. Digits after a decimal point
+    /// and digits inside a longer number are not a date.
+    static func dateShape(in text: String) -> String? {
+        let plain = text.replacingOccurrences(of: hashShape, with: "#", options: .regularExpression)
+        let date = "(?<![0-9.])(19|20)[0-9]{2}([-/]?)(0[1-9]|1[0-2])\\2(0[1-9]|[12][0-9]|3[01])(?![0-9]|\\.[0-9])"
+        let time = "(?<![0-9])([01][0-9]|2[0-3]):[0-5][0-9]"
+        for shape in [date, time] {
+            if let found = plain.range(of: shape, options: .regularExpression) {
+                return String(plain[found])
+            }
+        }
+        return nil
+    }
+
     // MARK: E-RPT-9
 
     @Test(.requiresGPU) func `E-RPT-9 each command succeeds with exit 0 and one JSON object`() async throws {
         let directory = try ReportFixtures.directory("commands")
         let gpu = HarnessGPU.current
-        let render = try await Self.run(["render", "--catalogue", "depth", "--time", "0.5", "--out", directory.path], gpu: gpu)
+        let renderer = try await HarnessGPU.makeCapturingRenderer()
+        let render = try await Self.run(["render", "--catalogue", "depth", "--time", "0.5", "--out", directory.path], gpu: gpu, renderer: renderer)
         let image = directory.appendingPathComponent("depth-main.png").path
         let report = directory.appendingPathComponent("depth-main.report.json").path
         let others = [
-            try await Self.run(["report", "--catalogue", "depth", "--time", "0.5"], gpu: gpu),
-            try await Self.run(["pick", "--catalogue", "depth", "--at", "20,20"], gpu: gpu),
-            try await Self.run(["probe", "--catalogue", "depth", "--at", "20,20"], gpu: gpu),
+            try await Self.run(["report", "--catalogue", "depth", "--time", "0.5"], gpu: gpu, renderer: renderer),
+            try await Self.run(["pick", "--catalogue", "depth", "--at", "20,20"], gpu: gpu, renderer: renderer),
+            try await Self.run(["probe", "--catalogue", "depth", "--at", "20,20"], gpu: gpu, renderer: renderer),
             try await Self.run(["diff", "--actual", image, "--reference", image], gpu: gpu),
             try await Self.run(["verify", "--from", report], gpu: gpu),
         ]
@@ -215,18 +239,31 @@ import Testing
     @Test(.requiresGPU) func `E-RPT-9 a render and a probe that fail exit 1 and write nothing`() async throws {
         let missing = try Self.sceneFile(FrameDescription(quads: [Quad(x: 0, y: 0, width: 4, height: 4, texture: "nowhere")]), in: "render-missing")
         let directory = missing.deletingLastPathComponent().appendingPathComponent("out")
-        let render = try await Self.run(["render", "--scene", missing.path, "--out", directory.path], gpu: HarnessGPU.current)
+        let renderer = try await HarnessGPU.makeCapturingRenderer()
+        let render = try await Self.run(["render", "--scene", missing.path, "--out", directory.path], gpu: HarnessGPU.current, renderer: renderer)
         #expect(render.code == 1 && render.errorCode == "engine" && render.message == "missing texture 'nowhere'" && render.outputs.isEmpty)
         // A failed render leaves no partial files: not even the directory.
         #expect(!FileManager.default.fileExists(atPath: directory.path))
-        let probe = try await Self.run(["probe", "--catalogue", "bars", "--at", "64,0"], gpu: HarnessGPU.current)
+        let probe = try await Self.run(["probe", "--catalogue", "bars", "--at", "64,0"], gpu: HarnessGPU.current, renderer: renderer)
         #expect(probe.code == 1 && probe.errorCode == "outsideTarget" && probe.message == "pixel (64, 0) is outside the target")
         // A directory that cannot be made: the name is a file's.
         let blocked = missing.deletingLastPathComponent().appendingPathComponent("blocked")
         try Data("x".utf8).write(to: blocked)
-        let unwritable = try await Self.run(["render", "--catalogue", "bars", "--out", blocked.path], gpu: HarnessGPU.current)
+        let unwritable = try await Self.run(["render", "--catalogue", "bars", "--out", blocked.path], gpu: HarnessGPU.current, renderer: renderer)
         #expect(unwritable.code == 2 && unwritable.errorCode == "writeFailed" && unwritable.message.hasPrefix("cannot write blocked: "))
         #expect(try Data(contentsOf: blocked) == Data("x".utf8))
+        // A render over the files of an earlier one that cannot finish leaves them as they were: the report's
+        // name is a directory's, so neither picture takes its name.
+        let kept = missing.deletingLastPathComponent().appendingPathComponent("kept")
+        #expect(try await Self.run(["render", "--catalogue", "bars", "--out", kept.path, "--stem", "shot"], gpu: HarnessGPU.current, renderer: renderer).code == 0)
+        let before = try Data(contentsOf: kept.appendingPathComponent("shot.png"))
+        try FileManager.default.removeItem(at: kept.appendingPathComponent("shot.report.json"))
+        try FileManager.default.createDirectory(at: kept.appendingPathComponent("shot.report.json"), withIntermediateDirectories: false)
+        let over = try await Self.run(["render", "--catalogue", "bars", "--time", "1", "--out", kept.path, "--stem", "shot"], gpu: HarnessGPU.current, renderer: renderer)
+        #expect(over.code == 2 && over.errorCode == "writeFailed" && over.outputs.isEmpty, "\(over.message)")
+        #expect(over.message == "cannot write kept: shot.report.json is a directory")
+        #expect(try Data(contentsOf: kept.appendingPathComponent("shot.png")) == before)
+        #expect(try Self.files(in: kept) == ["shot.ids.png", "shot.png", "shot.report.json"])
     }
 
     @Test func `E-RPT-9 the command prints what the tool returns and exits with its code`() async throws {
@@ -263,6 +300,88 @@ import Testing
         #expect(try Self.files(in: partial).isEmpty)
         // What was there before is not the tool's to remove.
         #expect(try Self.files(in: out) == ["a.txt", "b.txt"])
+        // Nor to change: a write over two earlier files that fails at its third leaves both as they were, and
+        // nothing held beside them.
+        #expect(throws: HarnessError.self) {
+            try HarnessTool.write([("a.txt", Data("new".utf8)), ("b.txt", Data("new".utf8)), ("missing/e.txt", Data("e".utf8))], to: out)
+        }
+        #expect(try Self.files(in: out) == ["a.txt", "b.txt"])
+        #expect(try Data(contentsOf: out.appendingPathComponent("a.txt")) == Data("a".utf8))
+        #expect(try Data(contentsOf: out.appendingPathComponent("b.txt")) == Data("bb".utf8))
+        // A name that is a directory's is refused before any file takes its name, wherever it stands in the list.
+        try FileManager.default.createDirectory(at: out.appendingPathComponent("folder"), withIntermediateDirectories: false)
+        for names in [["a.txt", "folder"], ["folder", "a.txt"]] {
+            #expect(throws: HarnessError.writeFailed("out: folder is a directory")) {
+                try HarnessTool.write(names.map { ($0, Data("new".utf8)) }, to: out)
+            }
+            #expect(try Self.files(in: out) == ["a.txt", "b.txt", "folder"])
+            #expect(try Data(contentsOf: out.appendingPathComponent("a.txt")) == Data("a".utf8))
+        }
+        // A write that succeeds replaces what was there and leaves nothing held beside it; a file left held by
+        // a run that was killed is written over and gone. No files is no files.
+        try Data("stale".utf8).write(to: out.appendingPathComponent("a.txt" + HarnessTool.stagingSuffix))
+        #expect(try HarnessTool.write([("a.txt", Data("new".utf8))], to: out).map(\.file) == ["a.txt"])
+        #expect(try Data(contentsOf: out.appendingPathComponent("a.txt")) == Data("new".utf8))
+        #expect(try Self.files(in: out) == ["a.txt", "b.txt", "folder"] && HarnessTool.stagingSuffix == ".writing")
+        #expect(try HarnessTool.write([], to: out).isEmpty && Self.files(in: out) == ["a.txt", "b.txt", "folder"])
+    }
+
+    @Test func `E-RPT-9 a report that names a file outside its folder is not followed`() async throws {
+        let (directory, report, _) = try Self.rendered(Self.stack, in: "outside")
+        // A real id map one folder up, so that only its name stands between it and the reader.
+        let above = directory.deletingLastPathComponent().appendingPathComponent("\(directory.lastPathComponent).ids.png")
+        try FileManager.default.copyItem(at: directory.appendingPathComponent("frame.ids.png"), to: above)
+        let hash = ReferenceView.sha256(try Data(contentsOf: above))
+        let skipped = SceneJSON.array(["hashes", "idMapInReport", "observedInsideIntended"].map { .string($0) })
+        for (member, name) in [("idMap", "../\(above.lastPathComponent)"), ("image", "../\(above.lastPathComponent)"), ("idMap", above.path)] {
+            let named = directory.appendingPathComponent("named.report.json")
+            // The hash is the file's own, so a reader that followed the name would find nothing wrong with it.
+            var bytes = try ReportFixtures.edited(try Data(contentsOf: report), "observed/\(member)/file") { _ in .string(name) }
+            bytes = try ReportFixtures.edited(bytes, "observed/\(member)/sha256") { _ in .string(hash) }
+            try bytes.write(to: named)
+            let refusal = "invalid frame report at observed.\(member).file: expected a file name of letters, digits, '-', '_' and '.', beside the report"
+            let pick = try await Self.run(["pick", "--from", named.path, "--at", "12,12"])
+            #expect(pick.code == 2 && pick.errorCode == "invalidReport" && pick.message == refusal, "\(name): \(pick.message)")
+            let query = try await Self.run(["report", "--from", named.path, "--summary"])
+            #expect(query.code == 2 && query.errorCode == "invalidReport" && query.json["result"] == .null, "\(name)")
+            // verify fails at the reader and runs none of the checks that open a file.
+            let verify = try await Self.run(["verify", "--from", named.path])
+            #expect(verify.code == 1 && verify.message == "failed checks: reader", "\(name): \(verify.message)")
+            #expect(verify.checks == ["schema": nil, "reader": refusal] && verify.result["skipped"] == skipped)
+        }
+        // The same map under a plain name beside the report is read.
+        try FileManager.default.copyItem(at: above, to: directory.appendingPathComponent("copy.ids.png"))
+        let beside = directory.appendingPathComponent("beside.report.json")
+        try ReportFixtures.edited(try Data(contentsOf: report), "observed/idMap/file") { _ in .string("copy.ids.png") }.write(to: beside)
+        #expect(try await Self.run(["verify", "--from", beside.path]).code == 0)
+        #expect(try await Self.run(["pick", "--from", beside.path, "--at", "12,12"]).result["topmost"] == .string("sprite:1"))
+    }
+
+    @Test(.requiresGPU) func `E-RPT-9 a renderer the caller warmed draws its commands and is not asked without a device`() async throws {
+        let gpu = HarnessGPU.current
+        let renderer = try await HarnessGPU.makeCapturingRenderer()
+        let warmed = renderer.counters
+        #expect(warmed.draws == 0 && warmed.pipelinesCreated > 0 && renderer.textures.info("depth/animal") == nil)
+        // Without it the tool warms a renderer of its own and this one is left alone.
+        let arguments = ["report", "--catalogue", "depth", "--time", "0.5"]
+        let own = try await Self.run(arguments, gpu: gpu)
+        #expect(own.code == 0 && renderer.counters == warmed && renderer.textures.info("depth/animal") == nil)
+        // With it the frame is drawn on it, nothing more is built, and the answer is the same bytes.
+        let handed = try await Self.run(arguments, gpu: gpu, renderer: renderer)
+        #expect(handed.bytes == own.bytes && renderer.counters.draws > 0 && renderer.counters.pipelinesCreated == warmed.pipelinesCreated)
+        #expect(renderer.textures.info("depth/animal") != nil)
+        // A second command on it, and another scene after that, answer as a fresh renderer does: a run carries
+        // nothing into the next but the textures under their names.
+        #expect(try await Self.run(arguments, gpu: gpu, renderer: renderer).bytes == own.bytes)
+        let bars = ["report", "--catalogue", "bars", "--time", "1", "--probe", "3,3"]
+        #expect(try await Self.run(bars, gpu: gpu, renderer: renderer).bytes == (try await Self.run(bars, gpu: gpu).bytes))
+        #expect(try await Self.run(arguments, gpu: gpu, renderer: renderer).bytes == own.bytes)
+        // Without a device it is not asked: the report is described, and what needs a device still exits 3.
+        let drawn = renderer.counters
+        let described = try await Self.run(arguments, renderer: renderer)
+        #expect(described.code == 0 && described.result["observed"] == .bool(false) && renderer.counters == drawn)
+        #expect(try await Self.run(["probe", "--catalogue", "depth", "--at", "1,1"], renderer: renderer).code == 3)
+        #expect(renderer.counters == drawn)
     }
 
     @Test func `E-RPT-9 pick on a report without an observed half has no topmost`() async throws {
@@ -614,8 +733,29 @@ import Testing
         let report = String(decoding: try Data(contentsOf: directory.appendingPathComponent("parts-main.report.json")), as: UTF8.self)
         for text in [printed, report] {
             #expect(!text.contains(directory.lastPathComponent) && !text.contains(NSTemporaryDirectory()) && !text.contains(NSUserName()))
-            #expect(!text.contains(ProcessInfo.processInfo.hostName) && !text.contains("202"))
+            #expect(!text.contains(ProcessInfo.processInfo.hostName))
+            #expect(Self.dateShape(in: text) == nil, "a date or a time of day")
+            // The hashes are in it, and are what the search leaves out.
+            #expect(text.range(of: Self.hashShape, options: .regularExpression) != nil)
         }
+        // The control: the search finds each shape of a date in text like the report's, and none in a hash.
+        let shapes = [
+            ("2026-12-03", "2026-12-03"), ("2026/12/03", "2026/12/03"), ("20261203", "20261203"), ("20261203T141813", "20261203"),
+            ("1999-01-31", "1999-01-31"), ("2026-12-03T14:18:13Z", "2026-12-03"), ("14:18:13", "14:18"), ("09:05", "09:05"),
+        ]
+        for (dated, found) in shapes {
+            #expect(Self.dateShape(in: "{\"gpu\": \"Apple M1 Pro\", \"at\": \"\(dated)\", \"x\": 12.5}") == found, "\(dated)")
+        }
+        let digits = String(String(repeating: "2026120314181320261203", count: 3).prefix(64))
+        let plain = [
+            "\"sha256\": \"\(digits)\"", "\"x\": 0.20261203", "\"id\": \"sprite:6\"", "[202, 20, 26]", "\"mean\": 20261203.5", "2026-13-03",
+            "2026-12-32", "2026-12/03", "120261203", "202612031", "\"x\": 12", "24:00", "",
+        ]
+        for text in plain {
+            #expect(Self.dateShape(in: text) == nil, "\(text)")
+        }
+        // A hash with a date beside it hides only itself.
+        #expect(Self.dateShape(in: "\(digits) 2026-12-03") == "2026-12-03")
         // The one thing of the machine in it is the GPU's name, in the observed half only.
         let decoded = try FrameReport(data: Data(report.utf8))
         #expect(decoded.observed?.gpu == HarnessGPU.current.device?.name)
@@ -623,9 +763,10 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-RPT-2 the intended half with a device is the one without`() async throws {
+        let renderer = try await HarnessGPU.makeCapturingRenderer()
         for scene in try HarnessScene.catalogue() {
             for time in [0, 1.5] {
-                let with = try await ReportFixtures.catalogue(scene.name, time: time, gpu: HarnessGPU.current)
+                let with = try await ReportFixtures.catalogue(scene.name, time: time, gpu: HarnessGPU.current, renderer: renderer)
                 let without = try await ReportFixtures.catalogue(scene.name, time: time)
                 #expect(with.report.observed != nil && without.report.observed == nil && with.image != nil && with.idImage != nil)
                 #expect(try with.report.intendedBytes() == (try without.report.intendedBytes()), "\(scene.name) at \(time)")

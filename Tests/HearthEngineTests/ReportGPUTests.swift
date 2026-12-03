@@ -269,14 +269,19 @@ import Testing
             transparent += probe.id == nil ? 1 : 0
         }
         #expect(transparent > 100 && transparent < 900)
-        // Through the tool, at the four corners and a few points between.
+        // Through the tool, at the four corners and a few points between: one capturing renderer for the eight
+        // runs, and not the one `rendered` came from.
+        let capturing = try await HarnessGPU.makeCapturingRenderer()
         for (x, y) in [(0, 0), (255, 0), (0, 95), (255, 95), (130, 14), (10, 80), (84, 12)] {
-            let ran = try await ReportToolTests.run(["probe", "--catalogue", "overlay", "--time", "1", "--at", "\(x),\(y)"], gpu: HarnessGPU.current)
+            let ran = try await ReportToolTests.run(
+                ["probe", "--catalogue", "overlay", "--time", "1", "--at", "\(x),\(y)"], gpu: HarnessGPU.current, renderer: capturing)
             let color = try #require(rendered[x, y])
             #expect(ReportToolTests.Ran.object(ran.result["probe"])["color"] == SceneSpelling.color(color), "(\(x), \(y))")
         }
         // In a report, with the drawable under it.
-        let ran = try await ReportToolTests.run(["report", "--catalogue", "overlay", "--time", "1", "--probe", "130,14", "--region", "0,0,4,4"], gpu: HarnessGPU.current)
+        let ran = try await ReportToolTests.run(
+            ["report", "--catalogue", "overlay", "--time", "1", "--probe", "130,14", "--region", "0,0,4,4"], gpu: HarnessGPU.current,
+            renderer: capturing)
         let observed = ReportToolTests.Ran.object(ReportToolTests.Ran.object(ran.result["report"])["observed"])
         #expect(ReportToolTests.Ran.array(observed["probes"]) == [FrameReportCodec.encode(ObservedReport.Probe(x: 130, y: 14, color: try #require(rendered[130, 14]), id: "quad:3"))])
         #expect(ReportToolTests.Ran.array(observed["regions"]).count == 1)
@@ -295,7 +300,8 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-RPT-6 a region reports its colours`() async throws {
-        let image = try #require(try await ReportFixtures.catalogue("overlay", time: 1, gpu: HarnessGPU.current).image)
+        let renderer = try await HarnessGPU.makeCapturingRenderer()
+        let image = try #require(try await ReportFixtures.catalogue("overlay", time: 1, gpu: HarnessGPU.current, renderer: renderer).image)
         // The chart is drawn 1:1 at the origin: swatch i is the 4x4 cell at column i % 16, row i / 16.
         let (first, second) = (SyntheticCorpus.swatches[0], SyntheticCorpus.swatches[1])
         let one = try ObservedReport.region(x: 0, y: 0, width: 4, height: 4, image: image)
@@ -309,27 +315,29 @@ import Testing
         // The whole target, and through the tool.
         let whole = try ObservedReport.region(x: 0, y: 0, width: 256, height: 96, image: image)
         #expect(whole.pixels == 256 * 96 && !whole.uniform)
-        let ran = try await ReportToolTests.run(["probe", "--catalogue", "overlay", "--time", "1", "--region", "2,0,4,2"], gpu: HarnessGPU.current)
+        let ran = try await ReportToolTests.run(
+            ["probe", "--catalogue", "overlay", "--time", "1", "--region", "2,0,4,2"], gpu: HarnessGPU.current, renderer: renderer)
         #expect(ran.result["region"] == FrameReportCodec.encode(two))
     }
 
     @Test(.requiresGPU) func `E-RPT-6 a report holds the difference from a reference`() async throws {
         let directory = try ReportFixtures.directory("reference")
         let gpu = HarnessGPU.current
-        #expect(try await ReportToolTests.run(["render", "--catalogue", "bars", "--time", "0.5", "--out", directory.path, "--stem", "bars"], gpu: gpu).code == 0)
+        let renderer = try await HarnessGPU.makeCapturingRenderer()
+        #expect(try await ReportToolTests.run(["render", "--catalogue", "bars", "--time", "0.5", "--out", directory.path, "--stem", "bars"], gpu: gpu, renderer: renderer).code == 0)
         let reference = directory.appendingPathComponent("bars.png").path
         // The same frame against its own picture: no difference. Half a second later the black bar has moved.
-        let same = try await ReportToolTests.run(["report", "--catalogue", "bars", "--time", "0.5", "--reference", reference], gpu: gpu)
+        let same = try await ReportToolTests.run(["report", "--catalogue", "bars", "--time", "0.5", "--reference", reference], gpu: gpu, renderer: renderer)
         let unchanged = ReportToolTests.Ran.object(ReportToolTests.Ran.object(ReportToolTests.Ran.object(same.result["report"])["observed"])["difference"])
         #expect(same.code == 0 && unchanged["passed"] == .bool(true) && unchanged["regions"] == .array([]) && unchanged["maximumDelta"] == .int(0))
-        let later = try await ReportToolTests.run(["report", "--catalogue", "bars", "--time", "1", "--reference", reference], gpu: gpu)
+        let later = try await ReportToolTests.run(["report", "--catalogue", "bars", "--time", "1", "--reference", reference], gpu: gpu, renderer: renderer)
         let moved = ReportToolTests.Ran.object(ReportToolTests.Ran.object(ReportToolTests.Ran.object(later.result["report"])["observed"])["difference"])
         // The bar is 4x8: where it was and where it is now, two regions of 32 pixels.
         #expect(later.code == 0 && moved["passed"] == .bool(false) && moved["pixelsOverTypical"] == .int(64))
         #expect(ReportToolTests.Ran.array(moved["regions"]).count == 2 && moved["maximumDelta"] == .int(255))
         // Evidence is not a reference, here as in diff.
         try FileManager.default.copyItem(atPath: reference, toPath: directory.appendingPathComponent("bars.actual.png").path)
-        let evidence = try await ReportToolTests.run(["report", "--catalogue", "bars", "--reference", directory.appendingPathComponent("bars.actual.png").path], gpu: gpu)
+        let evidence = try await ReportToolTests.run(["report", "--catalogue", "bars", "--reference", directory.appendingPathComponent("bars.actual.png").path], gpu: gpu, renderer: renderer)
         #expect(evidence.code == 2 && evidence.errorCode == "golden")
     }
 

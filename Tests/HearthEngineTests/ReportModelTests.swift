@@ -168,6 +168,16 @@ import Testing
         try refused("observed/regions/0/mean", at: "observed.regions[0].mean", "expected 4 channels, found 1") { _ in .array([.int(1)]) }
         try refused("observed/difference/tier", at: "observed.difference.tier", "unknown tier \"psnr\"") { _ in .string("psnr") }
         try refused("observed/drawables/0/hidden", at: "observed.drawables[0].hidden", "expected a number") { _ in .bool(false) }
+        // A file beside the report is a plain name: nothing that leaves the report's folder, and not the folder.
+        let plainName = "expected a file name of letters, digits, '-', '_' and '.', beside the report"
+        for name in ["../frame.png", "/etc/hosts", "a/b.png", "..", ".", "", "a b.png", "a\\b.png"] {
+            try refused("observed/image/file", at: "observed.image.file", plainName) { _ in .string(name) }
+            try refused("observed/idMap/file", at: "observed.idMap.file", plainName) { _ in .string(name) }
+        }
+        for name in ["...png", "a..b.ids.png", "-", "_.png"] {
+            let named = try FrameReport(data: try ReportFixtures.edited(bytes, "observed/idMap/file") { _ in .string(name) })
+            #expect(named.observed?.idMap.file == name)
+        }
         // Bytes that are not JSON at all, each refused where they stop being it.
         for (text, place, reason) in [
             ("", "byte 0", "unexpected end of file"), ("[1, 2]", "file", "expected an object"),

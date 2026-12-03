@@ -320,7 +320,7 @@ Inside `HearthHarness`:
 - **`HarnessGPU`**: the one place that asks for the system device. The provider is injectable and
   `HEARTH_NO_GPU=1` hides the device, so "no GPU" is testable (E-HAR-5).
 - **`Receipt`**: outcomes by catalogue id; complete only with a GPU, at least one id and nothing skipped or failed.
-  It holds the rule of E-PROOF-2; the file on disk comes with the harness tool.
+  It holds the rule of E-PROOF-2; the file on disk comes with #28. The harness tool (HE-27) writes none.
 - **`Golden/`**: `NearExact` (the catalogue's 2/255 on 99.9% and 8/255 on all, and `exact`), `FLIP` (LDR-FLIP from
   the paper: mean and 99th percentile; it equals NVlabs' `flip-evaluator` 1.7 on four corpus pairs at 67, 67.2 and
   95 pixels per degree, numbers from `scripts/flip-reference.py`, which runs the reference by hand outside the
@@ -397,9 +397,16 @@ Inside `HearthHarness`:
   cannot be read, 3 a GPU is needed and there is none. A scene is a view of a scene file (rendered as written, no
   time; textures from `--textures DIR` as `<name>.ktx2`, then from the catalogue's textures by name) or a
   catalogue scene at a time. Without a device it describes the frame through `TextureLibrary.described` and gives
-  the intended half; with one it captures through a renderer of its own. A reference image is read only through
+  the intended half; with one it captures through a renderer of its own, warmed per command. A caller in the
+  process that runs several commands hands in one capturing renderer instead (the internal
+  `run(_:gpu:renderer:)`, which the tests use; the scene's textures are installed into it under their names and
+  stay). A reference image is read only through
   `ReferenceStore.read`, so evidence of a comparison is never taken for one and E-PROOF-1's approval check has one
-  place to join (#28); any other PNG through `PNGDecoder`. `render` writes its three files or none. It reads no
+  place to join (#28); any other PNG through `PNGDecoder`. `render` writes its three files or none: each is
+  written beside its name (`<name>.writing`) and takes the name only when all are written, so a run that fails
+  leaves the files of an earlier one as they were. The files a report names beside itself (`observed.image`,
+  `observed.idMap`) are plain file names: the reader refuses a separator or `..`, so `pick --from` and `verify`
+  open nothing outside the report's folder. It reads no
   clock and writes no date, host or path. `ToolArguments` is its command line.
 - **`SplitMix64`**: the seeded generator of every property test. **`PixelImage.sha256`**: size and pixels.
 
@@ -494,7 +501,10 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
 
 - **A second GPU back end** (Metal 4, D4): a second conformer of `GPUBackend`. `FramePlan` is its input and stays
   API-free. The Simulator's two-pass path (D18) is not a back end but a `PassLayout` of the Metal one, selected by
-  the probe; #29 proves it equivalent (E-PASS-4).
+  the probe; #29 proves it equivalent (E-PASS-4). The id pass is not on the protocol: `capture` (HE-27) is a
+  method of `MetalBackend`, and `OffscreenRenderer` holds that type. A second back end gets no id map, and so no
+  observed half of the frame report, until `capture(_:ids:target:)` becomes a requirement of `GPUBackend` and
+  the renderer holds the protocol; the ticket that adds the back end moves it.
 - **A pipeline**: a `PipelineKey.Stage` and its functions; `precompiled` grows with it, so the warm-up builds it.
 - **Texture loading**: `TextureLibrary` is shared by whatever renders; the frame loop's submitter owns one and the
   host reaches it as `FrameLoop.textures`. The viewer's hot reload (#30) calls `replace`. A reload-on-use policy

@@ -18,10 +18,14 @@ extension ReportFixtures {
         return FrameReport(scene: scene, intended: IntendedReport(list, target: target))
     }
 
-    /// The frame of a catalogue scene as the tool holds it: described with no device, drawn with one.
-    static func catalogue(_ name: String, time: Double, gpu: HarnessGPU.Availability = noGPU) async throws -> HarnessTool.Frame {
+    /// The frame of a catalogue scene as the tool holds it: described with no device, drawn with one. `renderer`
+    /// is a capturing renderer the test warmed once, for a test that draws more than one frame.
+    static func catalogue(
+        _ name: String, time: Double, gpu: HarnessGPU.Availability = noGPU, renderer: OffscreenRenderer? = nil
+    ) async throws -> HarnessTool.Frame {
         let arguments = try ToolArguments(["report", "--catalogue", name, "--time", "\(time)"])
-        return try await HarnessTool.frame(try HarnessTool.scene(arguments), gpu, needsGPU: false, stem: name)
+        let device = HarnessTool.Device(gpu: gpu, renderer: renderer)
+        return try await HarnessTool.frame(try HarnessTool.scene(arguments), device, needsGPU: false, stem: name)
     }
 
     /// An id image drawn on the CPU: every surface quad of every drawable, in draw order, the later on top.
