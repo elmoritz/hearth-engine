@@ -167,7 +167,7 @@ public enum TextureFixtures {
         mips: TextureColorSpace = .sRGB
     ) throws(EngineError) -> Data {
         let base = premultiply ? try premultiplied(straight) : straight
-        let chain = try MipChain.build(base, levels: levels, colorSpace: mips)
+        let chain = try MipChain.build(base, levels: levels, colorSpace: mips, alpha: premultiply ? .premultiplied : .straight)
         let all = TextureRegion(name: "all", x: 0, y: 0, width: straight.width, height: straight.height)
         return KTX2File(colorSpace: .sRGB, alpha: flag, levels: chain, regions: [all]).encode()
     }

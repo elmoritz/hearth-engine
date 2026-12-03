@@ -170,19 +170,28 @@ public enum MipChain {
     }
 
     /// `levels` levels, level 0 being `base`; each level is built from the one above it.
-    /// `colorSpace` is the page's: the space its texels are stored in.
+    /// `colorSpace` is the page's: the space its texels are stored in. `alpha` says what the texels are: a
+    /// premultiplied page's mips are held to `cap`, a straight page's are averaged and left.
     public static func build(
-        _ base: PixelImage, levels: Int, filter: Filter = .box, colorSpace: TextureColorSpace = .sRGB
+        _ base: PixelImage, levels: Int, filter: Filter = .box, colorSpace: TextureColorSpace = .sRGB,
+        alpha: TextureAlpha = .premultiplied
     ) throws(EngineError) -> [PixelImage] {
         var chain = [base]
         while chain.count < levels, let last = chain.last {
-            chain.append(try next(last, filter, colorSpace))
+            chain.append(try next(last, filter, colorSpace, alpha))
         }
         return chain
     }
 
+    /// The brightest a colour channel of a premultiplied texel can be at `coverage`: what white has there. On an
+    /// sRGB page that is `RGBA8.premultiplied()`'s own rounding of it, so every texel that function writes is
+    /// within it; on a linear page the bytes are linear light and it is the coverage itself.
+    public static func cap(coverage: UInt8, colorSpace: TextureColorSpace) -> UInt8 {
+        colorSpace == .sRGB ? SRGB.byte(fromLinear: Float(coverage) / 255) : coverage
+    }
+
     private static func next(
-        _ image: PixelImage, _ filter: Filter, _ colorSpace: TextureColorSpace
+        _ image: PixelImage, _ filter: Filter, _ colorSpace: TextureColorSpace, _ alpha: TextureAlpha
     ) throws(EngineError) -> PixelImage {
         let width = max(1, image.width / 2)
         let height = max(1, image.height / 2)

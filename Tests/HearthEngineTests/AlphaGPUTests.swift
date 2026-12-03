@@ -79,33 +79,63 @@ import Testing
     /// The frame `spriteFrame` describes at a scale of 1 or more, computed on the CPU: bilinear sampling of the
     /// premultiplied level-0 texels in linear light, clamped half a texel inside the page, then source over grey.
     static func bilinearComposite(_ premultiplied: PixelImage, offset: Float, scale: Float) throws -> PixelImage {
-        let side = Double(premultiplied.width)
+        try composite([premultiplied], offset: offset, scale: scale)
+    }
+
+    /// The level of detail of a square page of `side` texels drawn `scale` times its size, on a chain of
+    /// `levels`: how many halvings the minification is, a fraction included, and no further than the last level.
+    static func levelOfDetail(side: Int, scale: Float, levels: Int) -> Double {
+        min(max(log2(Double(side) / Double(Float(side) * scale)), 0), Double(levels - 1))
+    }
+
+    /// The frame `spriteFrame` describes at any scale, computed on the CPU from the page's premultiplied levels,
+    /// in linear light: the coordinate clamped half a texel of the coarser level read inside the page, bilinear
+    /// in the two levels around the level of detail, those mixed by its fraction, then source over grey.
+    /// `reading` replaces the level that is read (a control reads a whole one); the clamp stays the frame's.
+    static func composite(_ levels: [PixelImage], offset: Float, scale: Float, reading: ((Double) -> Double)? = nil) throws -> PixelImage {
+        let side = Double(levels[0].width)
         let origin = Double(8 + offset)
-        let extent = Double(Float(premultiplied.width) * scale)
-        func texel(_ x: Int, _ y: Int) -> (Double, Double, Double, Double) {
-            let c = premultiplied[x, y] ?? .clear
-            return (lin(c.r), lin(c.g), lin(c.b), Double(c.a) / 255)
+        let extent = Double(Float(levels[0].width) * scale)
+        let lod = levelOfDetail(side: levels[0].width, scale: scale, levels: levels.count)
+        let inset = min(0.5 * Double(1 << Int(lod.rounded(.up))), side / 2)
+        let read = reading?(lod) ?? lod
+        let lower = Int(read.rounded(.down))
+        let upper = min(lower + 1, levels.count - 1)
+        let fraction = read - Double(lower)
+        /// Bilinear in one level at (`u`, `v`), level-0 texels from the page's corner; edge texels repeat.
+        func sample(_ level: Int, _ u: Double, _ v: Double) -> (Double, Double, Double, Double) {
+            let image = levels[level]
+            let texel = Double(1 << level)
+            let s = u / texel - 0.5
+            let t = v / texel - 0.5
+            let x0 = Int(s.rounded(.down))
+            let y0 = Int(t.rounded(.down))
+            let wx = s - Double(x0)
+            let wy = t - Double(y0)
+            var sum = (0.0, 0.0, 0.0, 0.0)
+            for (x, y, w) in [(x0, y0, (1 - wx) * (1 - wy)), (x0 + 1, y0, wx * (1 - wy)), (x0, y0 + 1, (1 - wx) * wy), (x0 + 1, y0 + 1, wx * wy)] {
+                let c = image[min(max(x, 0), image.width - 1), min(max(y, 0), image.height - 1)] ?? .clear
+                sum = (sum.0 + lin(c.r) * w, sum.1 + lin(c.g) * w, sum.2 + lin(c.b) * w, sum.3 + Double(c.a) / 255 * w)
+            }
+            return sum
         }
         return try expectedImage(width: size, height: size, clear: grey) { px, py in
             let cx = Double(px) + 0.5
             let cy = Double(py) + 0.5
             guard cx >= origin, cx < origin + extent, cy >= origin, cy < origin + extent else { return nil }
-            let u = min(max((cx - origin) / extent * side, 0.5), side - 0.5) - 0.5
-            let v = min(max((cy - origin) / extent * side, 0.5), side - 0.5) - 0.5
-            let x0 = Int(u.rounded(.down))
-            let y0 = Int(v.rounded(.down))
-            let x1 = min(x0 + 1, premultiplied.width - 1)
-            let y1 = min(y0 + 1, premultiplied.height - 1)
-            let wx = u - Double(x0)
-            let wy = v - Double(y0)
-            var sum = (0.0, 0.0, 0.0, 0.0)
-            for (x, y, w) in [(x0, y0, (1 - wx) * (1 - wy)), (x1, y0, wx * (1 - wy)), (x0, y1, (1 - wx) * wy), (x1, y1, wx * wy)] {
-                let t = texel(x, y)
-                sum = (sum.0 + t.0 * w, sum.1 + t.1 * w, sum.2 + t.2 * w, sum.3 + t.3 * w)
-            }
+            let u = min(max((cx - origin) / extent * side, inset), side - inset)
+            let v = min(max((cy - origin) / extent * side, inset), side - inset)
+            let a = sample(lower, u, v)
+            let b = sample(upper, u, v)
+            let sum = (a.0 + (b.0 - a.0) * fraction, a.1 + (b.1 - a.1) * fraction, a.2 + (b.2 - a.2) * fraction, a.3 + (b.3 - a.3) * fraction)
             let rest = 1 - sum.3
             return RGBA8(byte(sum.0 + lin(grey.r) * rest), byte(sum.1 + lin(grey.g) * rest), byte(sum.2 + lin(grey.b) * rest), 255)
         }
+    }
+
+    /// The premultiplied levels of the sprite `loadSprite` loads, as its page holds them.
+    static func spriteLevels(color: RGBA8) throws -> [PixelImage] {
+        try MipChain.build(try TextureFixtures.premultiplied(try TextureFixtures.square(color: color)), levels: 4)
     }
 
     /// The sprite as it ships: premultiplied, linear-light mips.
@@ -154,6 +184,88 @@ import Testing
                 #expect(Self.largestDifference(image, expected) <= 2, "\(id) offset \(offset)")
             }
         }
+    }
+
+    // MARK: E-ALPHA-1 at a fractional level of detail (HE-61)
+
+    /// 0.37x is 1.434 halvings: 43% of the way from level 1 to level 2.
+    static let minified: Float = 0.37
+
+    @Test(.requiresGPU) func `E-ALPHA-1 minified sprites equal the analytic trilinear composite`() async throws {
+        let lod = Self.levelOfDetail(side: 64, scale: Self.minified, levels: 4)
+        #expect(abs(lod - 1.4344) < 0.0001)
+        for restrictions in ColorPipelineGPUTests.layouts {
+            let renderer = try await HarnessGPU.makeRenderer(restrictions: restrictions)
+            for (id, color) in [("white", RGBA8.white), ("red", .red)] {
+                try await Self.loadSprite(renderer, TextureID(id), color: color)
+                let levels = try Self.spriteLevels(color: color)
+                for offset in Self.offsets {
+                    let frame = Self.spriteFrame(TextureID(id), offset: offset, scale: Self.minified)
+                    // The frame asks for the fraction, not a whole level.
+                    let plan = try renderer.plan(frame, target: Self.target)
+                    guard case .texture(_, let draw) = try #require(plan.draws.first).source else {
+                        Issue.record("not a textured draw")
+                        continue
+                    }
+                    #expect(abs(Double(draw.lod) - lod) < 0.0001)
+                    let image = try renderer.render(frame, target: Self.target)
+                    let expected = try Self.composite(levels, offset: offset, scale: Self.minified)
+                    #expect(Self.largestDifference(image, expected) <= 2, "\(id) offset \(offset) \(restrictions): \(Self.largestDifference(image, expected))")
+                }
+            }
+        }
+    }
+
+    @Test(.requiresGPU) func `E-ALPHA-1 control a level of detail without its fraction misses the minified composite`() async throws {
+        let renderer = try await HarnessGPU.makeRenderer()
+        for (id, color) in [("white", RGBA8.white), ("red", .red)] {
+            try await Self.loadSprite(renderer, TextureID(id), color: color)
+            let levels = try Self.spriteLevels(color: color)
+            for offset in Self.offsets {
+                let image = try renderer.render(Self.spriteFrame(TextureID(id), offset: offset, scale: Self.minified), target: Self.target)
+                // The reference read at level 1 alone, and at level 2 alone: the render is neither.
+                let floored = try Self.composite(levels, offset: offset, scale: Self.minified) { $0.rounded(.down) }
+                let raised = try Self.composite(levels, offset: offset, scale: Self.minified) { $0.rounded(.up) }
+                #expect(Self.largestDifference(image, floored) > 2 && Self.largestDifference(image, raised) > 2, "\(id) offset \(offset)")
+                // A nearest read takes one whole level and one texel of it: it misses the composite.
+                let whole = try renderer.render(Self.spriteFrame(TextureID(id), offset: offset, scale: Self.minified, sampling: .nearest), target: Self.target)
+                let expected = try Self.composite(levels, offset: offset, scale: Self.minified)
+                #expect(Self.largestDifference(whole, expected) > 2 && Self.largestDifference(image, expected) <= 2, "\(id) offset \(offset)")
+            }
+        }
+        // A known pixel of the white sprite. (13, 19) reads the page 14.86 texels from its left edge: left of the
+        // square's first texel in level 1 (nothing), and 0.216 into level 2's texel of three quarters coverage.
+        // Level 1 alone leaves the background; the blend is 0.434 of level 2's 0.162.
+        let levels = try Self.spriteLevels(color: .white)
+        let expected = try #require(try Self.composite(levels, offset: 0, scale: Self.minified)[13, 19])
+        let floored = try #require(try Self.composite(levels, offset: 0, scale: Self.minified) { $0.rounded(.down) }[13, 19])
+        #expect(expected == RGBA8(142, 142, 142) && floored == Self.grey)
+        let pixel = try #require(try renderer.render(Self.spriteFrame("white", offset: 0, scale: Self.minified), target: Self.target)[13, 19])
+        #expect(abs(Int(pixel.r) - 142) <= 2 && pixel.g == pixel.r && pixel.b == pixel.r)
+    }
+
+    @Test(.requiresGPU) func `E-ALPHA-1 the minified reference at whole levels and at the last level`() async throws {
+        let renderer = try await HarnessGPU.makeRenderer()
+        try await Self.loadSprite(renderer, "white", color: .white)
+        let levels = try Self.spriteLevels(color: .white)
+        // Exactly one level (no fraction to mix), past the chain (the last level), and no minification at all.
+        for (scale, lod) in [(Float(0.5), 1.0), (0.25, 2.0), (0.125, 3.0), (0.05, 3.0), (1, 0.0)] {
+            #expect(Self.levelOfDetail(side: 64, scale: scale, levels: 4) == lod)
+            for offset in Self.offsets {
+                let image = try renderer.render(Self.spriteFrame("white", offset: offset, scale: scale), target: Self.target)
+                let expected = try Self.composite(levels, offset: offset, scale: scale)
+                #expect(Self.largestDifference(image, expected) <= 2, "scale \(scale) offset \(offset): \(Self.largestDifference(image, expected))")
+                // At a whole level the level below and the level above are the same read.
+                #expect(try Self.composite(levels, offset: offset, scale: scale) { $0.rounded(.down) } == expected)
+            }
+        }
+        // The reference is the texels at scale 1: the square, exactly.
+        let square = try expectedImage(width: Self.size, height: Self.size, clear: Self.grey) { x, y in
+            (25..<55).contains(x) && (25..<55).contains(y) ? .white : nil
+        }
+        #expect(try Self.composite(levels, offset: 0, scale: 1) == square)
+        // A chain of one level reads level 0 at any scale.
+        #expect(Self.levelOfDetail(side: 64, scale: 0.37, levels: 1) == 0)
     }
 
     @Test(.requiresGPU) func `E-ALPHA-1 control a straight page filtered before the multiply misses the analytic composite`() async throws {
@@ -539,24 +651,26 @@ import Testing
             let levels = TextureContainer.maximumLevelCount(width: width, height: height)
             let filter: MipChain.Filter = round % 2 == 0 ? .box : .wide
             for space in TextureColorSpace.allCases {
-                let flat = color(&random)
-                let constant = try MipChain.build(try PixelImage(width: width, height: height, filledWith: flat), levels: levels, filter: filter, colorSpace: space)
-                #expect(constant.count == levels)
-                for (level, image) in constant.enumerated() {
-                    let size = TextureContainer.levelSize(width: width, height: height, level: level)
-                    #expect(image == (try PixelImage(width: size.width, height: size.height, filledWith: flat)))
-                }
-            }
-            // Premultiplied in, premultiplied out: colour never exceeds coverage, in linear light.
-            let straight = try TextureFixtures.image(width: width, height: height) { _, _ in color(&random) }
-            for image in try MipChain.build(try TextureFixtures.premultiplied(straight), levels: levels, filter: filter) {
-                for y in 0..<image.height {
-                    for x in 0..<image.width {
-                        let texel = try #require(image[x, y])
-                        let alpha = Double(texel.a) / 255 + 2.0 / 255
-                        #expect(Self.lin(texel.r) <= alpha && Self.lin(texel.g) <= alpha && Self.lin(texel.b) <= alpha)
+                // Any colour at any alpha is a straight texel; as a premultiplied one it is held to its coverage.
+                let any = color(&random)
+                let flats = [(any, TextureAlpha.straight), (Self.premultiplied(any, space), .premultiplied)]
+                for (flat, alpha) in flats {
+                    let constant = try MipChain.build(
+                        try PixelImage(width: width, height: height, filledWith: flat), levels: levels, filter: filter, colorSpace: space, alpha: alpha)
+                    #expect(constant.count == levels)
+                    for (level, image) in constant.enumerated() {
+                        let size = TextureContainer.levelSize(width: width, height: height, level: level)
+                        #expect(image == (try PixelImage(width: size.width, height: size.height, filledWith: flat)), "\(flat) \(alpha) \(space)")
                     }
                 }
+                // Premultiplied in, premultiplied out: after quantisation no channel of any texel of any level is
+                // brighter than white is at that texel's coverage, so a texel without coverage is clear.
+                let straight = try Self.sparse(width: width, height: height, faint: round % 4 < 2, &random)
+                let page = try TextureFixtures.image(width: width, height: height) { x, y in
+                    Self.premultiplied(straight[x, y] ?? .clear, space)
+                }
+                let chain = try MipChain.build(page, levels: levels, filter: filter, colorSpace: space)
+                #expect(chain.count == levels && Self.overCap(chain, space) == 0, "round \(round) \(space)")
             }
         }
         // Two opaque white texels and two clear ones: half coverage of white is encode(0.5) at alpha 0.5.
@@ -569,6 +683,125 @@ import Testing
         let mixed = try TextureFixtures.image(width: 2, height: 1) { x, _ in x == 0 ? RGBA8(255, 0, 0, 255) : RGBA8(0, 255, 0, 64) }
         #expect(try MipChain.build(mixed, levels: 2)[1][0, 0] == RGBA8(188, 188, 0, 160))
         #expect(try MipChain.build(half, levels: 1) == [half])
+    }
+
+    // MARK: E-ALPHA-3, colour within coverage after quantisation (HE-61)
+
+    /// `color` read as a straight texel, as the premultiplied texel of a page in `space`: multiplied in linear
+    /// light, which for a linear page is the bytes themselves.
+    static func premultiplied(_ color: RGBA8, _ space: TextureColorSpace) -> RGBA8 {
+        guard space == .linear else { return color.premultiplied() }
+        func channel(_ value: UInt8) -> UInt8 { UInt8((Int(value) * Int(color.a) + 127) / 255) }
+        return RGBA8(channel(color.r), channel(color.g), channel(color.b), color.a)
+    }
+
+    /// The brightest byte a colour channel of a premultiplied texel can hold at coverage `alpha`: white there.
+    static func cap(_ alpha: UInt8, _ space: TextureColorSpace) -> UInt8 {
+        space == .sRGB ? byte(Double(alpha) / 255) : alpha
+    }
+
+    /// How many texels of `chain` hold a channel brighter than their coverage allows.
+    static func overCap(_ chain: [PixelImage], _ space: TextureColorSpace) -> Int {
+        var count = 0
+        for image in chain {
+            for pixel in 0..<image.pixelCount {
+                let i = pixel * 4
+                let limit = cap(image.bytes[i + 3], space)
+                if image.bytes[i] > limit || image.bytes[i + 1] > limit || image.bytes[i + 2] > limit {
+                    count += 1
+                }
+            }
+        }
+        return count
+    }
+
+    /// Straight texels. `faint`: mostly clear, a quarter of them white at a coverage of 1 to 3 in 255, the texels
+    /// whose mips round to no coverage. Otherwise any colour at any alpha.
+    static func sparse(width: Int, height: Int, faint: Bool, _ random: inout SplitMix64) throws -> PixelImage {
+        try TextureFixtures.image(width: width, height: height) { _, _ in
+            if faint {
+                return Int.random(in: 0..<4, using: &random) == 0 ? RGBA8(255, 255, 255, .random(in: 1...3, using: &random)) : .clear
+            }
+            return RGBA8(.random(in: 0...255, using: &random), .random(in: 0...255, using: &random), .random(in: 0...255, using: &random), .random(in: 0...255, using: &random))
+        }
+    }
+
+    /// The ticket's page: one white texel at a coverage of 1/255 beside three clear ones.
+    static func faintPage() throws -> PixelImage {
+        let faint = RGBA8(255, 255, 255, 1).premultiplied()
+        #expect(faint == RGBA8(13, 13, 13, 1))
+        return try TextureFixtures.image(width: 2, height: 2) { x, y in x == 0 && y == 0 ? faint : .clear }
+    }
+
+    @Test func `E-ALPHA-3 a mip texel that rounds to no coverage carries no colour`() throws {
+        let page = try Self.faintPage()
+        for filter in [MipChain.Filter.box, .wide] {
+            let chain = try MipChain.build(page, levels: 2, filter: filter)
+            // A quarter of 1/255 rounds to no coverage, and a quarter of that light to byte 3: it is dropped.
+            #expect(chain.count == 2 && chain[0] == page && chain[1][0, 0] == .clear, "\(filter)")
+            #expect(try MipChain.build(page, levels: 2, filter: filter, alpha: .premultiplied) == chain)
+        }
+        // The same on a linear page, whose bytes are light: colour comes down to the coverage byte.
+        let bright = try PixelImage(width: 2, height: 2, filledWith: RGBA8(10, 7, 3, 4))
+        #expect(try MipChain.build(bright, levels: 2, colorSpace: .linear)[1][0, 0] == RGBA8(4, 4, 3, 4))
+        let lit = try PixelImage(width: 2, height: 2, filledWith: RGBA8(200, 100, 0, 0))
+        #expect(try MipChain.build(lit, levels: 2, colorSpace: .linear)[1][0, 0] == .clear)
+        #expect(try MipChain.build(lit, levels: 2, colorSpace: .sRGB)[1][0, 0] == .clear)
+    }
+
+    @Test func `E-ALPHA-3 control mips quantised without the clamp carry light at no coverage`() throws {
+        // A straight page is averaged and left: the same texels then keep light their coverage rounds away.
+        let page = try Self.faintPage()
+        for filter in [MipChain.Filter.box, .wide] {
+            let unclamped = try MipChain.build(page, levels: 2, filter: filter, alpha: .straight)
+            #expect(unclamped[1][0, 0] == RGBA8(3, 3, 3, 0), "\(filter)")
+            #expect(Self.overCap(unclamped, .sRGB) == 1)
+            #expect(Self.overCap(try MipChain.build(page, levels: 2, filter: filter), .sRGB) == 0)
+        }
+        // And the property's own pages break its bound without the clamp, and hold it with.
+        var random = SplitMix64(seed: 0x4845_0361)
+        var over = 0
+        for _ in 0..<1000 {
+            let width = Int.random(in: 2...9, using: &random)
+            let height = Int.random(in: 2...9, using: &random)
+            let levels = TextureContainer.maximumLevelCount(width: width, height: height)
+            let page = try TextureFixtures.premultiplied(try Self.sparse(width: width, height: height, faint: true, &random))
+            over += Self.overCap(try MipChain.build(page, levels: levels, alpha: .straight), .sRGB)
+            #expect(Self.overCap(try MipChain.build(page, levels: levels), .sRGB) == 0)
+        }
+        #expect(over > 0)
+    }
+
+    @Test func `E-ALPHA-3 the clamp leaves a texel at its cap and full coverage alone`() throws {
+        // The cap is what white premultiplies to, at every coverage, in both spaces.
+        for value in 0...255 {
+            let alpha = UInt8(value)
+            #expect(MipChain.cap(coverage: alpha, colorSpace: .sRGB) == RGBA8(255, 255, 255, alpha).premultiplied().r)
+            #expect(MipChain.cap(coverage: alpha, colorSpace: .sRGB) == Self.cap(alpha, .sRGB))
+            #expect(MipChain.cap(coverage: alpha, colorSpace: .linear) == alpha)
+        }
+        #expect(MipChain.cap(coverage: 0, colorSpace: .sRGB) == 0 && MipChain.cap(coverage: 1, colorSpace: .sRGB) == 13)
+        #expect(MipChain.cap(coverage: 128, colorSpace: .sRGB) == 188 && MipChain.cap(coverage: 255, colorSpace: .sRGB) == 255)
+        // Exactly at the cap stays, one above comes down to it, one below stays; per channel.
+        let edge = try PixelImage(width: 2, height: 2, filledWith: RGBA8(188, 189, 187, 128))
+        #expect(try MipChain.build(edge, levels: 2)[1][0, 0] == RGBA8(188, 188, 187, 128))
+        let linear = try PixelImage(width: 2, height: 2, filledWith: RGBA8(128, 129, 127, 128))
+        #expect(try MipChain.build(linear, levels: 2, colorSpace: .linear)[1][0, 0] == RGBA8(128, 128, 127, 128))
+        // Blue alone over its cap: red and green are not touched by it.
+        let blue = try PixelImage(width: 2, height: 2, filledWith: RGBA8(0, 5, 200, 128))
+        #expect(try MipChain.build(blue, levels: 2)[1][0, 0] == RGBA8(0, 5, 188, 128))
+        // Full coverage caps nothing: an opaque page is the same chain either way.
+        var random = SplitMix64(seed: 0x4845_0362)
+        let opaque = try TextureFixtures.image(width: 8, height: 8) { _, _ in
+            RGBA8(.random(in: 0...255, using: &random), .random(in: 0...255, using: &random), .random(in: 0...255, using: &random), 255)
+        }
+        for space in TextureColorSpace.allCases {
+            #expect(try MipChain.build(opaque, levels: 4, colorSpace: space) == (try MipChain.build(opaque, levels: 4, colorSpace: space, alpha: .straight)))
+        }
+        // Level 0 is the caller's and is never rewritten, whatever it holds; one level is level 0.
+        let one = try PixelImage(width: 1, height: 1, filledWith: RGBA8(200, 200, 200, 0))
+        #expect(try MipChain.build(one, levels: 1) == [one])
+        #expect(try MipChain.build(one, levels: 0) == [one])
     }
 
     @Test(.requiresGPU) func `E-ALPHA-3 level 0 and a scale past the last aligned level`() async throws {
