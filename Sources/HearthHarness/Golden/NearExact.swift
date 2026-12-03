@@ -18,6 +18,8 @@ public enum GoldenError: Error, Sendable, Equatable {
     /// A file handed to `ReferenceStore` as a stored reference that is not what `PNGEncoder` writes: its file
     /// name, and why the reader refused it.
     case unreadableReference(String, PNGFault)
+    /// A negative control handed to `GoldenCheck.control` that does not say how its feature is broken.
+    case undeclaredControl
 }
 
 /// The near-exact tier of the golden-image method: analytic and same-configuration tests.

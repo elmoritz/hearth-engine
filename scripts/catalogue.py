@@ -16,8 +16,10 @@ the name xunit reports: a raw identifier (`E-HAR-1 red quad reads back`) or unde
 (`E_HAR_1_redQuad`). Without --xunit it reads the test sources; with it, each id gets
 passed / failed / skipped / missing. A local id that is missing, failed or skipped exits 1: skipped
 is not passed (E-PROOF-2). A test naming an id the catalogue lacks also exits 1 (a test without a
-catalogue id is a catalogue change, CLAUDE.md). Device ids (prefix D, or kind M alone) cannot be
-proven on the Mac: they are listed, never counted.
+catalogue id is a catalogue change, CLAUDE.md). So does a golden id (a kind with G) that has a test and
+no negative control (E-PROOF-3): a test named `<id> control <how the feature is broken>`, or `<id>
+negative control ...`. Device ids (prefix D, or kind M alone) cannot be proven on the Mac: they are
+listed, never counted. `--catalogue FILE` reads another catalogue than docs/TestCatalogue.md (for tests).
 
 Exit codes: 0 ok, 1 a trace failure, 2 usage or a missing input.
 """
@@ -232,6 +234,27 @@ def tests_from_sources(tests_dir):
     return out
 
 
+CONTROL = re.compile(r"^\s*(?:[EDBKCU][- ][A-Z]+[- ]\d+[\s,]*(?:and\s+)?)+(?:negative\s+)?control\s+\S", re.I)
+
+
+def is_control(name):
+    """Whether a test's name declares it the negative control of its ids (E-PROOF-3): the ids, then `control`
+    or `negative control`, then how the feature is broken. `E-TEX-3 control without the region clamp foreign
+    colour appears`, or `E_TEX_3_control_withoutTheClamp`."""
+    return bool(CONTROL.match(name.strip("`").replace("_", " ")))
+
+
+def is_golden(i, rows):
+    return "G" in rows.get(i, {}).get("kind", "").replace(" ", "").split("+")
+
+
+def missing_controls(src, rows):
+    """The golden ids (a kind with G) that have a test and no test named as their control (E-PROOF-3). An id
+    nobody tests yet owes nothing: its ticket brings the test and the control together."""
+    return sorted((i for i, names in src.items() if is_golden(i, rows) and not any(is_control(n) for n in names)),
+                  key=id_key)
+
+
 def tests_from_xunit(paths):
     """{id: {test name: passed|failed|skipped}}, plus the same for tests with no id."""
     by_id, plain = {}, {}
@@ -265,7 +288,7 @@ def read_ids_file(path):
 
 
 def trace(args):
-    rows, _, _ = parse_catalogue(read(CATALOGUE))
+    rows, _, _ = parse_catalogue(read(args.catalogue))
     local, device = [], []
     if args.ticket:
         local, device, unknown = ticket_ids(args.ticket, rows)
@@ -280,6 +303,10 @@ def trace(args):
         bad = 1
         for i in foreign:
             print("trace: FAIL %s is not in the catalogue (test %s)" % (i, src[i][0]))
+    for i in missing_controls(src, rows):
+        bad = 1
+        print("trace: FAIL %s has golden tests and no negative control: no test is named "
+              "'%s control <how the feature is broken>' (E-PROOF-3)" % (i, i))
     if args.xunit:
         by_id, plain = tests_from_xunit(args.xunit)
         counts = {"passed": 0, "failed": 0, "skipped": 0}
@@ -347,6 +374,19 @@ def self_test():
          == (["E-HAR-1", "E-HAR-2"], ["D-PACE-1"], ["E-NOPE-1"])),
         ("decisions", list(decisions("## Decided\n\n**D2. A.** x\ny\n\n**D12. B.** z\n\n## Open\n\n**D1. C.** q\n"))
          == ["D2", "D12", "D1"]),
+        ("a control is its ids, then control, then how the feature is broken",
+         is_control("`E-TEX-3 control without the region clamp`") and is_control("E_TEX_3_negative_control_noClamp")
+         and is_control("`E-A-1 and E-B-2 negative control both break`")
+         and not is_control("`E-COL-1 a plan carries the transfer unless a control turns it off`")
+         and not is_control("`E-TEX-3 control`") and not is_control("`control without an id`")
+         and not is_control("`E-TEX-3 controls the clamp`")),
+        ("a kind with G is golden", is_golden("E-HAR-1", rows) and is_golden("E-COL-5", rows)
+         and is_golden("X", {"X": {"kind": "P + G"}}) and is_golden("X", {"X": {"kind": "G+R"}})
+         and not is_golden("E-HAR-2", rows) and not is_golden("E-QUAL-7", rows) and not is_golden("E-NOPE-1", rows)),
+        ("a golden id with tests and no control is missing one; a pure id and an untested one are not",
+         missing_controls({"E-HAR-1": ["`E-HAR-1 a`"], "E-HAR-2": ["E_HAR_2_b"],
+                           "E-COL-5": ["`E-COL-5 a`", "`E-COL-5 control the oracle flagged linear`"]}, rows) == ["E-HAR-1"]
+         and missing_controls({}, rows) == []),
         ("func regex", FUNC.findall("@Test func `E-HAR-1 a b`() {}\n  func E_X_2_y<T>(") == ["`E-HAR-1 a b`", "E_X_2_y"]),
     ]
     import tempfile
@@ -385,6 +425,7 @@ def main():
     s.add_argument("--ids-file")
     s.add_argument("--xunit", nargs="*", default=[])
     s.add_argument("--tests", default=os.path.join(ROOT, "Tests"))
+    s.add_argument("--catalogue", default=CATALOGUE)
     a = p.parse_args()
     if a.cmd == "ids":
         rows, _, order = parse_catalogue(read(CATALOGUE))

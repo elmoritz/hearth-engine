@@ -113,7 +113,7 @@ import Testing
         }
     }
 
-    @Test(.requiresGPU) func `E-RPT-4 a report of another frame does not agree`() async throws {
+    @Test(.requiresGPU) func `E-RPT-4 control a report of another frame does not agree`() async throws {
         let renderer = try await HarnessGPU.makeCapturingRenderer()
         try renderer.setTexture("flat", image: try SyntheticCorpus.flat(.white, width: 16, height: 8))
         // The intended half of the frame with one sprite moved by 3 px, against what the original drew.
@@ -173,7 +173,7 @@ import Testing
         }
     }
 
-    @Test(.requiresGPU) func `E-RPT-5 the id map of the frame without A reports nothing hidden`() async throws {
+    @Test(.requiresGPU) func `E-RPT-5 control the id map of the frame without A reports nothing hidden`() async throws {
         let renderer = try await HarnessGPU.makeCapturingRenderer()
         // The same intended half, B and A, measured against what the frame without A drew.
         let intended = IntendedReport(try DrawList(frame: Self.frame(Self.quarter()), target: Self.target, textures: renderer.textures), target: Self.target)
@@ -287,7 +287,7 @@ import Testing
         #expect(ReportToolTests.Ran.array(observed["regions"]).count == 1)
     }
 
-    @Test(.requiresGPU) func `E-RPT-6 the straight-alpha view of a pixel is not the framebuffer value`() async throws {
+    @Test(.requiresGPU) func `E-RPT-6 control the straight-alpha view of a pixel is not the framebuffer value`() async throws {
         let renderer = try await HarnessGPU.makeCapturingRenderer()
         let frame = FrameDescription(clearColor: .clear, quads: [
             Quad(x: 0, y: 0, width: 2, height: 2, color: RGBA8(255, 255, 255, 128).premultiplied(), blend: .premultipliedOver),
@@ -361,7 +361,7 @@ import Testing
         }
     }
 
-    @Test(.requiresGPU) func `E-RPT-8 ids written one too high are caught`() async throws {
+    @Test(.requiresGPU) func `E-RPT-8 control ids written one too high are caught`() async throws {
         let renderer = try await HarnessGPU.makeCapturingRenderer()
         let frame = Self.frame(Self.quarter())
         #expect(try Self.observe(renderer, frame).report.observed?.drawables.map(\.visiblePixels) == [192, 64])

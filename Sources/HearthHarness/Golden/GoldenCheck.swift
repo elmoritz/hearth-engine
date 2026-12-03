@@ -30,26 +30,7 @@ public enum GoldenCheck {
         name: String,
         artifactDirectory: URL
     ) throws(GoldenError) -> GoldenOutcome {
-        let passed: Bool
-        let summary: String
-        let map: PixelImage
-        let mapSuffix: String
-        switch tier {
-        case .nearExact(let tolerance):
-            let result = try NearExact.compare(actual, expected, tolerance: tolerance)
-            passed = result.passed
-            summary = "near-exact: largest difference \(result.maximumDelta)/255, "
-                + "\(result.pixelsOverTypical) of \(result.pixelCount) pixels over \(tolerance.typicalDelta)/255"
-            map = try NearExact.differenceMap(actual, expected)
-            mapSuffix = "diff"
-        case .flip(let threshold, let pixelsPerDegree):
-            let result = try FLIP.compare(actual, expected, pixelsPerDegree: pixelsPerDegree)
-            passed = result.passes(threshold)
-            summary = "FLIP: mean \(result.mean) (limit \(threshold.mean)), "
-                + "99th percentile \(result.percentile99) (limit \(threshold.percentile99))"
-            map = result.mapImage
-            mapSuffix = "flip"
-        }
+        let (passed, summary, map, mapSuffix) = try measure(actual, against: expected, tier: tier)
         if passed {
             return GoldenOutcome(passed: true, summary: summary, artifacts: [])
         }
@@ -68,6 +49,44 @@ public enum GoldenCheck {
             throw .artifactWriteFailed("\(artifactDirectory.path): \(error.localizedDescription)")
         }
         return GoldenOutcome(passed: false, summary: summary, artifacts: written)
+    }
+
+    /// The negative control of a golden test (D22 rule 3, E-PROOF-3): the comparison `check` makes, run on an
+    /// image rendered with the feature broken. `how` declares how it was broken and is quoted in the summary.
+    ///
+    /// The outcome passes only when the comparison fails: a broken feature the comparison cannot tell from the
+    /// working one proves that the golden test proves nothing. A control's failed comparison is what was asked
+    /// for, so no evidence file is written. Throws `undeclaredControl` when `how` says nothing, and whatever the
+    /// comparison throws.
+    public static func control(
+        _ broken: PixelImage,
+        against expected: PixelImage,
+        tier: GoldenTier,
+        breaking how: String
+    ) throws(GoldenError) -> GoldenOutcome {
+        guard how.contains(where: { !$0.isWhitespace }) else { throw .undeclaredControl }
+        let measured = try measure(broken, against: expected, tier: tier)
+        let verdict = measured.passed ? "still passes the comparison, which therefore proves nothing" : "fails the comparison, as it must"
+        return GoldenOutcome(passed: !measured.passed, summary: "control (\(how)) \(verdict): \(measured.summary)", artifacts: [])
+    }
+
+    /// One comparison on its tier: whether it passed, the measured values and the difference map with the
+    /// suffix its file gets.
+    static func measure(
+        _ actual: PixelImage, against expected: PixelImage, tier: GoldenTier
+    ) throws(GoldenError) -> (passed: Bool, summary: String, map: PixelImage, mapSuffix: String) {
+        switch tier {
+        case .nearExact(let tolerance):
+            let result = try NearExact.compare(actual, expected, tolerance: tolerance)
+            let summary = "near-exact: largest difference \(result.maximumDelta)/255, "
+                + "\(result.pixelsOverTypical) of \(result.pixelCount) pixels over \(tolerance.typicalDelta)/255"
+            return (result.passed, summary, try NearExact.differenceMap(actual, expected), "diff")
+        case .flip(let threshold, let pixelsPerDegree):
+            let result = try FLIP.compare(actual, expected, pixelsPerDegree: pixelsPerDegree)
+            let summary = "FLIP: mean \(result.mean) (limit \(threshold.mean)), "
+                + "99th percentile \(result.percentile99) (limit \(threshold.percentile99))"
+            return (result.passes(threshold), summary, result.mapImage, "flip")
+        }
     }
 
     /// A file name made of the name's ASCII letters, digits, `-`, `_` and `.`; anything else becomes `-`.

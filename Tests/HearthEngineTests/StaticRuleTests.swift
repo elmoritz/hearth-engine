@@ -215,6 +215,28 @@ import Testing
         #expect(try Repo.lintTree().filter { $0.contains("[wide-colour]") } == [])
     }
 
+    // MARK: E-VAL-1, the control of the validation step
+
+    @Test func `E-VAL-1 control a validation message or a missing banner fails the gate's validation step`() throws {
+        // The golden half of E-VAL-1 is the suite under the validation layers with zero messages. What breaks it is
+        // a message, or a layer that was never on: the step must fail for both, and the gate's self-test feeds its
+        // reader exactly those outputs.
+        let gate = try Repo.read("scripts/gate")
+        let start = try #require(gate.range(of: "def step_validation(r):"))
+        let end = try #require(gate.range(of: "\ndef ", range: start.upperBound..<gate.endIndex))
+        let step = gate[start.upperBound..<end.lowerBound]
+        #expect(step.contains("msgs, on = validation_messages(out)"))
+        #expect(step.contains("if layer not in on:") && step.contains("did not take effect, so that half was not validated"))
+        #expect(step.contains("bad = code != 0 or msgs") && step.contains("\"FAIL\" if bad else \"ok\""))
+        for row in ["validation messages are counted", "no banner means not validated", "the GPU banner alone is not the API layer",
+                    "the API banner alone is not shader validation"] {
+            #expect(gate.contains("(\"\(row)\", validation_messages("), "\(row)")
+        }
+        let tested = try Repo.script("gate", ["--self-test"])
+        #expect(tested.code == 0, "\(tested.output)")
+        #expect(!tested.output.contains("FAIL"))
+    }
+
     // MARK: B-TOOL-1
 
     @Test func `B-TOOL-1 the check passes where the Metal Toolchain is installed`() throws {

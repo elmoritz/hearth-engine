@@ -555,6 +555,20 @@ import Testing
         }
     }
 
+    @Test(.requiresGPU) func `E-API-3 control an entry drawn one pixel off misses its image with every optional feature forced off`() async throws {
+        // The comparison of the test above, on the floor renderer, can fail: the same quad one pixel to the right.
+        let renderer = try await HarnessGPU.makeRenderer(restrictions: .floor)
+        for entry in try SyntheticCorpus.generate() {
+            try renderer.setTexture(entry.textureID, image: entry.image)
+            let frame = FrameDescription(clearColor: Self.clear, quads: [
+                Quad(x: 1, y: 0, width: Float(entry.image.width), height: Float(entry.image.height), texture: entry.textureID),
+            ])
+            let image = try renderer.render(frame, target: RenderTarget(width: entry.image.width, height: entry.image.height))
+            let control = try GoldenCheck.control(image, against: entry.image, tier: .nearExact(.exact), breaking: "the entry drawn one pixel to the right")
+            #expect(control.passed, "\(entry.name): \(control.summary)")
+        }
+    }
+
     @Test(.requiresGPU) func `E-API-3 the capability probe reports features not families`() async throws {
         let renderer = try await HarnessGPU.makeRenderer()
         #expect(renderer.capabilities == GPUCapabilities(features: .all, maxTextureSide: 16384))
