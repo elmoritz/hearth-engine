@@ -436,12 +436,15 @@ an id map (the topmost drawable per pixel) and a receipt.
 `scripts/gate` is what every proof above runs through, so what it claims about itself has tests. E-GATE-1's start
 runs of the `idle` tier (no steps; the run ends when it is released) under a `GATE_HOME` of their own. E-GATE-2's
 run a copy of `scripts/mutate.py` in a repository of their own with a stand-in `swift`, beside the checks in
-`scripts/mutate.py --self-test`.
+`scripts/mutate.py --self-test`. E-GATE-3's run `scripts/catalogue.py trace` on a catalogue, a ticket body, test
+sources and results of their own, beside the checks in `scripts/gate --self-test` and
+`scripts/catalogue.py --self-test`.
 
 | Id | Requirement | Kind | Pass |
 |---|---|---|---|
 | E-GATE-1 | A gate run outlives the call that started it | S | Start a run whose steps are replaced by a wait (the `idle` tier); kill the starting process, its process group and every process that descends from it, which is what a stopped tool call does; the run keeps running, writes `exit.txt`, and `scripts/gate --wait <run_dir>` returns its result rather than exit 3 |
 | E-GATE-2 | A red unmutated baseline in the mutation step names the tests that failed | S | Given a baseline output that holds a `recorded an issue` line for a named test and the closing `failed after` line, `scripts/mutate.py` prints one line per failed test with its first issue (the first eight tests, then a count of the rest; not the last eight lines of the output; a line names a test only from its start, so a suite's line and a detail line that quotes one name none; a run with no closing line ends at its last `error:` line or else its last line) and writes the baseline's whole output to the file `--baseline-out` names, which the gate puts in the run directory (`mutation-baseline.log`); a build failure also keeps its output; a green baseline writes nothing extra and changes no result. Negative control: the old tail-of-eight print on an output whose failing line is 20 lines from the end does not name the test |
+| E-GATE-3 | The done-check does not pass a ticket whose *Must pass* names an id that is not a row at the head, and it counts an id the ticket's own branch adds | S | Given a ticket body naming a row that exists only at the head (not in the catalogue the ids file was written from) and a test run with no test for it, the done-check fails and names the id; with a passing test it counts it; an id that is no row of the catalogue at the head fails it and is named; an id in a parenthesised aside stays an aside. Both done-checks of a gate run (the trace and the receipt) take the ids from the ticket and the catalogue at the head, through the list the trace writes into the run directory (`ids.txt`); a ticket's run without that list fails. Negative control: the ids file as written before the branch (today's behaviour) reports "all passed" on the same run |
 
 ### E-VIEW: viewer and scene catalogue (D19, D20)
 
