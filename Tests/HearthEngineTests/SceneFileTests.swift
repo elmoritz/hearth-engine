@@ -66,7 +66,44 @@ import Testing
     static func floatBits(_ scene: SceneFile) -> [UInt32] {
         scene.views.flatMap { view in
             view.frame.quads.flatMap { [$0.rect.x, $0.rect.y, $0.rect.width, $0.rect.height].map(\.bitPattern) }
+                + view.frame.sprites.flatMap { sprite in
+                    ([sprite.rect.x, sprite.rect.y, sprite.rect.width, sprite.rect.height] + sprite.unitValues.map(\.value)).map(\.bitPattern)
+                }
         }
+    }
+
+    /// A file of an earlier version as this build writes it back: the current version, everything the file holds
+    /// spelled as it was, and each frame's empty list of sprites after its quads.
+    static func asCurrent(_ text: String, from version: Int) -> String {
+        text.replacingOccurrences(of: "\"version\": \(version),", with: "\"version\": \(SceneFile.version),")
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map { line in
+                line == "        ]" || line == "        \"quads\": []" ? line + ",\n        \"sprites\": []" : String(line)
+            }
+            .joined(separator: "\n")
+    }
+
+    static func randomLayer(_ random: inout SplitMix64) -> SpriteLayer {
+        SpriteLayer(fill: randomFill(&random), kind: random.next() % 2 == 0 ? .surface : .glow, intensity: randomFloat(&random))
+    }
+
+    static func randomSprite(_ random: inout SplitMix64) -> Sprite {
+        let stack = (0..<Int(random.next() % 4)).map { index -> Sprite.Element in
+            random.next() % 3 == 0 ? .slot(randomName(&random, unique: index)) : .layer(randomLayer(&random))
+        }
+        // Slots are written as they are: an insert may name one the stack does not declare.
+        let inserts = (0..<Int(random.next() % 3)).map { index in
+            Sprite.Insert(slot: randomName(&random, unique: index), layer: randomLayer(&random))
+        }
+        let mode: Sprite.FillMode =
+            switch random.next() % 3 {
+            case 0: .plain
+            case 1: .silhouette(randomColor(&random))
+            default: .desaturated(amount: randomFloat(&random), dim: randomFloat(&random))
+            }
+        return Sprite(
+            rect: PixelRect(x: randomFloat(&random), y: randomFloat(&random), width: randomFloat(&random), height: randomFloat(&random)),
+            stack: stack, inserts: inserts, tint: randomColor(&random), alpha: randomFloat(&random), mode: mode)
     }
 
     static func randomFloat(_ random: inout SplitMix64) -> Float {
@@ -122,12 +159,13 @@ import Testing
                     fill: randomFill(&random),
                     blend: random.next() % 2 == 0 ? .opaque : .premultipliedOver)
             }
+            let sprites = (0..<Int(random.next() % 3)).map { _ in randomSprite(&random) }
             return SceneView(
                 name: randomName(&random, unique: index),
                 target: RenderTarget(
                     width: Int.random(in: 1...16384, using: &random), height: Int.random(in: 1...16384, using: &random),
                     format: PixelFormat.allCases[Int(random.next() % 3)]),
-                frame: FrameDescription(clearColor: randomColor(&random), quads: quads))
+                frame: FrameDescription(clearColor: randomColor(&random), quads: quads, sprites: sprites))
         }
         return SceneFile(layers: layers, views: views)
     }
@@ -157,9 +195,11 @@ import Testing
     @Test func `E-SER-1 1000 seeded scene files round-trip`() throws {
         var random = SplitMix64(seed: 0x4845_0021)
         var quads = 0
+        var sprites = 0
         for _ in 0..<1000 {
             let scene = Self.randomScene(&random)
             quads += scene.views.reduce(0) { $0 + $1.frame.quads.count }
+            sprites += scene.views.reduce(0) { $0 + $1.frame.sprites.count }
             let bytes = try Self.encode(scene)
             let decoded = try Self.decode(bytes)
             #expect(decoded == scene)
@@ -168,7 +208,7 @@ import Testing
             #expect(decoded.views.map { Array($0.name.unicodeScalars) } == scene.views.map { Array($0.name.unicodeScalars) })
             #expect(try Self.encode(decoded) == bytes)
         }
-        #expect(quads > 2000)
+        #expect(quads > 2000 && sprites > 1000)
     }
 
     @Test(.requiresGPU) func `E-SER-1 the decoded postcard renders the same pixels as the original`() async throws {
@@ -443,6 +483,18 @@ import Testing
                 Quad(rect: PixelRect(x: 1, y: 1, width: 2, height: 2), fill: .region(TextureID("atlas"), "", .nearest)),
                 Quad(rect: PixelRect(x: 1, y: 1, width: 2, height: 2), fill: .texture(TextureID("atlas"))),
             ]))))
+        // Sprites: nothing in one, every value at an edge in another, a slot and a texture of one empty name.
+        let edge = SpriteLayer(fill: .region(TextureID(""), "", .nearest), kind: .glow, intensity: -.leastNonzeroMagnitude)
+        scenes.append(SceneFile(view: SceneView(
+            name: "sprites", target: RenderTarget(width: 1, height: 1),
+            frame: FrameDescription(sprites: [
+                Sprite(rect: PixelRect(x: 0, y: 0, width: 0, height: 0), stack: []),
+                Sprite(
+                    rect: PixelRect(x: specials[0], y: specials[1], width: specials[3], height: specials[4]),
+                    stack: [.slot(""), .layer(edge), .slot("")], inserts: [Sprite.Insert(slot: "", layer: edge), Sprite.Insert(slot: "none", layer: SpriteLayer(fill: .color(.clear)))],
+                    tint: .clear, alpha: -0.0, mode: .desaturated(amount: .greatestFiniteMagnitude, dim: -0.0)),
+                Sprite(rect: PixelRect(x: 1, y: 1, width: 1, height: 1), layers: [SpriteLayer(fill: .texture("t"), intensity: 0)], alpha: 0, mode: .silhouette(.clear)),
+            ]))))
         for scene in scenes {
             let bytes = try Self.encode(scene)
             let decoded = try Self.decode(bytes)
@@ -451,7 +503,7 @@ import Testing
             #expect(try Self.encode(decoded) == bytes)
         }
         #expect(String(decoding: try Self.encode(SceneFile()), as: UTF8.self)
-            == "{\n  \"format\": \"hearth-scene\",\n  \"layers\": [],\n  \"version\": 2,\n  \"views\": []\n}\n")
+            == "{\n  \"format\": \"hearth-scene\",\n  \"layers\": [],\n  \"version\": 3,\n  \"views\": []\n}\n")
     }
 
     @Test func `E-SER-1 1000 seeded corruptions throw a typed error or decode`() throws {
@@ -524,20 +576,217 @@ import Testing
         #expect(scene.layers.count == 2 && scene.views.count == 2)
         // It is written back as the current version, which spells everything version 1 holds the same way.
         let text = String(decoding: bytes, as: UTF8.self)
-        #expect(String(decoding: try Self.encode(scene), as: UTF8.self) == text.replacingOccurrences(of: "\"version\": 1,", with: "\"version\": 2,"))
+        #expect(String(decoding: try Self.encode(scene), as: UTF8.self) == Self.asCurrent(text, from: 1))
         #expect(scene.view(named: "minimap")?.target.format == .bgra8Unorm)
+        #expect(scene.views.allSatisfy { $0.frame.sprites.isEmpty })
     }
 
     @Test func `E-SER-2 the version 2 fixture decodes to its known scene`() throws {
         let bytes = try Self.fixture(version: 2)
         let scene = try Self.decode(bytes)
         #expect(scene == Self.fixtureSceneV2)
-        #expect(try Self.encode(scene) == bytes)
+        // Written back as the current version, with everything version 2 holds spelled the same way.
+        #expect(String(decoding: try Self.encode(scene), as: UTF8.self) == Self.asCurrent(String(decoding: bytes, as: UTF8.self), from: 2))
         #expect(scene.views[0].frame.quads.map(\.fill).suffix(2) == [.region("sheet", "cell0", .linear), .region("sheet", "cell1", .nearest)])
+        #expect(scene.views.allSatisfy { $0.frame.sprites.isEmpty })
+    }
+
+    /// The version 3 fixture: version 2's scene and three sprites, one of each fill mode, with a slot, an insert,
+    /// a glow and every kind of fill.
+    static let fixtureSceneV3: SceneFile = {
+        var scene = fixtureSceneV2
+        scene.views[0].frame.sprites = [
+            Sprite(
+                rect: PixelRect(x: 1, y: 0.5, width: 4, height: 3),
+                stack: [
+                    .layer(SpriteLayer(fill: .color(.red))), .slot("trim"),
+                    .layer(SpriteLayer(fill: .region("sheet", "cell0", .linear), kind: .glow, intensity: 0.5)),
+                ],
+                inserts: [Sprite.Insert(slot: "trim", layer: SpriteLayer(fill: .texture("flat/red-half")))],
+                tint: RGBA8(200, 100, 50), alpha: 0.75, mode: .desaturated(amount: 1, dim: 0.25)),
+            Sprite(rect: PixelRect(x: 0, y: 0, width: 2, height: 2), layers: [], mode: .silhouette(RGBA8(24, 32, 56))),
+            Sprite(rect: PixelRect(x: 7, y: 3, width: 1, height: 1), layers: [SpriteLayer(fill: .color(.white))]),
+        ]
+        return scene
+    }()
+
+    @Test func `E-SER-2 the version 3 fixture decodes to its known scene`() throws {
+        let bytes = try Self.fixture(version: 3)
+        let scene = try Self.decode(bytes)
+        #expect(scene == Self.fixtureSceneV3)
+        #expect(try Self.encode(scene) == bytes)
+        #expect(try Self.encode(Self.fixtureSceneV3) == bytes)
+        let sprites = try #require(scene.view(named: "main")).frame.sprites
+        #expect(sprites.count == 3 && sprites.map(\.mode) == [.desaturated(amount: 1, dim: 0.25), .silhouette(RGBA8(24, 32, 56)), .plain])
+        #expect(sprites[0].stack.count == 3 && sprites[0].inserts.map(\.slot) == ["trim"] && sprites[0].alpha == 0.75)
+        #expect(scene.view(named: "minimap")?.frame.sprites.isEmpty == true)
+    }
+
+    /// A small valid version-3 file with one sprite, written compactly so the shape tests can edit it by text.
+    static let spriteBase = #"{"format": "hearth-scene", "layers": [], "version": 3, "views": [{"frame": {"clearColor": [1, 2, 3, 4], "quads": [], "sprites": [{"alpha": 0.5, "inserts": [{"layer": {"fill": {"texture": "t"}, "intensity": 0.25, "kind": "glow"}, "slot": "s"}], "mode": {"desaturated": {"amount": 1, "dim": 0}}, "rect": {"height": 4, "width": 3, "x": 1, "y": 2}, "stack": [{"layer": {"fill": {"color": [5, 6, 7, 8]}, "intensity": 1, "kind": "surface"}}, {"slot": "s"}], "tint": [9, 10, 11, 12]}]}, "name": "v", "target": {"format": "rgba8Unorm", "height": 2, "width": 2}}]}"#
+
+    static let spriteBaseScene = SceneFile(views: [
+        SceneView(
+            name: "v", target: RenderTarget(width: 2, height: 2),
+            frame: FrameDescription(clearColor: RGBA8(1, 2, 3, 4), sprites: [
+                Sprite(
+                    rect: PixelRect(x: 1, y: 2, width: 3, height: 4),
+                    stack: [.layer(SpriteLayer(fill: .color(RGBA8(5, 6, 7, 8)))), .slot("s")],
+                    inserts: [Sprite.Insert(slot: "s", layer: SpriteLayer(fill: .texture("t"), kind: .glow, intensity: 0.25))],
+                    tint: RGBA8(9, 10, 11, 12), alpha: 0.5, mode: .desaturated(amount: 1, dim: 0))
+            ]))
+    ])
+
+    @Test func `E-SER-2 sprites are version 3's and versions 1 and 2 read as they did`() throws {
+        #expect(try Self.decode(Self.spriteBase) == Self.spriteBaseScene)
+        #expect(try Self.decode(try Self.encode(Self.spriteBaseScene)) == Self.spriteBaseScene)
+        // Versions 1 and 2 are frozen: a frame of theirs has no sprites.
+        for version in [1, 2] {
+            let earlier = Self.spriteBase.replacingOccurrences(of: "\"version\": 3", with: "\"version\": \(version)")
+            #expect(Self.failure(earlier) == .invalidSceneFile(path: "views[0].frame.sprites", reason: "unknown key"))
+            let empty = Self.base.replacingOccurrences(of: "\"version\": 1", with: "\"version\": \(version)")
+                .replacingOccurrences(of: "\"quads\": [", with: "\"sprites\": [], \"quads\": [")
+            #expect(Self.failure(empty) == .invalidSceneFile(path: "views[0].frame.sprites", reason: "unknown key"))
+            #expect(Self.failure(Self.base.replacingOccurrences(of: "\"version\": 1", with: "\"version\": \(version)")) == nil)
+        }
+        // Version 3 always says what its sprites are, if only that there are none.
+        let third = Self.base.replacingOccurrences(of: "\"version\": 1", with: "\"version\": 3")
+        #expect(Self.failure(third) == .invalidSceneFile(path: "views[0].frame.sprites", reason: "missing"))
+        let withList = third.replacingOccurrences(of: "\"quads\": [", with: "\"sprites\": [], \"quads\": [")
+        #expect(try Self.decode(withList) == Self.baseScene)
+        for (list, path) in [("5", "views[0].frame.sprites"), ("{}", "views[0].frame.sprites"), ("[[]]", "views[0].frame.sprites[0]")] {
+            #expect(Self.path(of: Self.failure(third.replacingOccurrences(of: "\"quads\": [", with: "\"sprites\": \(list), \"quads\": ["))) == path)
+        }
+        // A sprite's lists may be empty, and an object where a list belongs is refused.
+        let bare = Self.spriteBase.replacingOccurrences(of: "[{\"layer\": {\"fill\": {\"color\": [5, 6, 7, 8]}, \"intensity\": 1, \"kind\": \"surface\"}}, {\"slot\": \"s\"}]", with: "[]")
+        #expect(try Self.decode(bare).views[0].frame.sprites[0].stack.isEmpty)
+        #expect(Self.path(of: Self.failure(bare.replacingOccurrences(of: "\"stack\": []", with: "\"stack\": {}"))) == "views[0].frame.sprites[0].stack")        // The fills of a layer are the fills of a quad.
+        for (fill, expected) in [
+            ("{\"texture\": \"t\"}", Quad.Fill.texture("t")), ("{\"color\": [1, 2, 3, 4]}", .color(RGBA8(1, 2, 3, 4))),
+            ("{\"region\": {\"name\": \"r\", \"sampling\": \"nearest\", \"texture\": \"t\"}}", .region("t", "r", .nearest)),
+        ] {
+            let scene = try Self.decode(Self.spriteBase.replacingOccurrences(of: "{\"color\": [5, 6, 7, 8]}", with: fill))
+            #expect(scene.views[0].frame.sprites[0].stack.first == .layer(SpriteLayer(fill: expected)))
+        }
+        // Each mode and kind has one spelling.
+        for (mode, expected) in [
+            ("{\"plain\": {}}", Sprite.FillMode.plain), ("{\"silhouette\": [1, 2, 3, 4]}", .silhouette(RGBA8(1, 2, 3, 4))),
+            ("{\"desaturated\": {\"amount\": 0.5, \"dim\": 2}}", .desaturated(amount: 0.5, dim: 2)),
+        ] {
+            let scene = try Self.decode(Self.spriteBase.replacingOccurrences(of: "{\"desaturated\": {\"amount\": 1, \"dim\": 0}}", with: mode))
+            #expect(scene.views[0].frame.sprites[0].mode == expected)
+        }
+        // Slots are written as they are; what does not resolve is the renderer's refusal on replay.
+        let stray = try Self.decode(Self.spriteBase.replacingOccurrences(of: "{\"slot\": \"s\"}]", with: "{\"slot\": \"other\"}, {\"slot\": \"other\"}]"))
+        #expect(stray.views[0].frame.sprites[0].stack.suffix(2) == [.slot("other"), .slot("other")])
+        #expect(try Self.decode(try Self.encode(stray)) == stray)
+    }
+
+    @Test func `E-SER-1 malformed sprites throw invalidSceneFile with their path`() {
+        #expect(Self.failure(Self.spriteBase) == nil)
+        let sprite = "views[0].frame.sprites[0]"
+        let cases: [(String, String, String)] = [
+            ("\"sprites\": [{", "\"sprites\": [3, {", sprite),
+            ("\"alpha\": 0.5, ", "", "\(sprite).alpha"),
+            ("\"alpha\": 0.5", "\"alpha\": \"0.5\"", "\(sprite).alpha"),
+            ("\"alpha\": 0.5", "\"alpha\": 1e39", "\(sprite).alpha"),
+            ("\"alpha\": 0.5", "\"alpha\": null", "\(sprite).alpha"),
+            ("\"alpha\": 0.5", "\"alpha\": 0.5, \"z\": 1", "\(sprite).z"),
+            ("\"tint\": [9, 10, 11, 12]", "\"tint\": [9, 10, 11]", "\(sprite).tint"),
+            ("\"tint\": [9, 10, 11, 12]", "\"tint\": [9, 10, 11, 256]", "\(sprite).tint[3]"),
+            (", \"tint\": [9, 10, 11, 12]", "", "\(sprite).tint"),
+            ("\"rect\": {\"height\": 4, ", "\"rect\": {", "\(sprite).rect.height"),
+            ("\"x\": 1, \"y\": 2", "\"x\": -1e39, \"y\": 2", "\(sprite).rect.x"),
+            ("\"x\": 1, \"y\": 2", "\"x\": 1, \"y\": 2, \"z\": 0", "\(sprite).rect.z"),
+            ("\"mode\": {\"desaturated\": {\"amount\": 1, \"dim\": 0}}, ", "", "\(sprite).mode"),
+            ("{\"desaturated\": {\"amount\": 1, \"dim\": 0}}", "\"plain\"", "\(sprite).mode"),
+            ("{\"desaturated\": {\"amount\": 1, \"dim\": 0}}", "{}", "\(sprite).mode"),
+            ("{\"desaturated\": {\"amount\": 1, \"dim\": 0}}", "{\"tinted\": {}}", "\(sprite).mode"),
+            ("{\"desaturated\": {\"amount\": 1, \"dim\": 0}}", "{\"plain\": {}, \"silhouette\": [1, 2, 3, 4]}", "\(sprite).mode"),
+            ("{\"desaturated\": {\"amount\": 1, \"dim\": 0}}", "{\"plain\": {\"x\": 1}}", "\(sprite).mode.plain.x"),
+            ("{\"desaturated\": {\"amount\": 1, \"dim\": 0}}", "{\"plain\": []}", "\(sprite).mode.plain"),
+            ("{\"desaturated\": {\"amount\": 1, \"dim\": 0}}", "{\"silhouette\": [1, 2, 3]}", "\(sprite).mode.silhouette"),
+            ("{\"desaturated\": {\"amount\": 1, \"dim\": 0}}", "{\"silhouette\": [1, 2, 3, -4]}", "\(sprite).mode.silhouette[3]"),
+            ("{\"amount\": 1, \"dim\": 0}", "{\"amount\": 1}", "\(sprite).mode.desaturated.dim"),
+            ("{\"amount\": 1, \"dim\": 0}", "{\"dim\": 0}", "\(sprite).mode.desaturated.amount"),
+            ("{\"amount\": 1, \"dim\": 0}", "{\"amount\": true, \"dim\": 0}", "\(sprite).mode.desaturated.amount"),
+            ("{\"amount\": 1, \"dim\": 0}", "{\"amount\": 1, \"dim\": 1e39}", "\(sprite).mode.desaturated.dim"),
+            ("{\"amount\": 1, \"dim\": 0}", "{\"amount\": 1, \"dim\": 0, \"hue\": 0}", "\(sprite).mode.desaturated.hue"),
+            ("\"stack\": [{", "\"stack\": [7, {", "\(sprite).stack[0]"),
+            ("{\"slot\": \"s\"}]", "{\"slot\": 5}]", "\(sprite).stack[1].slot"),
+            ("{\"slot\": \"s\"}]", "{}]", "\(sprite).stack[1]"),
+            ("{\"slot\": \"s\"}]", "{\"gap\": \"s\"}]", "\(sprite).stack[1]"),
+            ("{\"slot\": \"s\"}]", "{\"slot\": \"s\", \"layer\": {}}]", "\(sprite).stack[1]"),
+            ("\"intensity\": 1, ", "", "\(sprite).stack[0].layer.intensity"),
+            ("\"intensity\": 1", "\"intensity\": \"1\"", "\(sprite).stack[0].layer.intensity"),
+            ("\"kind\": \"surface\"", "\"kind\": \"shadow\"", "\(sprite).stack[0].layer.kind"),
+            ("\"kind\": \"surface\"", "\"kind\": 1", "\(sprite).stack[0].layer.kind"),
+            (", \"kind\": \"surface\"", "", "\(sprite).stack[0].layer.kind"),
+            ("\"kind\": \"surface\"", "\"kind\": \"surface\", \"z\": 0", "\(sprite).stack[0].layer.z"),
+            ("{\"color\": [5, 6, 7, 8]}", "{}", "\(sprite).stack[0].layer.fill"),
+            ("{\"color\": [5, 6, 7, 8]}", "{\"color\": [5, 6, 7, 300]}", "\(sprite).stack[0].layer.fill.color[3]"),
+            ("{\"color\": [5, 6, 7, 8]}", "{\"region\": {\"name\": \"r\", \"texture\": \"t\"}}", "\(sprite).stack[0].layer.fill.region.sampling"),
+            ("\"fill\": {\"color\": [5, 6, 7, 8]}, ", "", "\(sprite).stack[0].layer.fill"),
+            ("\"inserts\": [{", "\"inserts\": [[], {", "\(sprite).inserts[0]"),
+            ("\"slot\": \"s\"}], \"mode\"", "\"slot\": 1}], \"mode\"", "\(sprite).inserts[0].slot"),
+            (", \"slot\": \"s\"}], \"mode\"", "}], \"mode\"", "\(sprite).inserts[0].slot"),
+            ("\"slot\": \"s\"}], \"mode\"", "\"slot\": \"s\", \"z\": 1}], \"mode\"", "\(sprite).inserts[0].z"),
+            ("\"kind\": \"glow\"", "\"kind\": \"Glow\"", "\(sprite).inserts[0].layer.kind"),
+            ("\"intensity\": 0.25", "\"intensity\": [0.25]", "\(sprite).inserts[0].layer.intensity"),
+            ("{\"texture\": \"t\"}", "{\"texture\": 4}", "\(sprite).inserts[0].layer.fill.texture"),
+            ("\"inserts\": [{\"layer\": {\"fill\": {\"texture\": \"t\"}, \"intensity\": 0.25, \"kind\": \"glow\"}, \"slot\": \"s\"}], ", "", "\(sprite).inserts"),
+        ]
+        for (from, to, path) in cases {
+            #expect(Self.spriteBase.contains(from), "\(from)")
+            let text = Self.spriteBase.replacingOccurrences(of: from, with: to)
+            let error = Self.failure(text)
+            #expect(Self.path(of: error) == path, "\(to): \(String(describing: error))")
+        }
+        #expect(Self.failure(Self.spriteBase.replacingOccurrences(of: "{\"desaturated\": {\"amount\": 1, \"dim\": 0}}", with: "{}"))
+            == .invalidSceneFile(path: "\(sprite).mode", reason: "expected exactly one of \"plain\", \"silhouette\" and \"desaturated\""))
+        #expect(Self.failure(Self.spriteBase.replacingOccurrences(of: "{\"slot\": \"s\"}]", with: "{}]"))
+            == .invalidSceneFile(path: "\(sprite).stack[1]", reason: "expected exactly one of \"layer\" and \"slot\""))
+        #expect(Self.failure(Self.spriteBase.replacingOccurrences(of: "\"kind\": \"surface\"", with: "\"kind\": \"shadow\""))
+            == .invalidSceneFile(path: "\(sprite).stack[0].layer.kind", reason: "unknown kind \"shadow\""))
+    }
+
+    @Test func `E-SER-1 encoding a non-finite sprite value throws`() {
+        let layer = SpriteLayer(fill: .color(.red))
+        for bad in [Float.nan, .infinity, -.infinity] {
+            func path(_ change: (inout Sprite) -> Void) -> String? {
+                var sprite = Sprite(
+                    rect: PixelRect(x: 1, y: 2, width: 3, height: 4), stack: [.slot("s"), .layer(layer)],
+                    inserts: [Sprite.Insert(slot: "s", layer: layer), Sprite.Insert(slot: "s", layer: layer)],
+                    mode: .desaturated(amount: 1, dim: 0))
+                change(&sprite)
+                var scene = Self.baseScene
+                scene.views[0].frame.sprites = [Sprite(rect: PixelRect(x: 0, y: 0, width: 1, height: 1), layers: [layer]), sprite]
+                return Self.path(of: Self.encodeFailure(scene))
+            }
+            let sprite = "views[0].frame.sprites[1]"
+            #expect(path { _ in } == nil)
+            #expect(path { $0.rect.x = bad } == "\(sprite).rect.x")
+            #expect(path { $0.rect.y = bad } == "\(sprite).rect.y")
+            #expect(path { $0.rect.width = bad } == "\(sprite).rect.width")
+            #expect(path { $0.rect.height = bad } == "\(sprite).rect.height")
+            #expect(path { $0.alpha = bad } == "\(sprite).alpha")
+            #expect(path { $0.mode = .desaturated(amount: bad, dim: 0) } == "\(sprite).mode.desaturated.amount")
+            #expect(path { $0.mode = .desaturated(amount: 0, dim: bad) } == "\(sprite).mode.desaturated.dim")
+            #expect(path { $0.stack[1] = .layer(SpriteLayer(fill: .color(.red), intensity: bad)) } == "\(sprite).stack[1].layer.intensity")
+            #expect(path { $0.inserts[1].layer.intensity = bad } == "\(sprite).inserts[1].layer.intensity")
+        }
+        var scene = Self.baseScene
+        scene.views[0].frame.sprites = [Sprite(rect: PixelRect(x: 0, y: 0, width: 1, height: 1), layers: [layer], alpha: .nan)]
+        #expect(Self.encodeFailure(scene) == .invalidSceneFile(path: "views[0].frame.sprites[0].alpha", reason: "not a finite number"))
+        // Finite values are written as they are, in range or not: the clamp is the renderer's.
+        scene.views[0].frame.sprites[0].alpha = -3
+        scene.views[0].frame.sprites[0].mode = .desaturated(amount: 7, dim: -0.0)
+        #expect(Self.encodeFailure(scene) == nil)
+        #expect((try? Self.decode((try? Self.encode(scene)) ?? [])) == scene)
     }
 
     @Test func `E-SER-2 a fixture exists for every supported version`() throws {
-        #expect(SceneFile.version == 2 && SceneFile.supportedVersions == 1...2)
+        #expect(SceneFile.version == 3 && SceneFile.supportedVersions == 1...3)
         #expect(SceneFile.supportedVersions.upperBound == SceneFile.version)
         for version in SceneFile.supportedVersions {
             let bytes = try Self.fixture(version: version)
@@ -550,7 +799,7 @@ import Testing
     }
 
     @Test func `E-SER-2 an unknown version throws unsupportedSceneVersion`() {
-        for version in [0, -1, 3, 999, Int.max, Int.min] {
+        for version in [0, -1, 4, 999, Int.max, Int.min] {
             let text = Self.base.replacingOccurrences(of: "\"version\": 1", with: "\"version\": \(version)")
             #expect(Self.failure(text) == .unsupportedSceneVersion(version))
         }
@@ -566,13 +815,13 @@ import Testing
     }
 
     @Test func `E-SER-2 the version is read before the body`() {
-        let newer = Self.base.replacingOccurrences(of: "\"version\": 1", with: "\"version\": 3")
+        let newer = Self.base.replacingOccurrences(of: "\"version\": 1", with: "\"version\": 4")
             .replacingOccurrences(of: "\"layers\": [{\"name\": \"a\"}]", with: "\"layers\": 7, \"tiles\": {}")
-        #expect(Self.failure(newer) == .unsupportedSceneVersion(3))
+        #expect(Self.failure(newer) == .unsupportedSceneVersion(4))
         #expect(Self.path(of: Self.failure(newer.replacingOccurrences(of: "\"hearth-scene\"", with: "\"other\""))) == "format")
         #expect(Self.failure(newer.replacingOccurrences(of: "\"format\": \"hearth-scene\", ", with: ""))
             == .invalidSceneFile(path: "format", reason: "missing"))
-        #expect(Self.failure("{\"version\": 3, \"format\": \"hearth-scene\"}") == .unsupportedSceneVersion(3))
+        #expect(Self.failure("{\"version\": 4, \"format\": \"hearth-scene\"}") == .unsupportedSceneVersion(4))
     }
 
     @Test func `E-SER-2 error descriptions name the version and the path`() {
@@ -673,7 +922,7 @@ import Testing
         // No conversion on read: the bytes of the file, in the file's order.
         #expect(colors == [.black, .blue, RGBA8(128, 0, 0, 128), RGBA8(0, 64, 0, 128), RGBA8(128, 0, 0, 128)])
         // Written back it is the current version with every colour spelled as it was.
-        #expect(String(decoding: try Self.encode(scene), as: UTF8.self) == text.replacingOccurrences(of: "\"version\": 1,", with: "\"version\": 2,"))
+        #expect(String(decoding: try Self.encode(scene), as: UTF8.self) == Self.asCurrent(text, from: 1))
     }
 
     @Test func `E-SER-4 the expected composite is computed in linear light`() throws {
@@ -780,12 +1029,12 @@ import Testing
     @Test func `E-SER-4 the blend fixture is refused under an unknown version or with a colour byte out of range`() throws {
         let text = String(decoding: try Self.blendFixture(), as: UTF8.self)
         #expect(Self.failure(text) == nil)
-        for version in [0, 3] {
+        for version in [0, 4] {
             #expect(Self.failure(text.replacingOccurrences(of: "\"version\": 1,", with: "\"version\": \(version),")) == .unsupportedSceneVersion(version))
         }
-        // No clamp and no wrap on read, in either version this build reads.
+        // No clamp and no wrap on read, in any version this build reads.
         for version in SceneFile.supportedVersions {
-            let versioned = text.replacingOccurrences(of: "\"version\": 1,", with: "\"version\": \(version),")
+            let versioned = version == 3 ? Self.asCurrent(text, from: 1) : text.replacingOccurrences(of: "\"version\": 1,", with: "\"version\": \(version),")
             #expect(Self.failure(versioned) == nil)
             #expect(Self.failure(versioned.replacingOccurrences(of: "[128, 0, 0, 128]", with: "[128, 0, 0, 256]"))
                 == .invalidSceneFile(path: "views[0].frame.quads[1].fill.color[3]", reason: "256 is outside 0...255"))
@@ -802,7 +1051,7 @@ import Testing
             let scene = Self.randomScene(&random)
             let rebuilt = SceneFile(
                 layers: scene.layers.map { SceneTileLayer(name: String(String.UnicodeScalarView($0.name.unicodeScalars))) },
-                views: scene.views.map { SceneView(name: $0.name, target: $0.target, frame: FrameDescription(clearColor: $0.frame.clearColor, quads: Array($0.frame.quads))) })
+                views: scene.views.map { SceneView(name: $0.name, target: $0.target, frame: FrameDescription(clearColor: $0.frame.clearColor, quads: Array($0.frame.quads), sprites: Array($0.frame.sprites))) })
             let first = try Self.encode(scene)
             #expect(try Self.encode(scene) == first)
             #expect(try Self.encode(rebuilt) == first)

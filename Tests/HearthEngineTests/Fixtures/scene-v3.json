@@ -1,0 +1,125 @@
+{
+  "format": "hearth-scene",
+  "layers": [
+    {"name": "ground"},
+    {"name": "overlay"}
+  ],
+  "version": 3,
+  "views": [
+    {
+      "frame": {
+        "clearColor": [24, 32, 56, 255],
+        "quads": [
+          {
+            "blend": "opaque",
+            "fill": {
+              "color": [255, 0, 0, 255]
+            },
+            "rect": {"height": 4, "width": 4, "x": 0, "y": 0}
+          },
+          {
+            "blend": "premultipliedOver",
+            "fill": {"texture": "flat/red-half"},
+            "rect": {"height": 2, "width": 4, "x": 2.5, "y": 0.25}
+          },
+          {
+            "blend": "premultipliedOver",
+            "fill": {
+              "region": {"name": "cell0", "sampling": "linear", "texture": "sheet"}
+            },
+            "rect": {"height": 4, "width": 4, "x": 4, "y": 0}
+          },
+          {
+            "blend": "premultipliedOver",
+            "fill": {
+              "region": {"name": "cell1", "sampling": "nearest", "texture": "sheet"}
+            },
+            "rect": {"height": 2, "width": 2, "x": 6, "y": 2}
+          }
+        ],
+        "sprites": [
+          {
+            "alpha": 0.75,
+            "inserts": [
+              {
+                "layer": {
+                  "fill": {"texture": "flat/red-half"},
+                  "intensity": 1,
+                  "kind": "surface"
+                },
+                "slot": "trim"
+              }
+            ],
+            "mode": {
+              "desaturated": {"amount": 1, "dim": 0.25}
+            },
+            "rect": {"height": 3, "width": 4, "x": 1, "y": 0.5},
+            "stack": [
+              {
+                "layer": {
+                  "fill": {
+                    "color": [255, 0, 0, 255]
+                  },
+                  "intensity": 1,
+                  "kind": "surface"
+                }
+              },
+              {"slot": "trim"},
+              {
+                "layer": {
+                  "fill": {
+                    "region": {"name": "cell0", "sampling": "linear", "texture": "sheet"}
+                  },
+                  "intensity": 0.5,
+                  "kind": "glow"
+                }
+              }
+            ],
+            "tint": [200, 100, 50, 255]
+          },
+          {
+            "alpha": 1,
+            "inserts": [],
+            "mode": {
+              "silhouette": [24, 32, 56, 255]
+            },
+            "rect": {"height": 2, "width": 2, "x": 0, "y": 0},
+            "stack": [],
+            "tint": [255, 255, 255, 255]
+          },
+          {
+            "alpha": 1,
+            "inserts": [],
+            "mode": {
+              "plain": {}
+            },
+            "rect": {"height": 1, "width": 1, "x": 7, "y": 3},
+            "stack": [
+              {
+                "layer": {
+                  "fill": {
+                    "color": [255, 255, 255, 255]
+                  },
+                  "intensity": 1,
+                  "kind": "surface"
+                }
+              }
+            ],
+            "tint": [255, 255, 255, 255]
+          }
+        ]
+      },
+      "name": "main",
+      "target": {"format": "rgba8Unorm", "height": 4, "width": 8}
+    },
+    {
+      "frame": {
+        "clearColor": [0, 0, 0, 0],
+        "quads": [],
+        "sprites": []
+      },
+      "name": "minimap",
+      "target": {"format": "bgra8Unorm", "height": 2, "width": 2}
+    }
+  ]
+}
