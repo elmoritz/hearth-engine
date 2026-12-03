@@ -65,16 +65,22 @@ public struct ReferenceApproval: Sendable, Equatable {
         image.deletingLastPathComponent().appendingPathComponent(image.lastPathComponent + suffix)
     }
 
-    /// The status of the stored reference at `image`, read with the record beside it.
-    public static func status(of image: URL) -> Status {
+    /// The status of the stored reference at `image`, read with the record beside it. `path` is the image's path
+    /// in the repository when the caller knows it (see `status(of:named:at:record:)`).
+    public static func status(of image: URL, at path: String? = nil) -> Status {
         guard let bytes = try? Data(contentsOf: image) else { return .unapproved("the image cannot be read") }
-        return status(of: bytes, named: image.lastPathComponent, record: try? Data(contentsOf: record(for: image)))
+        return status(of: bytes, named: image.lastPathComponent, at: path, record: try? Data(contentsOf: record(for: image)))
     }
 
     /// The status of an image of these bytes and this file name, given the bytes of its record (nil: none).
-    /// Approved only when the record reads, is of `schema`, names a file of this name, has an approver and a
-    /// time, and its `sha256` is the hash of `image`. Hashes compare without regard to case, as the writer's do.
-    public static func status(of image: some DataProtocol, named file: String, record: Data?) -> Status {
+    /// Approved only when the record reads, is of `schema`, is of this image, has an approver and a time, and its
+    /// `sha256` is the hash of `image`. Hashes compare without regard to case, as the writer's do.
+    ///
+    /// A record is of this image when its `image` is `path`, the image's path in the repository: the owner
+    /// approved the image at that path, so a copy of image and record in another folder (another GPU family's,
+    /// D8) is not approved. A caller that has only a file and not its place in the repository passes no `path`,
+    /// and the record's `image` need only end in the file name.
+    public static func status(of image: some DataProtocol, named file: String, at path: String? = nil, record: Data?) -> Status {
         guard let record else { return .unapproved("no approval record (\(file)\(suffix))") }
         let approval: ReferenceApproval
         do throws(Refusal) {
@@ -82,8 +88,14 @@ public struct ReferenceApproval: Sendable, Equatable {
         } catch {
             return .unapproved(error.reason)
         }
-        guard approval.image.split(separator: "/", omittingEmptySubsequences: false).last.map(String.init) == file else {
-            return .unapproved("the record is of another image (\(approval.image))")
+        if let path {
+            guard approval.image == path else {
+                return .unapproved("the record is of the image at another path (\(approval.image))")
+            }
+        } else {
+            guard approval.image.split(separator: "/", omittingEmptySubsequences: false).last.map(String.init) == file else {
+                return .unapproved("the record is of another image (\(approval.image))")
+            }
         }
         let hash = ReferenceView.sha256(image)
         guard approval.sha256.trimmingCharacters(in: .whitespaces).lowercased() == hash else {
@@ -94,7 +106,9 @@ public struct ReferenceApproval: Sendable, Equatable {
 
     /// Every `.png` under `folder`, at any depth, with its status, named `<prefix>/<path below the folder>`; and
     /// every record there without its image. A file a comparison left in the folder is a `.png` like any other:
-    /// it has no record and is listed unapproved. Throws `readFailed` when the folder cannot be listed.
+    /// it has no record and is listed unapproved. A record approves only the image at the path it names, so
+    /// `prefix` is the folder as the records name it: its path from the repository root. Throws `readFailed`
+    /// when the folder cannot be listed.
     public static func audit(folder: URL, as prefix: String) throws(HarnessError) -> Audit {
         let paths: [String]
         do {
@@ -115,7 +129,8 @@ public struct ReferenceApproval: Sendable, Equatable {
             guard path.hasSuffix(".png") else { continue }
             let url = folder.appendingPathComponent(path)
             let bytes = (try? Data(contentsOf: url)) ?? Data()
-            references.append(Audited(file: "\(prefix)/\(path)", sha256: ReferenceView.sha256(bytes), status: status(of: url)))
+            let named = "\(prefix)/\(path)"
+            references.append(Audited(file: named, sha256: ReferenceView.sha256(bytes), status: status(of: url, at: named)))
         }
         return Audit(references: references, orphans: orphans)
     }

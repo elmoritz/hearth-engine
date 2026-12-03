@@ -24,6 +24,11 @@ import Testing
         return try ProofFixtures.put(Data(SceneJSON.object(["tests": .object(members)]).written()), "results.json", in: folder)
     }
 
+    /// A reference in `folder` approved at the path an audit of that folder calls it by: the folder's own path.
+    @discardableResult static func approved(_ name: String, _ color: RGBA8, in folder: URL) throws -> URL {
+        try ProofFixtures.approved(name, color, in: folder, as: "\(folder.path)/\(name)")
+    }
+
     static let passing: [(String, String)] = [
         ("T.A.`E-HAR-1 a red quad reads back where placed`()", "passed"), ("T.A.`E-HAR-2 time is injected`()", "passed"),
         ("T.A.plain()", "passed"),
@@ -33,8 +38,8 @@ import Testing
 
     @Test func `E-PROOF-1 the check passes a tree whose references all have matching records`() async throws {
         let folder = try ProofFixtures.folder("tree")
-        try ProofFixtures.approved("a.png", .red, in: folder)
-        try ProofFixtures.approved("gpu/b.png", .green, in: folder)
+        try Self.approved("a.png", .red, in: folder)
+        try Self.approved("gpu/b.png", .green, in: folder)
 
         let ran = try await Self.run(["verify", "--references", folder.path])
 
@@ -52,7 +57,7 @@ import Testing
 
     @Test func `E-PROOF-1 a reference added without a record fails the check and is named`() async throws {
         let folder = try ProofFixtures.folder("candidate")
-        try ProofFixtures.approved("a.png", .red, in: folder)
+        try Self.approved("a.png", .red, in: folder)
         try ProofFixtures.put(try ProofFixtures.stored(.green), "b.png", in: folder)
 
         let ran = try await Self.run(["verify", "--references", folder.path])
@@ -62,11 +67,22 @@ import Testing
         let listed = Ran.array(ran.result["references"]).map(Ran.object)
         #expect(listed.map { $0["approved"] } == [.bool(true), .bool(false)])
         #expect(listed[1]["detail"] == .string("no approval record (b.png.approval.json)"))
+
+        // The approved image and its record, copied into another folder of the tree: approved where the owner saw it only.
+        let copies = try ProofFixtures.folder("copies")
+        let image = try Self.approved("apple-m1/a.png", .red, in: copies)
+        #expect(try await Self.run(["verify", "--references", copies.path]).code == 0)
+        let copy = try ProofFixtures.put(try Data(contentsOf: image), "apple-m2/a.png", in: copies)
+        try FileManager.default.copyItem(at: ReferenceApproval.record(for: image), to: ReferenceApproval.record(for: copy))
+        let copied = try await Self.run(["verify", "--references", copies.path])
+        #expect(copied.code == 1 && copied.errorCode == "referenceNotApproved")
+        #expect(copied.message == "not approved: \(copies.path)/apple-m2/a.png: the record is of the image at another path (\(copies.path)/apple-m1/a.png)")
+        #expect(Ran.array(copied.result["references"]).map { Ran.object($0)["approved"] } == [.bool(true), .bool(false)])
     }
 
     @Test func `E-PROOF-1 a reference changed after its approval and a record without its image fail the check`() async throws {
         let folder = try ProofFixtures.folder("stale")
-        let image = try ProofFixtures.approved("a.png", .red, in: folder)
+        let image = try Self.approved("a.png", .red, in: folder)
         #expect(try await Self.run(["verify", "--references", folder.path]).code == 0)
         // The commit that changes the reference and leaves the record of the image it replaced.
         try ProofFixtures.stored(.blue).write(to: image)
@@ -156,7 +172,7 @@ import Testing
     @Test(.requiresGPU) func `E-PROOF-2 verify writes the receipt of a run and accepts a complete one`() async throws {
         let folder = try ProofFixtures.folder("run")
         let references = try ProofFixtures.folder("run-references")
-        try ProofFixtures.approved("a.png", .red, in: references)
+        try Self.approved("a.png", .red, in: references)
         try ProofFixtures.put(try ProofFixtures.stored(.green), "b.png", in: references)
         let results = try Self.results(Self.passing, in: folder)
         let file = folder.appendingPathComponent("out/receipt.json")
@@ -308,10 +324,73 @@ import Testing
             #expect(intent.count == count && intent.allSatisfy { $0["holds"] == .bool(true) && $0["detail"] == .null })
             #expect(intent.compactMap { Ran.string($0["statement"]) } == (try HarnessScene.catalogue().first { $0.name == scene }?.intent.map(\.text)))
         }
-        // A scene that carries no statement has no such check, and a scene file has none either.
+        // A scene that carries no statement has no such check.
         try #require(try await Self.run(["render", "--catalogue", "parts", "--out", folder.path], gpu: gpu, renderer: renderer).code == 0)
         let parts = try await Self.run(["verify", "--from", folder.appendingPathComponent("parts-main.report.json").path])
         #expect(parts.code == 0 && !parts.checks.keys.contains("intent") && parts.result["intent"] == nil)
+        #expect(!Self.strings(parts.result["skipped"]).contains("intent"))
+    }
+
+    /// A scene file named as the catalogue scene `name` is: one green quad over the whole target, of which the
+    /// catalogue scene's statements are not true.
+    static func sceneFile(named name: String, in folder: URL) throws -> URL {
+        let scene = try #require(try HarnessScene.catalogue().first { $0.name == name })
+        #expect(!scene.intent.isEmpty)
+        let target = scene.target
+        let frame = FrameDescription(clearColor: .black, quads: [Quad(x: 0, y: 0, width: Float(target.width), height: Float(target.height), color: .green)])
+        return try ProofFixtures.put(try SceneFile(views: [SceneView(name: "main", target: target, frame: frame)]).encoded(), "\(name).json", in: folder)
+    }
+
+    @Test(.requiresGPU) func `E-PROOF-4 a rendered scene file named as a catalogue scene is not held to that scene's statements`() async throws {
+        let folder = try ProofFixtures.folder("file-rendered")
+        let renderer = try await HarnessGPU.makeCapturingRenderer()
+        for name in ["bars", "depth"] {
+            let scene = try Self.sceneFile(named: name, in: folder)
+            try #require(try await Self.run(["render", "--scene", scene.path, "--out", folder.path], gpu: HarnessGPU.current, renderer: renderer).code == 0)
+            let report = folder.appendingPathComponent("\(name)-main.report.json")
+            let read = try FrameReport(data: try Data(contentsOf: report))
+            #expect(read.scene.name == name && read.scene.source == .file && read.observed != nil)
+
+            let ran = try await Self.run(["verify", "--from", report.path])
+
+            #expect(ran.code == 0 && ran.ok, "\(name): \(ran.message)")
+            #expect(Set(ran.checks.keys) == ["schema", "reader", "hashes", "idMapInReport", "observedInsideIntended"], "\(name)")
+            #expect(ran.result["skipped"] == .array([]) && ran.result["intent"] == nil, "\(name)")
+        }
+    }
+
+    @Test func `E-PROOF-4 a report of a scene file or of an unknown catalogue name has no statements to check`() async throws {
+        let folder = try ProofFixtures.folder("file-reported")
+        let measured = ["hashes", "idMapInReport", "observedInsideIntended"]
+        // A scene file called what a catalogue scene is called: its report says `file`, and no statement is the file's.
+        for name in ["bars", "depth"] {
+            let scene = try Self.sceneFile(named: name, in: folder)
+            let report = folder.appendingPathComponent("\(name).report.json")
+            try #require(try await Self.run(["report", "--scene", scene.path, "--out", report.path]).code == 0)
+            let read = try FrameReport(data: try Data(contentsOf: report))
+            #expect(read.scene.name == name && read.scene.source == .file)
+
+            let ran = try await Self.run(["verify", "--from", report.path, "--intended-only"])
+
+            #expect(ran.code == 0 && ran.ok, "\(name): \(ran.message)")
+            #expect(Set(ran.checks.keys) == ["schema", "reader"] && Self.strings(ran.result["skipped"]) == measured, "\(name)")
+            #expect(ran.result["intent"] == nil, "\(name)")
+        }
+
+        // A catalogue report whose scene no catalogue has: nothing to hold it to, and that is not a failure.
+        let report = folder.appendingPathComponent("catalogue.report.json")
+        try #require(try await Self.run(["report", "--catalogue", "depth", "--out", report.path]).code == 0)
+        let known = try await Self.run(["verify", "--from", report.path, "--intended-only"])
+        #expect(known.code == 0 && known.result["intent"] != nil && Self.strings(known.result["skipped"]) == measured + ["intent"])
+        try ReportFixtures.edited(try Data(contentsOf: report), "scene/name") { _ in .string("nowhere") }.write(to: report)
+        let read = try FrameReport(data: try Data(contentsOf: report))
+        #expect(read.scene.name == "nowhere" && read.scene.source == .catalogue)
+
+        let unknown = try await Self.run(["verify", "--from", report.path, "--intended-only"])
+
+        #expect(unknown.code == 0 && unknown.ok, "\(unknown.message)")
+        #expect(Set(unknown.checks.keys) == ["schema", "reader"] && Self.strings(unknown.result["skipped"]) == measured)
+        #expect(unknown.result["intent"] == nil)
     }
 
     @Test(.requiresGPU) func `E-PROOF-4 verify fails on a false statement and quotes it`() async throws {

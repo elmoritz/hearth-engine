@@ -622,7 +622,8 @@ public enum HarnessTool {
         return outcome
     }
 
-    /// The stored references under the folder `--references` names, each called by that path.
+    /// The stored references under the folder `--references` names, each called by that path. A record approves
+    /// the image at the path it names, so the folder is given as the records name it: from the repository root.
     static func audit(_ folder: String) throws(HarnessError) -> ReferenceApproval.Audit {
         var prefix = folder
         while prefix.hasSuffix("/") {

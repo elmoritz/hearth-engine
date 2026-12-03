@@ -107,6 +107,45 @@ enum ProofFixtures {
         #expect(ReferenceApproval.status(of: other) == .unapproved("the record is of another image (Tests/References/a.png)"))
     }
 
+    @Test func `E-PROOF-1 a reference copied with its record into another folder is not approved there`() throws {
+        let folder = try ProofFixtures.folder("copied")
+        let image = try ProofFixtures.approved("apple-m1/a.png", .red, in: folder)
+        // The owner approved the image at that path. The same bytes and the same record in the next GPU family's folder.
+        let copy = try ProofFixtures.put(try Data(contentsOf: image), "apple-m2/a.png", in: folder)
+        try FileManager.default.copyItem(at: ReferenceApproval.record(for: image), to: ReferenceApproval.record(for: copy))
+        let hash = ReferenceView.sha256(try ProofFixtures.stored(.red))
+        let elsewhere = "the record is of the image at another path (Tests/References/apple-m1/a.png)"
+
+        let audit = try ReferenceApproval.audit(folder: folder, as: "Tests/References")
+        #expect(audit.references.map(\.file) == ["Tests/References/apple-m1/a.png", "Tests/References/apple-m2/a.png"])
+        #expect(audit.references.map(\.sha256) == [hash, hash])
+        #expect(audit.references[0].status.isApproved)
+        #expect(audit.references[1].status == .unapproved(elsewhere))
+        #expect(audit.refusals == ["Tests/References/apple-m2/a.png: \(elsewhere)"])
+        #expect(ReferenceApproval.status(of: copy, at: "Tests/References/apple-m2/a.png") == .unapproved(elsewhere))
+        #expect(ReferenceApproval.status(of: image, at: "Tests/References/apple-m1/a.png").isApproved)
+
+        // The path is compared whole and as written: a folder named otherwise than its records name it approves nothing.
+        for prefix in ["References", "./Tests/References", "/Tests/References", "tests/References", "Tests/References/apple-m1"] {
+            let other = try ReferenceApproval.audit(folder: folder, as: prefix)
+            #expect(other.unapproved.map(\.file) == ["\(prefix)/apple-m1/a.png", "\(prefix)/apple-m2/a.png"], "\(prefix)")
+        }
+        let bytes = try ProofFixtures.stored(.red)
+        let record = ProofFixtures.record(ProofFixtures.members(image: "Tests/References/a.png", bytes: bytes))
+        for path in ["References/a.png", "a.png", "Tests/References/a.png/", "Tests/References/a.pn", "Tests/References/b/a.png"] {
+            #expect(ReferenceApproval.status(of: bytes, named: "a.png", at: path, record: record)
+                == .unapproved("the record is of the image at another path (Tests/References/a.png)"), "\(path)")
+        }
+        #expect(ReferenceApproval.status(of: bytes, named: "a.png", at: "Tests/References/a.png", record: record).isApproved)
+        // The hash still decides at the right path, and the path does not stand in for a record.
+        #expect(ReferenceApproval.status(of: try ProofFixtures.stored(.green), named: "a.png", at: "Tests/References/a.png", record: record)
+            .reason?.hasPrefix("the record approves another image: ") == true)
+        #expect(ReferenceApproval.status(of: bytes, named: "a.png", at: "Tests/References/a.png", record: nil)
+            == .unapproved("no approval record (a.png.approval.json)"))
+        // A caller with a file and no place in the repository: the record need only end in the file's name.
+        #expect(ReferenceApproval.status(of: copy).isApproved)
+    }
+
     @Test func `E-PROOF-1 a record of another schema another file or without its approver approves nothing`() throws {
         let bytes = try ProofFixtures.stored(.red)
         let good = ProofFixtures.members(image: "Tests/References/a.png", bytes: bytes)

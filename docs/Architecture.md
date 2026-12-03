@@ -367,7 +367,11 @@ Inside `HearthHarness`:
   `scripts/references.py decide` writes beside a reference (`<image>.approval.json`,
   `hearth.reference-approval/1`); `status(of:)` is approved only when the record reads, names that file, has an
   approver and a time, and carries the SHA-256 of the image's bytes, and `audit(folder:as:)` is that judgement
-  over every `.png` under a folder, plus the records left without an image. The harness has no writer for a
+  over every `.png` under a folder, plus the records left without an image. The audit knows each image's path
+  and holds the record to it: `image` must be that path whole (`status(of:at:)`), so an approved image copied
+  with its record into another folder, another GPU family's, is not approved there, and the folder is named as
+  the records name it, from the repository root (`Tests`, as the gate does). `diff` and `report` are handed one
+  file from anywhere and compare the file name only. The harness has no writer for a
   record. A stale record is not an error: a reference changed since its approval is simply unapproved until the
   owner decides again. `IntentStatement` is a scene's intent as a statement a frame report bears out or not:
   `inFront(_:of:)` (drawn later and, where the frame was observed, hiding at least one pixel of the other),
