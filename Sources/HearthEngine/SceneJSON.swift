@@ -120,20 +120,22 @@ package indirect enum SceneJSON: Sendable, Equatable {
 
     private static func writeString(_ text: String, into out: inout [UInt8]) {
         out.append(0x22)
-        for scalar in text.unicodeScalars {
-            switch scalar {
-            case "\"": out.append(contentsOf: [0x5C, 0x22])
-            case "\\": out.append(contentsOf: [0x5C, 0x5C])
-            case "\n": out.append(contentsOf: [0x5C, 0x6E])
-            case "\r": out.append(contentsOf: [0x5C, 0x72])
-            case "\t": out.append(contentsOf: [0x5C, 0x74])
-            case "\u{08}": out.append(contentsOf: [0x5C, 0x62])
-            case "\u{0C}": out.append(contentsOf: [0x5C, 0x66])
-            case _ where scalar.value < 0x20:
+        // By byte: everything that is escaped is ASCII, and every byte of a longer scalar is 0x80 or above, so
+        // it passes through as it is. (A frame report writes megabytes through here, #27.)
+        for byte in text.utf8 {
+            switch byte {
+            case 0x22: out.append(contentsOf: [0x5C, 0x22])
+            case 0x5C: out.append(contentsOf: [0x5C, 0x5C])
+            case 0x0A: out.append(contentsOf: [0x5C, 0x6E])
+            case 0x0D: out.append(contentsOf: [0x5C, 0x72])
+            case 0x09: out.append(contentsOf: [0x5C, 0x74])
+            case 0x08: out.append(contentsOf: [0x5C, 0x62])
+            case 0x0C: out.append(contentsOf: [0x5C, 0x66])
+            case 0x00..<0x20:
                 let hex = Array("0123456789abcdef".utf8)
-                out.append(contentsOf: [0x5C, 0x75, 0x30, 0x30, hex[Int(scalar.value >> 4)], hex[Int(scalar.value & 0xF)]])
+                out.append(contentsOf: [0x5C, 0x75, 0x30, 0x30, hex[Int(byte >> 4)], hex[Int(byte & 0xF)]])
             default:
-                out.append(contentsOf: String(scalar).utf8)
+                out.append(byte)
             }
         }
         out.append(0x22)
