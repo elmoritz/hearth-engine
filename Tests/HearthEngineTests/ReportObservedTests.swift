@@ -544,9 +544,12 @@ import Testing
         // 17 bands, 17 textures and, with one page to a draw, 17 batches.
         let library = TextureLibrary.described()
         let long = String(repeating: "n", count: 200)
+        // Names of exactly the limit and of one scalar more: the first is whole, the second is cut.
+        let exact = String(repeating: "m", count: 64)
+        let over = String(repeating: "o", count: 65)
         var sprites = [Sprite]()
         for index in 0..<17 {
-            let name = index == 0 ? long : "t\(index)"
+            let name = [0: long, 1: exact, 2: over][index] ?? "t\(index)"
             try library.install(TextureID(name), image: try SyntheticCorpus.flat(.red, width: 1, height: 1))
             for copy in 0...(index == 5 ? 2 : 0) {
                 sprites.append(Sprite(
@@ -565,8 +568,10 @@ import Testing
         #expect(summary.textures.listed.count == 16 && summary.textures.omitted == 1 && summary.batches.listed.count == 16 && summary.batches.omitted == 1)
         // The most drawn first, then by name; the long name cut at 64 scalars and marked.
         #expect(summary.textures.listed[0] == ReportSummary.Texture(name: "t5", truncated: false, draws: 3))
-        #expect(summary.textures.listed[1] == ReportSummary.Texture(name: String(repeating: "n", count: 64), truncated: true, draws: 1))
-        #expect(summary.textures.listed[2].name == "t1" && summary.textures.listed[3].name == "t10" && !summary.textures.listed[2].truncated)
+        #expect(summary.textures.listed[1] == ReportSummary.Texture(name: exact, truncated: false, draws: 1))
+        #expect(summary.textures.listed[2] == ReportSummary.Texture(name: String(repeating: "n", count: 64), truncated: true, draws: 1))
+        #expect(summary.textures.listed[3] == ReportSummary.Texture(name: String(repeating: "o", count: 64), truncated: true, draws: 1))
+        #expect(summary.textures.listed[4].name == "t10" && summary.textures.listed[5].name == "t11" && !summary.textures.listed[4].truncated)
         #expect(summary.visible == 19 && summary.observed && summary.culled == [0, 0, 0] && summary.mostHidden.listed.isEmpty)
         try ReportSchema.validate(summary.encoded(), as: .summary)
         #expect(ReportSummary.listLimit == 16 && ReportSummary.nameLimit == 64 && ReportSummary.byteLimit == 65_536)
