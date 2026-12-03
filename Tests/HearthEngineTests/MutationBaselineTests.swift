@@ -150,6 +150,27 @@ import Testing
         #expect(try String(contentsOf: kept, encoding: .utf8).contains("crash line 1\n"))
     }
 
+    @Test func `E-GATE-2 an output that cannot be kept is said and the test is still named`() throws {
+        let red = RedRun.oneIssueTwentyFromTheEnd
+        let repo = try MutationRepo("unwritable", test: (1, red.output))
+        defer { repo.remove() }
+        // Below a file: the folder cannot be made.
+        let kept = repo.url.appendingPathComponent("stand-in/swift/below/mutation-baseline.log")
+
+        let result = try repo.mutate(["--baseline-out", kept.path])
+
+        #expect(result.code == 1)
+        #expect(
+            result.output == """
+                \(Self.head)
+                mutate: the whole output could not be kept in \(kept.path): NotADirectoryError
+                mutate: 1 test failed:
+                  Test "\(Self.flaky)": 1 issue, first at \(Self.place): \(Self.message)
+                \(red.closing)
+
+                """)
+    }
+
     // MARK: edge
 
     /// The negative control: what the script printed before this row, on the same output.

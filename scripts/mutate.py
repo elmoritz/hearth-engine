@@ -2,6 +2,7 @@
 """Mutation check over a branch's changed lines: would a test notice if this line were wrong?
 
   scripts/mutate.py --base REV [--max 24] [--seconds 600] [--case-seconds 180] [--filter REGEX] [--out FILE]
+                    [--baseline-out FILE]
   scripts/mutate.py --self-test
 
 For each line the branch added or changed under Sources/ (Swift and Metal), it makes one small
@@ -12,6 +13,11 @@ reports. A mutant that does not compile is discarded.
 
 It edits the working tree and restores every file, also on an interrupt. It refuses a tree with
 tracked changes, and nothing else may build in this checkout while it runs.
+
+Before the first mutant it builds and runs the tests unmutated. When that baseline is red (E-GATE-2)
+it prints one line per test that failed, with the test's first issue, and writes every baseline
+command with its whole output to --baseline-out; a build that fails prints its error lines. A green
+baseline writes nothing there.
 
 Exit codes: 0 ran (survivors or not), 1 could not run (dirty tree, no package, the unmutated
 tests fail), 3 the tree was not restored (never seen; the file names are printed).
@@ -132,6 +138,61 @@ def plan(files, limit, root=ROOT):
     return picked, total
 
 
+# Swift Testing: `Test "<name>" recorded an issue [with 1 argument value ...] at <file>:<line>:<col>: <message>`
+# and `Test "<name>" failed after <seconds> seconds with <n> issue(s).` The run's closing line starts `Test run`.
+NAMED = re.compile(r'Test (".*?"|\S+) (recorded an issue|failed after)\b(.*)$')
+LISTED = 8
+
+
+def failed_tests(out):
+    """[(name, issues, first issue)] for every test the output names as failed, in order of first appearance."""
+    found = {}
+    for line in out.splitlines():
+        m = NAMED.search(line)
+        if not m:
+            continue
+        entry = found.setdefault(m.group(1), [0, ""])
+        if m.group(2) == "recorded an issue":
+            entry[0] += 1
+            entry[1] = entry[1] or m.group(3).strip()
+    return [(name, n, first) for name, (n, first) in found.items()]
+
+
+def baseline_report(stage, out, kept):
+    """What a red baseline prints: the head line the gate's step line quotes, `kept` (where the whole output is),
+    then one line per failed test and the run's closing line. An output that names no test (a build failure, a
+    crash) gives its `error:` lines, and without those its last eight lines. At most 13 lines."""
+    lines = ["mutate: the unmutated tests do not %s; fix that first" % ("build" if stage == "build" else "pass"), kept]
+    tests = failed_tests(out)
+    if not tests:
+        errors = list(dict.fromkeys(l.strip() for l in out.splitlines() if re.search(r"\berror:", l)))
+        return lines + (errors[:LISTED] or out.splitlines()[-8:])
+    lines.append("mutate: %d test%s failed:" % (len(tests), "" if len(tests) == 1 else "s"))
+    for name, n, first in tests[:LISTED]:
+        issues = "%d issue%s, first %s" % (n, "" if n == 1 else "s", first[:240]) if n else "failed, no issue line"
+        lines.append("  Test %s: %s" % (name, issues))
+    if len(tests) > LISTED:
+        lines.append("  ... and %d more" % (len(tests) - LISTED))
+    closing = [l for l in out.splitlines() if re.search(r"Test run with .* failed after", l)]
+    if closing:
+        lines.append(closing[-1][closing[-1].index("Test run with"):])
+    return lines
+
+
+def keep_baseline(path, runs):
+    """Writes every baseline command with its exit code and whole output to `path`; returns the line saying so."""
+    if not path:
+        return "mutate: the whole output was not kept; pass --baseline-out FILE to keep it"
+    try:
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            for cmd, code, out in runs:
+                f.write("$ %s\n%s\n[exit %s]\n" % (" ".join(cmd), out, code))
+    except OSError as x:
+        return "mutate: the whole output could not be kept in %s: %s" % (path, type(x).__name__)
+    return "mutate: the whole output is in %s" % path
+
+
 def run(a):
     if not os.path.isfile(os.path.join(ROOT, "Package.swift")):
         print("mutate: no Package.swift; nothing to mutate")
@@ -146,11 +207,13 @@ def run(a):
         print("mutate: 0 mutants (no mutable changed line under Sources/)")
         return 0
     test = ["swift", "test", "--skip-build"] + (["--filter", a.filter] if a.filter else [])
-    code, out = sh(["swift", "build", "--build-tests", "--enable-code-coverage"])
-    if code == 0:
-        code, out = sh(test, timeout=a.case_seconds * 4)
-    if code != 0:
-        print("mutate: the unmutated tests do not pass; fix that first\n" + "\n".join(out.splitlines()[-8:]))
+    build = ["swift", "build", "--build-tests", "--enable-code-coverage"]
+    runs = [(build,) + sh(build)]
+    if runs[-1][1] == 0:
+        runs.append((test,) + sh(test, timeout=a.case_seconds * 4))
+    if runs[-1][1] != 0:
+        kept = keep_baseline(a.baseline_out, runs)
+        print("\n".join(baseline_report("build" if len(runs) == 1 else "test", runs[-1][2], kept)))
         return 1
     originals, results, started = {}, [], time.time()
 
@@ -207,6 +270,71 @@ def run(a):
     return 0
 
 
+def baseline_checks():
+    """E-GATE-2: the pure half of a red baseline. The wording is Swift Testing's, from a red run of this suite."""
+    import tempfile
+    sym = chr(0x100884) + "  "
+    issue = lambda name, where="T.swift:12:9", what="Expectation failed: a == b": (
+        '%sTest "%s" recorded an issue at %s: %s' % (sym, name, where, what))
+    passed = ['%sTest "p %d" passed after 0.001 seconds.' % (sym, i) for i in range(18)]
+    end = "Test run with 19 tests in 2 suites failed after 0.500 seconds with 1 issue."
+    # The HE-66 shape: the one issue is 20 lines from the end, so the old print (the last eight) named nothing.
+    red = "\n".join([sym + "Test run started.", issue("E-TEX-11 flaky")] + passed + [sym + end]) + "\n"
+    old_print = "\n".join(red.splitlines()[-8:])
+    report = baseline_report("test", red, "KEPT")
+    nine = "\n".join([issue("t%d" % i) for i in range(9)] + [sym + end])
+    eight = "\n".join([issue("t%d" % i) for i in range(8)] + [sym + end])
+    errors = "\n".join(["a.swift:%d:1: error: no" % (i // 2) for i in range(20)] + ["tail"])
+    plain = "\n".join("line %d" % i for i in range(1, 13))
+    checks = [
+        ("no test named in nothing", failed_tests("") == []),
+        ("no test named in a green run", failed_tests(
+            '%sTest "p" passed after 0.1 seconds.\n%sTest run with 1 test in 1 suite passed after 0.1 seconds.' % (sym, sym)) == []),
+        ("one issue names its test", failed_tests(red) == [('"E-TEX-11 flaky"', 1, "at T.swift:12:9: Expectation failed: a == b")]),
+        ("issues of one test are counted, the first is kept", failed_tests(
+            issue("a", "A.swift:1:1", "one") + "\n" + issue("b") + "\n    " + issue("a", "A.swift:2:2", "two"))
+         == [('"a"', 2, "at A.swift:1:1: one"), ('"b"', 1, "at T.swift:12:9: Expectation failed: a == b")]),
+        ("a test that only failed is named with no issue", failed_tests(
+            'Test "q" failed after 60.000 seconds with 1 issue.') == [('"q"', 0, "")]),
+        ("an argument value and an unquoted name", failed_tests(
+            'Test "s" recorded an issue with 1 argument value 3 at S.swift:4:5: no\nTest redQuad() recorded an issue at Q.swift:9:9: no')
+         == [('"s"', 1, "with 1 argument value 3 at S.swift:4:5: no"), ("redQuad()", 1, "at Q.swift:9:9: no")]),
+        ("the closing line is not a test", failed_tests(sym + end) == []),
+        ("a red run's report", report == [
+            "mutate: the unmutated tests do not pass; fix that first", "KEPT", "mutate: 1 test failed:",
+            '  Test "E-TEX-11 flaky": 1 issue, first at T.swift:12:9: Expectation failed: a == b', end]),
+        ("negative control: the failing line is 20 from the end and the old print lacks it",
+         "E-TEX-11 flaky" in red.splitlines()[-20] and "E-TEX-11 flaky" not in old_print
+         and any("E-TEX-11 flaky" in l for l in report)),
+        ("eight tests are all listed", len(baseline_report("test", eight, "K")) == 12
+         and not any("more" in l for l in baseline_report("test", eight, "K"))),
+        ("the ninth is counted", baseline_report("test", nine, "K")[10:] == ['  Test "t7": 1 issue, first at T.swift:12:9: '
+                                                                              "Expectation failed: a == b", "  ... and 1 more", end]
+         and len(baseline_report("test", nine, "K")) == 13),
+        ("a long first issue is cut at 240", baseline_report("test", issue("w", what="x" * 400), "K")[3]
+         == '  Test "w": 1 issue, first ' + ("at T.swift:12:9: " + "x" * 400)[:240]),
+        ("a run with no closing line ends at its tests", baseline_report("test", issue("w"), "K")[-1].startswith('  Test "w"')),
+        ("a build failure prints its error lines once, eight at most", baseline_report("build", errors, "K")
+         == ["mutate: the unmutated tests do not build; fix that first", "K"] + ["a.swift:%d:1: error: no" % i for i in range(8)]),
+        ("no test and no error: the last eight lines", baseline_report("test", plain, "K")
+         == ["mutate: the unmutated tests do not pass; fix that first", "K"] + ["line %d" % i for i in range(5, 13)]),
+        ("a timeout keeps what there is", baseline_report("test", "timeout", "K")[2:] == ["timeout"]),
+        ("no path, nothing kept", keep_baseline(None, [(["x"], 1, "o")])
+         == "mutate: the whole output was not kept; pass --baseline-out FILE to keep it"),
+    ]
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "run", "baseline.log")
+        said = keep_baseline(path, [(["swift", "build"], 0, "built\n"), (["swift", "test"], 1, red)])
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        checks.append(("every command is kept with its code and whole output", said == "mutate: the whole output is in " + path
+                       and text == "$ swift build\nbuilt\n\n[exit 0]\n$ swift test\n" + red + "\n[exit 1]\n"))
+        under_a_file = os.path.join(path, "below", "baseline.log")
+        checks.append(("a path that cannot be written is said, not raised", keep_baseline(under_a_file, [(["x"], 1, "o")])
+                       == "mutate: the whole output could not be kept in %s: NotADirectoryError" % under_a_file))
+    return checks
+
+
 def self_test():
     names = lambda text: [n for n, _ in mutants_for_line(text)]
     one = lambda text, name: dict(mutants_for_line(text)).get(name)
@@ -229,6 +357,7 @@ def self_test():
         ("diff parsed", parse_diff("+++ b/Sources/E/A.swift\n@@ -3,0 +4,2 @@\n+a\n+b\n+++ b/Sources/E/x.png\n@@ -1 +1 @@\n"
                                    "+++ b/Sources/E/s.metal\n@@ -9 +9 @@\n") == {"Sources/E/A.swift": [4, 5], "Sources/E/s.metal": [9]}),
     ]
+    checks += baseline_checks()
     failed = [n for n, ok in checks if not ok]
     for n in failed:
         print("FAIL " + n)
@@ -246,6 +375,7 @@ def main():
     p.add_argument("--case-seconds", type=int, default=180)
     p.add_argument("--filter")
     p.add_argument("--out")
+    p.add_argument("--baseline-out")
     sys.exit(run(p.parse_args()))
 
 
