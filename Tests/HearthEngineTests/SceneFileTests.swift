@@ -66,25 +66,54 @@ import Testing
     static func floatBits(_ scene: SceneFile) -> [UInt32] {
         scene.views.flatMap { view in
             view.frame.quads.flatMap { [$0.rect.x, $0.rect.y, $0.rect.width, $0.rect.height].map(\.bitPattern) }
-                + view.frame.sprites.flatMap { sprite in
-                    ([sprite.rect.x, sprite.rect.y, sprite.rect.width, sprite.rect.height] + sprite.unitValues.map(\.value)).map(\.bitPattern)
+                + view.frame.sprites.flatMap { sprite -> [UInt32] in
+                    var values: [Float] = [sprite.rect.x, sprite.rect.y, sprite.rect.width, sprite.rect.height]
+                    values += sprite.unitValues.map(\.value)
+                    values += sprite.placementValues.map(\.value)
+                    return values.map(\.bitPattern)
                 }
         }
     }
 
-    /// A file of an earlier version as this build writes it back: the current version, everything the file holds
-    /// spelled as it was, and each frame's empty list of sprites after its quads.
+    /// A file of an earlier version as this build writes it back: the current version and everything the file
+    /// holds spelled as it was. A frame of version 1 or 2 gains its empty list of sprites after its quads; a
+    /// sprite of version 3 gains what version 4 says of it: no canvas, no mirror axis, every layer at rest.
     static func asCurrent(_ text: String, from version: Int) -> String {
         text.replacingOccurrences(of: "\"version\": \(version),", with: "\"version\": \(SceneFile.version),")
             .split(separator: "\n", omittingEmptySubsequences: false)
-            .map { line in
-                line == "        ]" || line == "        \"quads\": []" ? line + ",\n        \"sprites\": []" : String(line)
+            .map { line -> String in
+                if version < 3 {
+                    return line == "        ]" || line == "        \"quads\": []" ? line + ",\n        \"sprites\": []" : String(line)
+                }
+                let indent = String(line.prefix { $0 == " " })
+                let content = line.dropFirst(indent.count)
+                if content.hasPrefix("\"alpha\": ") {
+                    return "\(line)\n\(indent)\"canvas\": null,"
+                }
+                if content.hasPrefix("\"mode\": ") {
+                    return "\(indent)\"mirrorAxis\": null,\n\(line)"
+                }
+                if content.hasPrefix("\"kind\": ") {
+                    return "\(line),\n\(indent)\"pose\": {\n\(indent)  \"rest\": {}\n\(indent)}"
+                }
+                return String(line)
             }
             .joined(separator: "\n")
     }
 
+    static func randomPose(_ random: inout SplitMix64) -> SpriteLayer.Pose {
+        switch random.next() % 3 {
+        case 0: .rest
+        case 1: .turned(degrees: randomFloat(&random), pivot: CanvasPoint(x: randomFloat(&random), y: randomFloat(&random)))
+        // Written as it is, in range or not: the refusal is the renderer's.
+        default: .cell(column: Int.random(in: -3...20, using: &random), count: Int.random(in: -3...20, using: &random))
+        }
+    }
+
     static func randomLayer(_ random: inout SplitMix64) -> SpriteLayer {
-        SpriteLayer(fill: randomFill(&random), kind: random.next() % 2 == 0 ? .surface : .glow, intensity: randomFloat(&random))
+        SpriteLayer(
+            fill: randomFill(&random), kind: random.next() % 2 == 0 ? .surface : .glow, intensity: randomFloat(&random),
+            pose: randomPose(&random))
     }
 
     static func randomSprite(_ random: inout SplitMix64) -> Sprite {
@@ -103,7 +132,9 @@ import Testing
             }
         return Sprite(
             rect: PixelRect(x: randomFloat(&random), y: randomFloat(&random), width: randomFloat(&random), height: randomFloat(&random)),
-            stack: stack, inserts: inserts, tint: randomColor(&random), alpha: randomFloat(&random), mode: mode)
+            stack: stack, inserts: inserts, tint: randomColor(&random), alpha: randomFloat(&random), mode: mode,
+            canvas: random.next() % 2 == 0 ? nil : CanvasSize(width: randomFloat(&random), height: randomFloat(&random)),
+            mirrorAxis: random.next() % 2 == 0 ? nil : randomFloat(&random))
     }
 
     static func randomFloat(_ random: inout SplitMix64) -> Float {
@@ -503,7 +534,7 @@ import Testing
             #expect(try Self.encode(decoded) == bytes)
         }
         #expect(String(decoding: try Self.encode(SceneFile()), as: UTF8.self)
-            == "{\n  \"format\": \"hearth-scene\",\n  \"layers\": [],\n  \"version\": 3,\n  \"views\": []\n}\n")
+            == "{\n  \"format\": \"hearth-scene\",\n  \"layers\": [],\n  \"version\": 4,\n  \"views\": []\n}\n")
     }
 
     @Test func `E-SER-1 1000 seeded corruptions throw a typed error or decode`() throws {
@@ -614,12 +645,214 @@ import Testing
         let bytes = try Self.fixture(version: 3)
         let scene = try Self.decode(bytes)
         #expect(scene == Self.fixtureSceneV3)
-        #expect(try Self.encode(scene) == bytes)
-        #expect(try Self.encode(Self.fixtureSceneV3) == bytes)
+        // Written back as the current version, with everything version 3 holds spelled the same way.
+        let current = Self.asCurrent(String(decoding: bytes, as: UTF8.self), from: 3)
+        #expect(String(decoding: try Self.encode(scene), as: UTF8.self) == current)
+        #expect(String(decoding: try Self.encode(Self.fixtureSceneV3), as: UTF8.self) == current)
+        #expect(try Self.decode(current) == scene)
+        // A sprite of version 3 has no canvas and no mirror, and its layers rest.
+        #expect(scene.views.allSatisfy { $0.frame.sprites.allSatisfy { $0.canvas == nil && $0.mirrorAxis == nil && $0.placementValues.isEmpty } })
         let sprites = try #require(scene.view(named: "main")).frame.sprites
         #expect(sprites.count == 3 && sprites.map(\.mode) == [.desaturated(amount: 1, dim: 0.25), .silhouette(RGBA8(24, 32, 56)), .plain])
         #expect(sprites[0].stack.count == 3 && sprites[0].inserts.map(\.slot) == ["trim"] && sprites[0].alpha == 0.75)
         #expect(scene.view(named: "minimap")?.frame.sprites.isEmpty == true)
+    }
+
+    /// The version 4 fixture: version 3's scene with a canvas, a mirror axis, a turned layer and a cell.
+    static let fixtureSceneV4: SceneFile = {
+        var scene = fixtureSceneV3
+        scene.views[0].frame.sprites[0].canvas = CanvasSize(width: 8, height: 6)
+        scene.views[0].frame.sprites[0].mirrorAxis = 2.5
+        scene.views[0].frame.sprites[0].stack[0] = .layer(
+            SpriteLayer(fill: .color(.red), pose: .turned(degrees: 30, pivot: CanvasPoint(x: 1.5, y: 2))))
+        scene.views[0].frame.sprites[0].stack[2] = .layer(
+            SpriteLayer(fill: .region("sheet", "cell0", .linear), kind: .glow, intensity: 0.5, pose: .cell(column: 1, count: 2)))
+        return scene
+    }()
+
+    @Test func `E-SER-2 the version 4 fixture decodes to its known scene`() throws {
+        let bytes = try Self.fixture(version: 4)
+        let scene = try Self.decode(bytes)
+        #expect(scene == Self.fixtureSceneV4)
+        #expect(String(decoding: try Self.encode(scene), as: UTF8.self) == String(decoding: bytes, as: UTF8.self))
+        #expect(try Self.encode(Self.fixtureSceneV4) == bytes)
+        let sprites = try #require(scene.view(named: "main")).frame.sprites
+        #expect(sprites[0].canvas == CanvasSize(width: 8, height: 6) && sprites[0].mirrorAxis == 2.5)
+        #expect(sprites[0].stack[0] == .layer(SpriteLayer(fill: .color(.red), pose: .turned(degrees: 30, pivot: CanvasPoint(x: 1.5, y: 2)))))
+        #expect(sprites[0].inserts.map(\.layer.pose) == [.rest])
+        #expect(sprites[1].canvas == nil && sprites[1].mirrorAxis == nil && sprites[2].canvas == nil && sprites[2].mirrorAxis == nil)
+        // It differs from version 3's scene in what version 4 added and in nothing else.
+        var plain = scene
+        plain.views[0].frame.sprites[0].canvas = nil
+        plain.views[0].frame.sprites[0].mirrorAxis = nil
+        plain.views[0].frame.sprites[0].stack[0] = Self.fixtureSceneV3.views[0].frame.sprites[0].stack[0]
+        plain.views[0].frame.sprites[0].stack[2] = Self.fixtureSceneV3.views[0].frame.sprites[0].stack[2]
+        #expect(plain == Self.fixtureSceneV3 && scene != Self.fixtureSceneV3)
+    }
+
+    /// A small valid version-4 file with a canvas, a mirror axis, a turned layer and a cell, written compactly so
+    /// the shape tests can edit it by text.
+    static let poseBase = #"{"format": "hearth-scene", "layers": [], "version": 4, "views": [{"frame": {"clearColor": [1, 2, 3, 4], "quads": [], "sprites": [{"alpha": 0.5, "canvas": {"height": 6, "width": 8}, "inserts": [{"layer": {"fill": {"texture": "t"}, "intensity": 0.25, "kind": "glow", "pose": {"cell": {"column": 1, "count": 2}}}, "slot": "s"}], "mirrorAxis": 2.5, "mode": {"plain": {}}, "rect": {"height": 4, "width": 3, "x": 1, "y": 2}, "stack": [{"layer": {"fill": {"color": [5, 6, 7, 8]}, "intensity": 1, "kind": "surface", "pose": {"turned": {"degrees": 30, "pivot": {"x": 1.5, "y": 2}}}}}, {"slot": "s"}], "tint": [9, 10, 11, 12]}]}, "name": "v", "target": {"format": "rgba8Unorm", "height": 2, "width": 2}}]}"#
+
+    static let poseBaseScene = SceneFile(views: [
+        SceneView(
+            name: "v", target: RenderTarget(width: 2, height: 2),
+            frame: FrameDescription(clearColor: RGBA8(1, 2, 3, 4), sprites: [
+                Sprite(
+                    rect: PixelRect(x: 1, y: 2, width: 3, height: 4),
+                    stack: [
+                        .layer(SpriteLayer(fill: .color(RGBA8(5, 6, 7, 8)), pose: .turned(degrees: 30, pivot: CanvasPoint(x: 1.5, y: 2)))),
+                        .slot("s"),
+                    ],
+                    inserts: [Sprite.Insert(slot: "s", layer: SpriteLayer(fill: .texture("t"), kind: .glow, intensity: 0.25, pose: .cell(column: 1, count: 2)))],
+                    tint: RGBA8(9, 10, 11, 12), alpha: 0.5, canvas: CanvasSize(width: 8, height: 6), mirrorAxis: 2.5)
+            ]))
+    ])
+
+    static let turnedText = "{\"turned\": {\"degrees\": 30, \"pivot\": {\"x\": 1.5, \"y\": 2}}}"
+    static let cellText = "{\"cell\": {\"column\": 1, \"count\": 2}}"
+
+    @Test func `E-SER-2 poses, a canvas and a mirror axis are version 4's and version 3 reads as it did`() throws {
+        #expect(try Self.decode(Self.poseBase) == Self.poseBaseScene)
+        #expect(try Self.decode(try Self.encode(Self.poseBaseScene)) == Self.poseBaseScene)
+        let sprite = "views[0].frame.sprites[0]"
+        // Version 3 is frozen: a sprite of its has none of the three keys.
+        let earlier = Self.poseBase.replacingOccurrences(of: "\"version\": 4", with: "\"version\": 3")
+        #expect(Self.failure(earlier) == .invalidSceneFile(path: "\(sprite).canvas", reason: "unknown key"))
+        let axisOnly = Self.spriteBase.replacingOccurrences(of: "\"alpha\": 0.5, ", with: "\"alpha\": 0.5, \"mirrorAxis\": null, ")
+        #expect(Self.failure(axisOnly) == .invalidSceneFile(path: "\(sprite).mirrorAxis", reason: "unknown key"))
+        let posed = Self.spriteBase.replacingOccurrences(of: "\"kind\": \"surface\"", with: "\"kind\": \"surface\", \"pose\": {\"rest\": {}}")
+        #expect(Self.failure(posed) == .invalidSceneFile(path: "\(sprite).stack[0].layer.pose", reason: "unknown key"))
+        #expect(try Self.decode(Self.spriteBase) == Self.spriteBaseScene)
+        // Version 4 always says all three, if only that there is none.
+        let later = Self.spriteBase.replacingOccurrences(of: "\"version\": 3", with: "\"version\": 4")
+        #expect(Self.failure(later) == .invalidSceneFile(path: "\(sprite).canvas", reason: "missing"))
+        let withCanvas = later.replacingOccurrences(of: "\"alpha\": 0.5, ", with: "\"alpha\": 0.5, \"canvas\": null, ")
+        #expect(Self.failure(withCanvas) == .invalidSceneFile(path: "\(sprite).mirrorAxis", reason: "missing"))
+        let withAxis = withCanvas.replacingOccurrences(of: "\"mode\": ", with: "\"mirrorAxis\": null, \"mode\": ")
+        #expect(Self.failure(withAxis) == .invalidSceneFile(path: "\(sprite).stack[0].layer.pose", reason: "missing"))
+        let stackPosed = withAxis.replacingOccurrences(of: "\"kind\": \"surface\"", with: "\"kind\": \"surface\", \"pose\": {\"rest\": {}}")
+        #expect(Self.failure(stackPosed) == .invalidSceneFile(path: "\(sprite).inserts[0].layer.pose", reason: "missing"))
+        let resting = withAxis.replacingOccurrences(of: "\"kind\": \"glow\"", with: "\"kind\": \"glow\", \"pose\": {\"rest\": {}}")
+            .replacingOccurrences(of: "\"kind\": \"surface\"", with: "\"kind\": \"surface\", \"pose\": {\"rest\": {}}")
+        // With nothing but absences it is version 3's sprite.
+        #expect(try Self.decode(resting) == Self.spriteBaseScene)
+        // Each pose has one spelling, in the stack and in an insert.
+        for (pose, expected) in [
+            ("{\"rest\": {}}", SpriteLayer.Pose.rest), (Self.cellText, .cell(column: 1, count: 2)),
+            ("{\"cell\": {\"column\": -4, \"count\": 0}}", .cell(column: -4, count: 0)),
+            (Self.turnedText, .turned(degrees: 30, pivot: CanvasPoint(x: 1.5, y: 2))),
+            ("{\"turned\": {\"degrees\": -720.5, \"pivot\": {\"x\": -1e3, \"y\": 0}}}", .turned(degrees: -720.5, pivot: CanvasPoint(x: -1000, y: 0))),
+        ] {
+            let inStack = try Self.decode(Self.poseBase.replacingOccurrences(of: Self.turnedText, with: pose))
+            #expect(inStack.views[0].frame.sprites[0].stack[0] == .layer(SpriteLayer(fill: .color(RGBA8(5, 6, 7, 8)), pose: expected)))
+            let inInsert = try Self.decode(Self.poseBase.replacingOccurrences(of: Self.cellText, with: pose))
+            #expect(inInsert.views[0].frame.sprites[0].inserts[0].layer.pose == expected)
+            #expect(try Self.decode(try Self.encode(inInsert)) == inInsert)
+        }
+        // An absent canvas and an absent axis are null, each on its own.
+        let noCanvas = try Self.decode(Self.poseBase.replacingOccurrences(of: "{\"height\": 6, \"width\": 8}", with: "null"))
+        #expect(noCanvas.views[0].frame.sprites[0].canvas == nil && noCanvas.views[0].frame.sprites[0].mirrorAxis == 2.5)
+        let noAxis = try Self.decode(Self.poseBase.replacingOccurrences(of: "\"mirrorAxis\": 2.5", with: "\"mirrorAxis\": null"))
+        #expect(noAxis.views[0].frame.sprites[0].mirrorAxis == nil && noAxis.views[0].frame.sprites[0].canvas == CanvasSize(width: 8, height: 6))
+        #expect(String(decoding: try Self.encode(noAxis), as: UTF8.self).contains("\"canvas\": {\"height\": 6, \"width\": 8},"))
+        #expect(String(decoding: try Self.encode(noAxis), as: UTF8.self).contains("\"mirrorAxis\": null,"))
+        #expect(String(decoding: try Self.encode(noCanvas), as: UTF8.self).contains("\"canvas\": null,"))
+        #expect(String(decoding: try Self.encode(noCanvas), as: UTF8.self).contains("\"mirrorAxis\": 2.5,"))
+        // Width and height are read each from its own key.
+        let tall = try Self.decode(Self.poseBase.replacingOccurrences(of: "{\"height\": 6, \"width\": 8}", with: "{\"width\": 3, \"height\": 9}"))
+        #expect(tall.views[0].frame.sprites[0].canvas == CanvasSize(width: 3, height: 9))
+    }
+
+    @Test func `E-SER-1 malformed poses, canvases and mirror axes throw invalidSceneFile with their path`() {
+        #expect(Self.failure(Self.poseBase) == nil)
+        let sprite = "views[0].frame.sprites[0]"
+        let turned = "\(sprite).stack[0].layer.pose"
+        let cell = "\(sprite).inserts[0].layer.pose"
+        let cases: [(String, String, String)] = [
+            ("{\"height\": 6, \"width\": 8}", "5", "\(sprite).canvas"),
+            ("{\"height\": 6, \"width\": 8}", "[6, 8]", "\(sprite).canvas"),
+            ("{\"height\": 6, \"width\": 8}", "{\"height\": 6}", "\(sprite).canvas.width"),
+            ("{\"height\": 6, \"width\": 8}", "{\"width\": 8}", "\(sprite).canvas.height"),
+            ("{\"height\": 6, \"width\": 8}", "{\"height\": 6, \"width\": 8, \"z\": 1}", "\(sprite).canvas.z"),
+            ("{\"height\": 6, \"width\": 8}", "{\"height\": 6, \"width\": \"8\"}", "\(sprite).canvas.width"),
+            ("{\"height\": 6, \"width\": 8}", "{\"height\": 1e39, \"width\": 8}", "\(sprite).canvas.height"),
+            ("\"canvas\": {\"height\": 6, \"width\": 8}, ", "", "\(sprite).canvas"),
+            ("\"mirrorAxis\": 2.5", "\"mirrorAxis\": \"2.5\"", "\(sprite).mirrorAxis"),
+            ("\"mirrorAxis\": 2.5", "\"mirrorAxis\": true", "\(sprite).mirrorAxis"),
+            ("\"mirrorAxis\": 2.5", "\"mirrorAxis\": -1e39", "\(sprite).mirrorAxis"),
+            ("\"mirrorAxis\": 2.5", "\"mirrorAxis\": {}", "\(sprite).mirrorAxis"),
+            ("\"mirrorAxis\": 2.5, ", "", "\(sprite).mirrorAxis"),
+            (Self.turnedText, "{}", turned),
+            (Self.turnedText, "\"rest\"", turned),
+            (Self.turnedText, "{\"spun\": {}}", turned),
+            (Self.turnedText, "{\"rest\": {}, \"cell\": {\"column\": 1, \"count\": 2}}", turned),
+            (Self.turnedText, "{\"rest\": {}, \"z\": 1}", turned),
+            (Self.turnedText, "{\"cell\": {\"column\": 1, \"count\": 2}, \"z\": 1}", turned),
+            (Self.turnedText, "{\"rest\": {\"x\": 1}}", "\(turned).rest.x"),
+            (Self.turnedText, "{\"rest\": []}", "\(turned).rest"),
+            ("{\"degrees\": 30, \"pivot\": {\"x\": 1.5, \"y\": 2}}}", "{\"degrees\": 30, \"pivot\": {\"x\": 1.5, \"y\": 2}}, \"z\": 1}", turned),
+            ("\"degrees\": 30, ", "", "\(turned).turned.degrees"),
+            ("\"degrees\": 30", "\"degrees\": \"30\"", "\(turned).turned.degrees"),
+            ("\"degrees\": 30", "\"degrees\": 1e39", "\(turned).turned.degrees"),
+            ("\"degrees\": 30", "\"degrees\": 30, \"z\": 1", "\(turned).turned.z"),
+            (", \"pivot\": {\"x\": 1.5, \"y\": 2}", "", "\(turned).turned.pivot"),
+            ("{\"x\": 1.5, \"y\": 2}", "[1.5, 2]", "\(turned).turned.pivot"),
+            ("{\"x\": 1.5, \"y\": 2}", "{\"x\": 1.5}", "\(turned).turned.pivot.y"),
+            ("{\"x\": 1.5, \"y\": 2}", "{\"y\": 2}", "\(turned).turned.pivot.x"),
+            ("{\"x\": 1.5, \"y\": 2}", "{\"x\": null, \"y\": 2}", "\(turned).turned.pivot.x"),
+            ("{\"x\": 1.5, \"y\": 2}", "{\"x\": 1.5, \"y\": -1e39}", "\(turned).turned.pivot.y"),
+            ("{\"x\": 1.5, \"y\": 2}", "{\"x\": 1.5, \"y\": 2, \"z\": 0}", "\(turned).turned.pivot.z"),
+            ("\"column\": 1", "\"column\": 1.5", "\(cell).cell.column"),
+            ("\"column\": 1", "\"column\": \"1\"", "\(cell).cell.column"),
+            ("\"column\": 1, ", "", "\(cell).cell.column"),
+            (", \"count\": 2", "", "\(cell).cell.count"),
+            ("\"count\": 2", "\"count\": 2e0", "\(cell).cell.count"),
+            ("\"count\": 2", "\"count\": 9223372036854775808", "\(cell).cell.count"),
+            ("\"count\": 2", "\"count\": 2, \"row\": 0", "\(cell).cell.row"),
+            (Self.cellText, "{\"cell\": [1, 2]}", "\(cell).cell"),
+            (", \"pose\": \(Self.cellText)", "", cell),
+            (", \"pose\": \(Self.turnedText)", "", turned),
+        ]
+        for (from, to, path) in cases {
+            #expect(Self.poseBase.contains(from), "\(from)")
+            let error = Self.failure(Self.poseBase.replacingOccurrences(of: from, with: to))
+            #expect(Self.path(of: error) == path, "\(to): \(String(describing: error))")
+        }
+        #expect(Self.failure(Self.poseBase.replacingOccurrences(of: Self.turnedText, with: "{}"))
+            == .invalidSceneFile(path: turned, reason: "expected exactly one of \"rest\", \"turned\" and \"cell\""))
+        #expect(Self.failure(Self.poseBase.replacingOccurrences(of: "\"mirrorAxis\": 2.5", with: "\"mirrorAxis\": \"2.5\""))
+            == .invalidSceneFile(path: "\(sprite).mirrorAxis", reason: "expected a number"))
+    }
+
+    @Test func `E-SER-1 encoding a non-finite pose, canvas or mirror axis throws`() {
+        for bad in [Float.nan, .infinity, -.infinity] {
+            func path(_ change: (inout Sprite) -> Void) -> String? {
+                var scene = Self.poseBaseScene
+                scene.views[0].frame.sprites.insert(Sprite(rect: PixelRect(x: 0, y: 0, width: 1, height: 1), layers: []), at: 0)
+                change(&scene.views[0].frame.sprites[1])
+                return Self.path(of: Self.encodeFailure(scene))
+            }
+            let sprite = "views[0].frame.sprites[1]"
+            let layer = SpriteLayer(fill: .color(.red))
+            #expect(path { _ in } == nil)
+            #expect(path { $0.canvas = CanvasSize(width: bad, height: 6) } == "\(sprite).canvas.width")
+            #expect(path { $0.canvas = CanvasSize(width: 8, height: bad) } == "\(sprite).canvas.height")
+            #expect(path { $0.mirrorAxis = bad } == "\(sprite).mirrorAxis")
+            #expect(path { $0.stack[0] = .layer(SpriteLayer(fill: .color(.red), pose: .turned(degrees: bad, pivot: CanvasPoint(x: 0, y: 0)))) } == "\(sprite).stack[0].layer.pose.turned.degrees")
+            #expect(path { $0.stack[0] = .layer(SpriteLayer(fill: .color(.red), pose: .turned(degrees: 0, pivot: CanvasPoint(x: bad, y: 0)))) } == "\(sprite).stack[0].layer.pose.turned.pivot.x")
+            #expect(path { $0.stack[0] = .layer(SpriteLayer(fill: .color(.red), pose: .turned(degrees: 0, pivot: CanvasPoint(x: 0, y: bad)))) } == "\(sprite).stack[0].layer.pose.turned.pivot.y")
+            #expect(path { $0.inserts += [Sprite.Insert(slot: "s", layer: layer), Sprite.Insert(slot: "s", layer: SpriteLayer(fill: .color(.red), pose: .turned(degrees: bad, pivot: CanvasPoint(x: 0, y: 0))))] } == "\(sprite).inserts[2].layer.pose.turned.degrees")
+        }
+        var scene = Self.poseBaseScene
+        scene.views[0].frame.sprites[0].mirrorAxis = .nan
+        #expect(Self.encodeFailure(scene) == .invalidSceneFile(path: "views[0].frame.sprites[0].mirrorAxis", reason: "not a finite number"))
+        // Finite values are written as they are, sensible or not: the refusal is the renderer's.
+        scene.views[0].frame.sprites[0].mirrorAxis = -1e30
+        scene.views[0].frame.sprites[0].canvas = CanvasSize(width: 0, height: -2)
+        scene.views[0].frame.sprites[0].inserts[0].layer.pose = .cell(column: -1, count: 0)
+        #expect(Self.encodeFailure(scene) == nil)
+        #expect((try? Self.decode((try? Self.encode(scene)) ?? [])) == scene)
     }
 
     /// A small valid version-3 file with one sprite, written compactly so the shape tests can edit it by text.
@@ -791,7 +1024,7 @@ import Testing
     }
 
     @Test func `E-SER-2 a fixture exists for every supported version`() throws {
-        #expect(SceneFile.version == 3 && SceneFile.supportedVersions == 1...3)
+        #expect(SceneFile.version == 4 && SceneFile.supportedVersions == 1...4)
         #expect(SceneFile.supportedVersions.upperBound == SceneFile.version)
         for version in SceneFile.supportedVersions {
             let bytes = try Self.fixture(version: version)
@@ -804,7 +1037,7 @@ import Testing
     }
 
     @Test func `E-SER-2 an unknown version throws unsupportedSceneVersion`() {
-        for version in [0, -1, 4, 999, Int.max, Int.min] {
+        for version in [0, -1, 5, 999, Int.max, Int.min] {
             let text = Self.base.replacingOccurrences(of: "\"version\": 1", with: "\"version\": \(version)")
             #expect(Self.failure(text) == .unsupportedSceneVersion(version))
         }
@@ -820,13 +1053,13 @@ import Testing
     }
 
     @Test func `E-SER-2 the version is read before the body`() {
-        let newer = Self.base.replacingOccurrences(of: "\"version\": 1", with: "\"version\": 4")
+        let newer = Self.base.replacingOccurrences(of: "\"version\": 1", with: "\"version\": 5")
             .replacingOccurrences(of: "\"layers\": [{\"name\": \"a\"}]", with: "\"layers\": 7, \"tiles\": {}")
-        #expect(Self.failure(newer) == .unsupportedSceneVersion(4))
+        #expect(Self.failure(newer) == .unsupportedSceneVersion(5))
         #expect(Self.path(of: Self.failure(newer.replacingOccurrences(of: "\"hearth-scene\"", with: "\"other\""))) == "format")
         #expect(Self.failure(newer.replacingOccurrences(of: "\"format\": \"hearth-scene\", ", with: ""))
             == .invalidSceneFile(path: "format", reason: "missing"))
-        #expect(Self.failure("{\"version\": 4, \"format\": \"hearth-scene\"}") == .unsupportedSceneVersion(4))
+        #expect(Self.failure("{\"version\": 5, \"format\": \"hearth-scene\"}") == .unsupportedSceneVersion(5))
     }
 
     @Test func `E-SER-2 error descriptions name the version and the path`() {
@@ -1034,12 +1267,15 @@ import Testing
     @Test func `E-SER-4 the blend fixture is refused under an unknown version or with a colour byte out of range`() throws {
         let text = String(decoding: try Self.blendFixture(), as: UTF8.self)
         #expect(Self.failure(text) == nil)
-        for version in [0, 4] {
+        for version in [0, 5] {
             #expect(Self.failure(text.replacingOccurrences(of: "\"version\": 1,", with: "\"version\": \(version),")) == .unsupportedSceneVersion(version))
         }
-        // No clamp and no wrap on read, in any version this build reads.
+        // No clamp and no wrap on read, in any version this build reads. From version 3 a frame says what its
+        // sprites are; the fixture has none, so versions 3 and 4 spell it the same way.
         for version in SceneFile.supportedVersions {
-            let versioned = version == 3 ? Self.asCurrent(text, from: 1) : text.replacingOccurrences(of: "\"version\": 1,", with: "\"version\": \(version),")
+            let versioned = version >= 3
+                ? Self.asCurrent(text, from: 1).replacingOccurrences(of: "\"version\": \(SceneFile.version),", with: "\"version\": \(version),")
+                : text.replacingOccurrences(of: "\"version\": 1,", with: "\"version\": \(version),")
             #expect(Self.failure(versioned) == nil)
             #expect(Self.failure(versioned.replacingOccurrences(of: "[128, 0, 0, 128]", with: "[128, 0, 0, 256]"))
                 == .invalidSceneFile(path: "views[0].frame.quads[1].fill.color[3]", reason: "256 is outside 0...255"))

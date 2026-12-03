@@ -88,7 +88,7 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   quads and the clear colour. Decode, float16 and encode are the identity on all 256 values, so an opaque draw
   reads back the bytes it was given.
 - **`SceneFile`** (`SceneFile.swift`, `SceneJSON.swift`): the scene file of D18. A scene is a list of tile layers
-  and a list of views (D24); a view is a name, a `RenderTarget` and a `FrameDescription`. Versions 1 to 3 name their
+  and a list of views (D24); a view is a name, a `RenderTarget` and a `FrameDescription`. Versions 1 to 4 name their
   layers and hold nothing else of them; their content is D16's (#25) and comes as a later version. The bytes are UTF-8
   JSON with one spelling (E-SER-3): keys sorted by UTF-8 bytes, two-space indent, a container that is empty or holds
   only scalars on one line, `Float` as Swift's shortest round-trip decimal without a trailing `.0`. `SceneJSON` is
@@ -103,6 +103,11 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   `plain`, `silhouette`, `desaturated`), `rect`, `stack` (each element exactly one of `layer` and `slot`) and
   `tint`; a layer is `fill`, `intensity`, `kind`. A frame of version 1 or 2 has no `sprites` key. A sprite's
   numbers must be finite; its slots are written whether they resolve or not, and a value outside `0...1` as it is.
+  Version 4 (HE-5) adds to a sprite `canvas` (`null`, or `height` and `width`) and `mirrorAxis` (`null` or a
+  number), and to a layer `pose` (exactly one of `rest`, `turned` with `degrees` and `pivot`, and `cell` with
+  `column` and `count`); `null` is how the file says an optional value is absent. A sprite of version 3 has none of
+  the three keys and reads as it did: no canvas, not mirrored, every layer at rest. A cell outside its sheet and a
+  canvas without area are written as they are, like a slot that does not resolve.
   Names compare as `String`s (canonical equivalence) while the bytes follow
   the scalars, so `==` scenes may encode differently; one value always encodes the same. `RenderOptions` are not
   in the file: they are the replaying caller's choice. Colour bytes are read as written in every version and mean

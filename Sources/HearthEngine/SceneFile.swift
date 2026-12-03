@@ -48,8 +48,10 @@ public struct SceneFile: Sendable, Hashable {
     /// The `format` member of every scene file.
     public static let format = "hearth-scene"
     /// The version this build writes. Version 2 adds region fills (`Quad.Fill.region`) to version 1, which reads
-    /// as HE-21 wrote it; version 3 adds a frame's sprites (`FrameDescription.sprites`, HE-4) to version 2.
-    public static let version = 3
+    /// as HE-21 wrote it; version 3 adds a frame's sprites (`FrameDescription.sprites`, HE-4) to version 2;
+    /// version 4 adds a sprite's `canvas` and `mirrorAxis` and a layer's `pose` (HE-5) to version 3, whose sprites
+    /// read as they did: no canvas, not mirrored, every layer at rest.
+    public static let version = 4
     /// The versions this build reads (E-SER-2). Each has a fixture in the tests that must keep decoding.
     /// Colour bytes are read as written in every version and mean what an `RGBA8` means today: a file written
     /// before HE-3 is not converted on read (Decisions D18 amendment, E-SER-4).
@@ -110,7 +112,7 @@ public struct SceneFile: Sendable, Hashable {
             for (spriteIndex, sprite) in view.frame.sprites.enumerated() {
                 let rect = sprite.rect
                 let values = [("rect.x", rect.x), ("rect.y", rect.y), ("rect.width", rect.width), ("rect.height", rect.height)]
-                    + sprite.unitValues.map { ($0.name, $0.value) }
+                    + sprite.unitValues.map { ($0.name, $0.value) } + sprite.placementValues.map { ($0.name, $0.value) }
                 for (field, value) in values where !value.isFinite {
                     throw .invalidSceneFile(path: "\(path).frame.sprites[\(spriteIndex)].\(field)", reason: "not a finite number")
                 }
@@ -205,8 +207,16 @@ enum SceneFileCodec {
             case .desaturated(let amount, let dim):
                 .object(["desaturated": .object(["amount": .float(amount), "dim": .float(dim)])])
             }
+        let canvas: SceneJSON =
+            if let size = sprite.canvas {
+                .object(["height": .float(size.height), "width": .float(size.width)])
+            } else {
+                .null
+            }
         return .object([
             "alpha": .float(sprite.alpha),
+            "canvas": canvas,
+            "mirrorAxis": sprite.mirrorAxis.map { .float($0) } ?? .null,
             "inserts": .array(sprite.inserts.map { .object(["layer": encode($0.layer), "slot": .string($0.slot)]) }),
             "mode": mode,
             "rect": encode(sprite.rect),
@@ -221,8 +231,19 @@ enum SceneFileCodec {
     }
 
     private static func encode(_ layer: SpriteLayer) -> SceneJSON {
-        .object([
+        let pose: SceneJSON =
+            switch layer.pose {
+            case .rest: .object(["rest": .object([:])])
+            case .turned(let degrees, let pivot):
+                .object(["turned": .object([
+                    "degrees": .float(degrees), "pivot": .object(["x": .float(pivot.x), "y": .float(pivot.y)]),
+                ])])
+            case .cell(let column, let count):
+                .object(["cell": .object(["column": .int(column), "count": .int(count)])])
+            }
+        return .object([
             "fill": encode(layer.fill), "intensity": .float(layer.intensity), "kind": .string(layer.kind.sceneName),
+            "pose": pose,
         ])
     }
 
@@ -266,7 +287,7 @@ enum SceneFileCodec {
     }
 
     /// The versions share their shape; a fill of version 1 is a colour or a texture, version 2 adds a region, and
-    /// version 3 a frame's sprites.
+    /// version 3 a frame's sprites, version 4 a sprite's canvas and mirror axis and a layer's pose.
     private static func decodeBody(_ root: SceneValue, version: Int) throws(EngineError) -> SceneFile {
         let members = try root.members(exactly: ["format", "version", "layers", "views"])
         var layers = [SceneTileLayer]()
@@ -320,7 +341,25 @@ enum SceneFileCodec {
     }
 
     private static func decodeSprite(_ value: SceneValue, version: Int) throws(EngineError) -> Sprite {
-        let members = try value.members(exactly: ["alpha", "inserts", "mode", "rect", "stack", "tint"])
+        // A sprite of version 3 has no canvas and no mirror axis, and says so by not having the keys.
+        let placed = version >= 4
+        let members = try value.members(
+            exactly: placed
+                ? ["alpha", "canvas", "inserts", "mirrorAxis", "mode", "rect", "stack", "tint"]
+                : ["alpha", "inserts", "mode", "rect", "stack", "tint"])
+        var canvas: CanvasSize?
+        var mirrorAxis: Float?
+        if placed {
+            let canvasValue = try members.value("canvas")
+            if !canvasValue.isNull {
+                let size = try canvasValue.members(exactly: ["height", "width"])
+                canvas = CanvasSize(width: try size.value("width").float(), height: try size.value("height").float())
+            }
+            let axisValue = try members.value("mirrorAxis")
+            if !axisValue.isNull {
+                mirrorAxis = try axisValue.float()
+            }
+        }
         var stack = [Sprite.Element]()
         for element in try members.value("stack").elements() {
             let content = try element.members()
@@ -341,11 +380,13 @@ enum SceneFileCodec {
         return Sprite(
             rect: try decodeRect(try members.value("rect")), stack: stack, inserts: inserts,
             tint: try decodeColor(try members.value("tint")), alpha: try members.value("alpha").float(),
-            mode: try decodeMode(try members.value("mode")))
+            mode: try decodeMode(try members.value("mode")), canvas: canvas, mirrorAxis: mirrorAxis)
     }
 
     private static func decodeLayer(_ value: SceneValue, version: Int) throws(EngineError) -> SpriteLayer {
-        let members = try value.members(exactly: ["fill", "intensity", "kind"])
+        // A layer of version 3 rests, and says so by not having the key.
+        let posed = version >= 4
+        let members = try value.members(exactly: posed ? ["fill", "intensity", "kind", "pose"] : ["fill", "intensity", "kind"])
         let kindValue = try members.value("kind")
         let kindName = try kindValue.string()
         guard let kind = SpriteLayer.Kind.allCases.first(where: { $0.sceneName == kindName }) else {
@@ -353,7 +394,28 @@ enum SceneFileCodec {
         }
         return SpriteLayer(
             fill: try decodeFill(try members.value("fill"), version: version), kind: kind,
-            intensity: try members.value("intensity").float())
+            intensity: try members.value("intensity").float(),
+            pose: posed ? try decodePose(try members.value("pose")) : .rest)
+    }
+
+    private static func decodePose(_ value: SceneValue) throws(EngineError) -> SpriteLayer.Pose {
+        let members = try value.members()
+        if members.members.count == 1, let rest = members["rest"] {
+            _ = try rest.members(exactly: [])
+            return .rest
+        }
+        if members.members.count == 1, let turned = members["turned"] {
+            let content = try turned.members(exactly: ["degrees", "pivot"])
+            let pivot = try content.value("pivot").members(exactly: ["x", "y"])
+            return .turned(
+                degrees: try content.value("degrees").float(),
+                pivot: CanvasPoint(x: try pivot.value("x").float(), y: try pivot.value("y").float()))
+        }
+        if members.members.count == 1, let cell = members["cell"] {
+            let content = try cell.members(exactly: ["column", "count"])
+            return .cell(column: try content.value("column").int(), count: try content.value("count").int())
+        }
+        throw value.failure("expected exactly one of \"rest\", \"turned\" and \"cell\"")
     }
 
     private static func decodeMode(_ value: SceneValue) throws(EngineError) -> Sprite.FillMode {
@@ -458,6 +520,11 @@ struct SceneValue {
     func elements() throws(EngineError) -> [SceneValue] {
         guard case .array(let elements) = json else { throw failure("expected an array") }
         return elements.enumerated().map { SceneValue(json: $1, path: "\(path)[\($0)]") }
+    }
+
+    /// Whether the value is `null`: how the file says an optional value is absent.
+    var isNull: Bool {
+        json == .null
     }
 
     func string() throws(EngineError) -> String {
