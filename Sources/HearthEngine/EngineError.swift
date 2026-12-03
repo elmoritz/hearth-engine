@@ -2,8 +2,8 @@
 public enum SpriteFault: Error, Sendable, Equatable, CustomStringConvertible {
     /// The rectangle is not finite.
     case rectNotFinite
-    /// A value is NaN or infinite. The text names it: `alpha`, `mode.amount`, `mode.dim`, `stack[2].intensity`,
-    /// `inserts[0].intensity`.
+    /// A value is NaN or infinite. The text names it: `alpha`, `mode.desaturated.amount`, `mode.desaturated.dim`,
+    /// `stack[2].layer.intensity`, `inserts[0].layer.intensity`.
     case valueNotFinite(String)
     /// The stack declares this slot more than once.
     case duplicateSlot(String)

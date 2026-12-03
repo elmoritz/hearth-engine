@@ -338,11 +338,11 @@ import Testing
     @Test func `E-BLEND-3 a non-finite intensity is refused`() {
         for bad in [Float.nan, .infinity, -.infinity] {
             let stacked = Sprite(rect: Self.rect, stack: [.layer(Self.layer(.red)), .slot("s"), .layer(Self.layer(.green, intensity: bad))])
-            #expect(Self.failure([stacked]) == .invalidSprite(index: 0, .valueNotFinite("stack[2].intensity")))
+            #expect(Self.failure([stacked]) == .invalidSprite(index: 0, .valueNotFinite("stack[2].layer.intensity")))
             let inserted = Sprite(
                 rect: Self.rect, stack: [.slot("s")],
                 inserts: [Sprite.Insert(slot: "s", layer: Self.layer(.red)), Sprite.Insert(slot: "s", layer: Self.layer(.green, .glow, intensity: bad))])
-            #expect(Self.failure([Sprite(rect: Self.rect, layers: []), inserted]) == .invalidSprite(index: 1, .valueNotFinite("inserts[1].intensity")))
+            #expect(Self.failure([Sprite(rect: Self.rect, layers: []), inserted]) == .invalidSprite(index: 1, .valueNotFinite("inserts[1].layer.intensity")))
         }
     }
 
@@ -489,9 +489,9 @@ import Testing
     @Test func `E-BLEND-7 a non-finite amount or dim is refused`() {
         for bad in [Float.nan, .infinity, -.infinity] {
             let amount = Sprite(rect: Self.rect, layers: [Self.layer(.red)], mode: .desaturated(amount: bad, dim: 0))
-            #expect(Self.failure([amount]) == .invalidSprite(index: 0, .valueNotFinite("mode.amount")))
+            #expect(Self.failure([amount]) == .invalidSprite(index: 0, .valueNotFinite("mode.desaturated.amount")))
             let dim = Sprite(rect: Self.rect, layers: [Self.layer(.red)], mode: .desaturated(amount: 0, dim: bad))
-            #expect(Self.failure([dim]) == .invalidSprite(index: 0, .valueNotFinite("mode.dim")))
+            #expect(Self.failure([dim]) == .invalidSprite(index: 0, .valueNotFinite("mode.desaturated.dim")))
         }
     }
 

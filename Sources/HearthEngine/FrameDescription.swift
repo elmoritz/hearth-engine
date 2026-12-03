@@ -187,16 +187,59 @@ public struct Sprite: Sendable, Hashable {
         self.init(rect: rect, stack: layers.map { .layer($0) }, tint: tint, alpha: alpha, mode: mode)
     }
 
-    /// The layers this sprite draws, bottom first: the declared ones with every insert at its slot.
+    /// The layers this sprite draws, bottom first: the declared ones with every insert at its slot. Pure. Throws
+    /// for a slot declared twice, then for the first insert whose slot the stack does not declare.
     func resolvedLayers() throws(SpriteFault) -> [SpriteLayer] {
-        stack.compactMap { element in
-            if case .layer(let layer) = element { layer } else { nil }
+        var slots = Set<String>()
+        for case .slot(let name) in stack {
+            guard slots.insert(name).inserted else { throw .duplicateSlot(name) }
         }
+        if let stray = inserts.first(where: { !slots.contains($0.slot) }) {
+            throw .unknownSlot(stray.slot)
+        }
+        var layers = [SpriteLayer]()
+        for element in stack {
+            switch element {
+            case .layer(let layer): layers.append(layer)
+            case .slot(let name): layers += inserts.filter { $0.slot == name }.map(\.layer)
+            }
+        }
+        return layers
     }
 
-    /// A value from outside in `0...1`. The caller has refused what is not finite.
+    /// Every value of this sprite that is clamped to `0...1` and must be finite, under the name a fault and a
+    /// scene file's path give it.
+    var unitValues: [(name: String, value: Float)] {
+        var values = [(name: "alpha", value: alpha)]
+        if case .desaturated(let amount, let dim) = mode {
+            values += [(name: "mode.desaturated.amount", value: amount), (name: "mode.desaturated.dim", value: dim)]
+        }
+        for (index, element) in stack.enumerated() {
+            if case .layer(let layer) = element {
+                values.append((name: "stack[\(index)].layer.intensity", value: layer.intensity))
+            }
+        }
+        for (index, insert) in inserts.enumerated() {
+            values.append((name: "inserts[\(index)].layer.intensity", value: insert.layer.intensity))
+        }
+        return values
+    }
+
+    /// The layers to draw, after every rule on the description: a finite rectangle, finite values, slots that
+    /// resolve.
+    func checkedLayers() throws(SpriteFault) -> [SpriteLayer] {
+        guard rect.x.isFinite, rect.y.isFinite, (rect.x + rect.width).isFinite, (rect.y + rect.height).isFinite else {
+            throw .rectNotFinite
+        }
+        if let bad = unitValues.first(where: { !$0.value.isFinite }) {
+            throw .valueNotFinite(bad.name)
+        }
+        return try resolvedLayers()
+    }
+
+    /// A finite value from outside, clamped to `0...1`.
     static func unit(_ value: Float) -> Float {
-        value
+        min(max(value, 0), 1)
     }
 }
 

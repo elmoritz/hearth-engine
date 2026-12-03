@@ -45,6 +45,30 @@ struct FramePlan {
         static let identity = Shading(multiplier: .one, flat: .zero, desaturate: 0, silhouette: false, glow: false)
     }
 
+    /// How `layer` of `sprite` is shaded, or nil for a layer that is absent: nothing of it left by alpha and
+    /// intensity (E-BLEND-3, -5), or a glow under a silhouette, which has no coverage to fill (E-BLEND-7). The
+    /// sprite's values are finite (`Sprite.checkedLayers`).
+    static func shading(of layer: SpriteLayer, in sprite: Sprite) -> Shading? {
+        let presence = Sprite.unit(sprite.alpha) * Sprite.unit(layer.intensity)
+        guard presence > 0 else { return nil }
+        var shading = Shading.identity
+        shading.multiplier = ColorPipeline.sceneColor(sprite.tint) * presence
+        shading.glow = layer.kind == .glow
+        switch sprite.mode {
+        case .plain:
+            break
+        case .silhouette(let color):
+            guard layer.kind == .surface else { return nil }
+            shading.silhouette = true
+            shading.flat = ColorPipeline.sceneColor(color)
+        case .desaturated(let amount, let dim):
+            shading.desaturate = Sprite.unit(amount)
+            let light = 1 - Sprite.unit(dim)
+            shading.multiplier *= SIMD4(light, light, light, 1)
+        }
+        return shading
+    }
+
     struct Draw: Equatable {
         /// Index of the first of this quad's six vertices.
         var firstVertex: Int
@@ -69,8 +93,15 @@ struct FramePlan {
 
     /// The ids `frame` names: what a pin records as used.
     static func named(_ frame: FrameDescription) -> Set<TextureID> {
-        Set(frame.quads.compactMap { quad in
-            switch quad.fill {
+        var fills = frame.quads.map(\.fill)
+        for sprite in frame.sprites {
+            for case .layer(let layer) in sprite.stack {
+                fills.append(layer.fill)
+            }
+            fills += sprite.inserts.map(\.layer.fill)
+        }
+        return Set(fills.compactMap { fill in
+            switch fill {
             case .color: nil
             case .texture(let id), .region(let id, _, _): id
             }
@@ -106,29 +137,56 @@ struct FramePlan {
             }
             blended = blended || quad.blend != .opaque
             guard rect.width > 0, rect.height > 0 else { continue }
-            let blend = quad.blend
-            switch quad.fill {
-            case .color(let color):
-                append(rect, color: color, blend)
-            case .texture(let id):
-                guard let (slot, resident) = try resolve(id, rect, blend, options) else { continue }
-                let page = TextureRegion(name: "", x: 0, y: 0, width: resident.info.width, height: resident.info.height)
-                append(rect, slot: slot, resident.info, page, .nearest, blend, options)
-            case .region(let id, let name, let sampling):
-                guard let (slot, resident) = try resolve(id, rect, blend, options) else { continue }
-                guard let region = resident.info.regions[name] else {
-                    guard options.missingTexture == .fallback else { throw .missingRegion(id, name) }
-                    append(rect, color: RenderOptions.fallbackColor, blend)
-                    continue
-                }
-                append(rect, slot: slot, resident.info, region, sampling, blend, options)
+            try append(quad.fill, rect, Style(blend: quad.blend, shading: .identity), options)
+        }
+        // Sprites after every quad, each one's layers bottom first, all through the one blend state: a glow is
+        // the same pipeline writing alpha 0 (E-BLEND-2).
+        for (index, sprite) in frame.sprites.enumerated() {
+            let layers: [SpriteLayer]
+            do throws(SpriteFault) {
+                layers = try sprite.checkedLayers()
+            } catch {
+                throw .invalidSprite(index: index, error)
             }
+            guard sprite.rect.width > 0, sprite.rect.height > 0 else { continue }
+            for layer in layers {
+                guard let shading = FramePlan.shading(of: layer, in: sprite) else { continue }
+                try append(layer.fill, sprite.rect, Style(blend: .premultipliedOver, shading: shading), options)
+            }
+        }
+    }
+
+    /// How a fill is written, whatever it turns out to draw: its blend and its shading.
+    private struct Style {
+        var blend: Quad.Blend
+        var shading: Shading
+    }
+
+    /// One draw of `fill` over `rect`, or what the options say for a texture that is missing or not resident.
+    private mutating func append(
+        _ fill: Quad.Fill, _ rect: PixelRect, _ style: Style, _ options: RenderOptions
+    ) throws(EngineError) {
+        switch fill {
+        case .color(let color):
+            append(rect, color: color, style)
+        case .texture(let id):
+            guard let (slot, resident) = try resolve(id, rect, style, options) else { return }
+            let page = TextureRegion(name: "", x: 0, y: 0, width: resident.info.width, height: resident.info.height)
+            append(rect, slot: slot, resident.info, page, .nearest, style, options)
+        case .region(let id, let name, let sampling):
+            guard let (slot, resident) = try resolve(id, rect, style, options) else { return }
+            guard let region = resident.info.regions[name] else {
+                guard options.missingTexture == .fallback else { throw .missingRegion(id, name) }
+                append(rect, color: RenderOptions.fallbackColor, style)
+                return
+            }
+            append(rect, slot: slot, resident.info, region, sampling, style, options)
         }
     }
 
     /// The resident texture of `id`, or `nil` after drawing what the options say for a missing or non-resident one.
     private mutating func resolve(
-        _ id: TextureID, _ rect: PixelRect, _ blend: Quad.Blend, _ options: RenderOptions
+        _ id: TextureID, _ rect: PixelRect, _ style: Style, _ options: RenderOptions
     ) throws(EngineError) -> (Int, ResidentTexture)? {
         switch table.lookup(id) {
         case .resident(let slot, let resident):
@@ -138,28 +196,31 @@ struct FramePlan {
                 nonResident.append(id)
             }
             if case .placeholder(let color) = options.nonResident {
-                append(rect, color: color, blend)
+                append(rect, color: color, style)
             }
             return nil
         case .unknown:
             guard options.missingTexture == .fallback else { throw .missingTexture(id) }
-            append(rect, color: RenderOptions.fallbackColor, blend)
+            append(rect, color: RenderOptions.fallbackColor, style)
             return nil
         }
     }
 
-    private mutating func append(_ rect: PixelRect, color: RGBA8, _ blend: Quad.Blend) {
-        draws.append(Draw(firstVertex: vertices.count / FramePlan.floatsPerVertex, source: .color(color), blend: blend))
+    private mutating func append(_ rect: PixelRect, color: RGBA8, _ style: Style) {
+        draws.append(Draw(
+            firstVertex: vertices.count / FramePlan.floatsPerVertex, source: .color(color), blend: style.blend,
+            shading: style.shading))
         appendQuad(left: rect.x, top: rect.y, right: rect.x + rect.width, bottom: rect.y + rect.height, uv: SIMD4(0, 0, 1, 1))
     }
 
     private mutating func append(
         _ rect: PixelRect, slot: Int, _ info: TextureInfo, _ region: TextureRegion, _ sampling: Sampling,
-        _ blend: Quad.Blend, _ options: RenderOptions
+        _ style: Style, _ options: RenderOptions
     ) {
         let geometry = FramePlan.geometry(rect, info, region, sampling, regionClamp: options.controls.regionClamp)
         draws.append(Draw(
-            firstVertex: vertices.count / FramePlan.floatsPerVertex, source: .texture(slot: slot, geometry.draw), blend: blend))
+            firstVertex: vertices.count / FramePlan.floatsPerVertex, source: .texture(slot: slot, geometry.draw),
+            blend: style.blend, shading: style.shading))
         appendQuad(left: geometry.left, top: geometry.top, right: geometry.right, bottom: geometry.bottom, uv: geometry.uv)
     }
 
