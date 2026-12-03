@@ -151,15 +151,32 @@ struct FramePlan {
             guard sprite.rect.width > 0, sprite.rect.height > 0 else { continue }
             for layer in layers {
                 guard let shading = FramePlan.shading(of: layer, in: sprite) else { continue }
-                try append(layer.fill, sprite.rect, Style(blend: .premultipliedOver, shading: shading), options)
+                // The layer's pose and the instance's mirror move the corners of its quad and nothing else: the
+                // level of detail, the clamp and the shading are the rest pose's (E-XF-1, -6, -8).
+                var style = Style(
+                    blend: .premultipliedOver, shading: shading, transform: SpriteTransform(pose: layer.pose, in: sprite))
+                if case .cell(let column, let count) = layer.pose {
+                    style.cell = Cell(column: column, count: count, sprite: index)
+                }
+                try append(layer.fill, sprite.rect, style, options)
             }
         }
     }
 
-    /// How a fill is written, whatever it turns out to draw: its blend and its shading.
+    /// The column of a sheet a layer draws (E-XF-4), and the sprite to name when the sheet refuses it.
+    private struct Cell {
+        var column: Int
+        var count: Int
+        var sprite: Int
+    }
+
+    /// How a fill is written, whatever it turns out to draw: its blend and its shading, and for a sprite's layer
+    /// where its rest rectangle goes and which cell of its texture it shows. A quad has neither.
     private struct Style {
         var blend: Quad.Blend
         var shading: Shading
+        var transform: SpriteTransform?
+        var cell: Cell?
     }
 
     /// One draw of `fill` over `rect`, or what the options say for a texture that is missing or not resident.
@@ -172,7 +189,7 @@ struct FramePlan {
         case .texture(let id):
             guard let (slot, resident) = try resolve(id, rect, style, options) else { return }
             let page = TextureRegion(name: "", x: 0, y: 0, width: resident.info.width, height: resident.info.height)
-            append(rect, slot: slot, resident.info, page, .nearest, style, options)
+            append(rect, slot: slot, resident.info, try shown(of: page, style), .nearest, style, options)
         case .region(let id, let name, let sampling):
             guard let (slot, resident) = try resolve(id, rect, style, options) else { return }
             guard let region = resident.info.regions[name] else {
@@ -180,8 +197,31 @@ struct FramePlan {
                 append(rect, color: RenderOptions.fallbackColor, style)
                 return
             }
-            append(rect, slot: slot, resident.info, region, sampling, style, options)
+            append(rect, slot: slot, resident.info, try shown(of: region, style), sampling, style, options)
         }
+    }
+
+    /// What of `region` a draw shows: all of it, or the cell its layer's pose names.
+    private func shown(of region: TextureRegion, _ style: Style) throws(EngineError) -> TextureRegion {
+        guard let cell = style.cell else { return region }
+        do throws(SpriteFault) {
+            return try FramePlan.column(cell.column, of: cell.count, in: region)
+        } catch {
+            throw .invalidSprite(index: cell.sprite, error)
+        }
+    }
+
+    /// Column `column` of `region` read as a sheet of `count` equal columns: a region of its own, so the geometry
+    /// clamps sampling to the cell and stops the level of detail where the cell is aligned. Refuses a sheet whose
+    /// width the columns do not divide, and a trimmed one. `column` is in `0..<count` (`Sprite.checkedLayers`).
+    static func column(_ column: Int, of count: Int, in region: TextureRegion) throws(SpriteFault) -> TextureRegion {
+        guard region.trim == nil else { throw .sheetTrimmed }
+        guard count > 0, region.width % count == 0 else {
+            throw .sheetNotDivisible(width: region.width, count: count)
+        }
+        let width = region.width / count
+        return TextureRegion(
+            name: region.name, x: region.x + column * width, y: region.y, width: width, height: region.height)
     }
 
     /// The resident texture of `id`, or `nil` after drawing what the options say for a missing or non-resident one.
@@ -210,7 +250,9 @@ struct FramePlan {
         draws.append(Draw(
             firstVertex: vertices.count / FramePlan.floatsPerVertex, source: .color(color), blend: style.blend,
             shading: style.shading))
-        appendQuad(left: rect.x, top: rect.y, right: rect.x + rect.width, bottom: rect.y + rect.height, uv: SIMD4(0, 0, 1, 1))
+        appendQuad(
+            left: rect.x, top: rect.y, right: rect.x + rect.width, bottom: rect.y + rect.height, uv: SIMD4(0, 0, 1, 1),
+            style.transform)
     }
 
     private mutating func append(
@@ -221,18 +263,34 @@ struct FramePlan {
         draws.append(Draw(
             firstVertex: vertices.count / FramePlan.floatsPerVertex, source: .texture(slot: slot, geometry.draw),
             blend: style.blend, shading: style.shading))
-        appendQuad(left: geometry.left, top: geometry.top, right: geometry.right, bottom: geometry.bottom, uv: geometry.uv)
+        appendQuad(
+            left: geometry.left, top: geometry.top, right: geometry.right, bottom: geometry.bottom, uv: geometry.uv,
+            style.transform)
     }
 
-    private mutating func appendQuad(left: Float, top: Float, right: Float, bottom: Float, uv: SIMD4<Float>) {
+    /// Two triangles over the rectangle, its corners moved by `transform` when there is one. The uv stay with
+    /// their corners, so a turned or mirrored layer shows the same texels, elsewhere.
+    private mutating func appendQuad(
+        left: Float, top: Float, right: Float, bottom: Float, uv: SIMD4<Float>, _ transform: SpriteTransform?
+    ) {
         let (u0, v0, u1, v1) = (uv.x, uv.y, uv.z, uv.w)
+        var topLeft = SIMD2(left, top)
+        var topRight = SIMD2(right, top)
+        var bottomLeft = SIMD2(left, bottom)
+        var bottomRight = SIMD2(right, bottom)
+        if let transform {
+            topLeft = transform.apply(topLeft)
+            topRight = transform.apply(topRight)
+            bottomLeft = transform.apply(bottomLeft)
+            bottomRight = transform.apply(bottomRight)
+        }
         vertices += [
-            left, top, u0, v0,
-            right, top, u1, v0,
-            left, bottom, u0, v1,
-            right, top, u1, v0,
-            right, bottom, u1, v1,
-            left, bottom, u0, v1,
+            topLeft.x, topLeft.y, u0, v0,
+            topRight.x, topRight.y, u1, v0,
+            bottomLeft.x, bottomLeft.y, u0, v1,
+            topRight.x, topRight.y, u1, v0,
+            bottomRight.x, bottomRight.y, u1, v1,
+            bottomLeft.x, bottomLeft.y, u0, v1,
         ]
     }
 

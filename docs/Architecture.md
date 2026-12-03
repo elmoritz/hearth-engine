@@ -11,7 +11,8 @@ written to and read from a versioned scene file (D18). Textures load from the en
 library that accounts, evicts, purges and replaces them; since HE-47 the frame loop hands its library to the host and
 purges it on a memory warning. Since HE-3 the scene is composited in linear light and encoded once, by the final
 stage (D1, provisional until #49). Since HE-4 a frame also holds sprites: stacks of layers with named slots, glow,
-intensity, tint, alpha and fill modes, all through the one premultiplied blend state.
+intensity, tint, alpha and fill modes, all through the one premultiplied blend state. Since HE-5 a layer has a pose
+(turned about a pivot, or one cell of a sheet) and a sprite a canvas and a mirror axis.
 
 ## Invariants
 
@@ -61,6 +62,18 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   It runs for every sprite of every frame, so a sprite that passes builds no name (`Sprite.eachUnitValue` walks the
   values as `Sprite.UnitValue` places; a name is made for the one refused, and for a scene file's validation) and
   a sprite without slots resolves without a set or a search. `alpha` fades each layer, not the composited stack.
+  Where a sprite is drawn (HE-5) is also in the description: its `canvas` (the units of pivots and of the mirror
+  axis; `nil` is the rectangle's size), its `mirrorAxis`, and per layer a `SpriteLayer.Pose`: `.rest`,
+  `.turned(degrees:pivot:)` (counter-clockwise on screen, the pivot a `CanvasPoint` in canvas pixels from the
+  top-left, y down) or `.cell(column:count:)`. A cell cannot be turned: the pose is one enum. `checkedLayers` also
+  refuses a pose, canvas or axis that is not finite, a canvas without area and a cell outside its sheet;
+  `Sprite.eachPlacementValue` is the one list of the numbers that must be finite, as `eachUnitValue` is for the
+  clamped ones.
+- **`SpriteTransform.swift`** (internal, pure): the affine map from a layer's rest position in target pixels to
+  where it is drawn, in `Double`: the layer's turn on the canvas, then the instance's mirror, with the canvas scaled
+  into the rectangle. The one place a pose and a mirror axis become positions. With one scale on both axes a turn is
+  rigid (E-XF-8); a rectangle of another aspect than its canvas stretches the instance, turned parts included.
+  Quarter turns use exact sines and cosines, so a turn of 0 or of a whole turn is the rest pose bit for bit.
 - **`ColorPipeline.swift`**: `SRGB` (the exact piecewise transfer functions, clamped, a table for bytes),
   `RGBA8.premultiplied()` and, internal, `ColorPipeline` and `OutputTransfer`: where D1 lives outside the page
   mapping. An `RGBA8` the engine draws or reads back is sRGB-encoded and premultiplied in linear light
@@ -101,7 +114,12 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   colour, `desaturate`, and whether the layer is a glow. Values from outside clamp to `0...1` and are refused
   when not finite (`invalidSprite`). A layer with nothing left of it (alpha times intensity 0), and a glow under a
   silhouette, is absent: no draw, its texture not resolved. A missing or non-resident texture of a layer draws
-  what the options say, shaded like the layer.
+  what the options say, shaded like the layer. A layer's pose and its sprite's mirror move the four corners of its
+  quad through `SpriteTransform` and change nothing else: the uv stay with their corners, and the level of detail,
+  the clamp and the shading are the rest pose's (rotation does not change the scale). A layer in `.cell` draws
+  `FramePlan.column`: that column of its texture or region as a region of its own, so the clamp is the cell's and
+  no neighbour is sampled; a sheet whose width the columns do not divide, or a trimmed one, is refused
+  (`sheetNotDivisible`, `sheetTrimmed`), and a colour has no cells.
 - **`Textures/`**: `TextureContainer` and `KTX2Reader` (the container of D6: a strict KTX2 subset, parsed without
   touching texels; nothing else knows the byte format), `TextureRegistry` (internal, pure: entries, accounting, LRU
   by a counter, the published `TextureTable`) and `TextureLibrary` (the concurrency shell: one lock over the
@@ -264,9 +282,12 @@ Inside `HearthHarness`:
   (`Sprite.Insert`: a slot's name and a layer; several into one slot keep their order), `tint` (default `.white`,
   a multiplier), `alpha` (default 1) and `mode` (`Sprite.FillMode`: `.plain`, `.silhouette(RGBA8)`: rgb replaced,
   alpha kept, or `.desaturated(amount:dim:)`). `SpriteLayer`: a `Quad.Fill`, a `Kind` (`.surface` or `.glow`:
-  light with alpha 0, added) and an `intensity`. `alpha`, `intensity`, `amount` and `dim` clamp to `0...1`.
-  `SpriteFault` (`rectNotFinite`, `valueNotFinite`, `duplicateSlot`, `unknownSlot`) says what
-  `EngineError.invalidSprite` refused.
+  light with alpha 0, added), an `intensity` and a `pose` (`SpriteLayer.Pose`: `.rest`, `.turned(degrees:pivot:)`,
+  `.cell(column:count:)`). `alpha`, `intensity`, `amount` and `dim` clamp to `0...1`. `Sprite.canvas`
+  (`CanvasSize?`) and `Sprite.mirrorAxis` (`Float?`, a canvas x) place the instance; `CanvasPoint` is a point of
+  the canvas, in canvas pixels from the top-left, y down.
+  `SpriteFault` (`rectNotFinite`, `valueNotFinite`, `duplicateSlot`, `unknownSlot`, `canvasNotPositive`,
+  `cellOutOfRange`, `sheetNotDivisible`, `sheetTrimmed`) says what `EngineError.invalidSprite` refused.
 - `SRGB` (`linear(fromEncoded:)`, `encoded(fromLinear:)`, `linear(fromByte:)`, `byte(fromLinear:)`) and
   `RGBA8.premultiplied()`, which turns a straight colour into the form the engine composites.
 - `RenderTarget` (size and `PixelFormat`), `RenderOptions` (`missingTexture`: throw, the default, or draw the
@@ -327,6 +348,10 @@ Inside `HearthHarness`:
   the source untouched; a new layer kind is a `SpriteLayer.Kind` (and a spelling in the scene file). Tweens (#10)
   write `alpha`, `tint` and `intensity`; overshoot is clamped, not refused. Sprites draw after the quads in the
   order given: depth order across sprites is the sort's (#24), and a sprite's layers stay contiguous (E-SORT-7).
+  Where a layer is drawn is `SpriteTransform` and nowhere else: whatever must follow a sprite's parts (a rig's
+  mirror, a hit shape, an emitter in canvas coordinates) maps its points through it, and a new kind of placement is
+  a term of that map. The transform is applied on the CPU, per corner, so batching (#6) needs nothing per instance
+  for it.
 - **Time**: on screen, time enters through `FrameContext.clock`, from the link's target timestamps; offscreen,
   through `HarnessScene.frame`. `render` takes no time while the engine has no animated value of its own. Tweens
   and particles (#10) reset cosmetic state on `FrameClock.discontinuity`.

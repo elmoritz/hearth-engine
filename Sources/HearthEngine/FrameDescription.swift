@@ -90,6 +90,28 @@ public struct Quad: Sendable, Hashable {
     }
 }
 
+/// A point on a sprite's canvas: canvas pixels from the top-left corner, y down (E-XF-1).
+public struct CanvasPoint: Sendable, Hashable {
+    public var x: Float
+    public var y: Float
+
+    public init(x: Float, y: Float) {
+        self.x = x
+        self.y = y
+    }
+}
+
+/// The size of a sprite's canvas in canvas pixels: the units its pivots and its mirror axis are given in.
+public struct CanvasSize: Sendable, Hashable {
+    public var width: Float
+    public var height: Float
+
+    public init(width: Float, height: Float) {
+        self.width = width
+        self.height = height
+    }
+}
+
 /// One layer of a sprite: a fill over the sprite's rectangle.
 ///
 /// Every layer meets what is under it through the one premultiplied blend state (`one`, `oneMinusSourceAlpha`,
@@ -103,16 +125,33 @@ public struct SpriteLayer: Sendable, Hashable {
         case glow
     }
 
+    /// Where a layer is in its motion: a moving part is a layer whose pose changes with time. The engine holds
+    /// no time; `PartMotion.pose(at:pivot:)` gives the pose of a spin, a sway or a flipbook at one.
+    public enum Pose: Sendable, Hashable {
+        /// The layer as it is.
+        case rest
+        /// Turned by `degrees`, counter-clockwise on screen, about `pivot` on the sprite's canvas (E-XF-1, -2).
+        /// The turn happens on the canvas, which is then scaled into the sprite's rectangle: with one scale on
+        /// both axes a part keeps its silhouette at every angle (E-XF-8). Values that are not finite are refused.
+        case turned(degrees: Float, pivot: CanvasPoint)
+        /// One column of a fill that is a sheet of `count` equal columns, drawn over the whole rectangle: a
+        /// flipbook's frame, never rotated (E-XF-4). `column` is in `0..<count`. Sampling stays inside the cell.
+        /// A colour has no cells and draws as it is.
+        case cell(column: Int, count: Int)
+    }
+
     public var fill: Quad.Fill
     public var kind: Kind
     /// How much of the layer there is: 0 is the layer absent, 1 the layer, a half its linear half (E-BLEND-3).
     /// Clamped to `0...1`; a value that is not finite is refused (`SpriteFault.valueNotFinite`).
     public var intensity: Float
+    public var pose: Pose
 
-    public init(fill: Quad.Fill, kind: Kind = .surface, intensity: Float = 1) {
+    public init(fill: Quad.Fill, kind: Kind = .surface, intensity: Float = 1, pose: Pose = .rest) {
         self.fill = fill
         self.kind = kind
         self.intensity = intensity
+        self.pose = pose
     }
 }
 
@@ -171,10 +210,19 @@ public struct Sprite: Sendable, Hashable {
     /// as one image needs an offscreen composite, which this type does not do.
     public var alpha: Float
     public var mode: FillMode
+    /// The canvas `rect` shows, in canvas pixels: what a pivot and `mirrorAxis` are measured in. `nil` is the
+    /// rectangle's own size, one canvas pixel per target pixel. Both sides are finite and positive, or the sprite
+    /// is refused (`SpriteFault.valueNotFinite`, `.canvasNotPositive`).
+    public var canvas: CanvasSize?
+    /// Mirrors the instance about the vertical line at this canvas x, the anchor's (E-XF-6): what is `d` canvas
+    /// pixels left of the line is drawn `d` right of it, so the line stays where it is and the sprite leaves its
+    /// rectangle unless the line is the canvas's middle. It applies to every layer after its pose: a glow flips
+    /// with its surface, and a part that turns counter-clockwise turns clockwise. `nil` is not mirrored.
+    public var mirrorAxis: Float?
 
     public init(
         rect: PixelRect, stack: [Element], inserts: [Insert] = [], tint: RGBA8 = .white, alpha: Float = 1,
-        mode: FillMode = .plain
+        mode: FillMode = .plain, canvas: CanvasSize? = nil, mirrorAxis: Float? = nil
     ) {
         self.rect = rect
         self.stack = stack
@@ -182,13 +230,18 @@ public struct Sprite: Sendable, Hashable {
         self.tint = tint
         self.alpha = alpha
         self.mode = mode
+        self.canvas = canvas
+        self.mirrorAxis = mirrorAxis
     }
 
     /// A sprite of layers only, bottom first.
     public init(
-        rect: PixelRect, layers: [SpriteLayer], tint: RGBA8 = .white, alpha: Float = 1, mode: FillMode = .plain
+        rect: PixelRect, layers: [SpriteLayer], tint: RGBA8 = .white, alpha: Float = 1, mode: FillMode = .plain,
+        canvas: CanvasSize? = nil, mirrorAxis: Float? = nil
     ) {
-        self.init(rect: rect, stack: layers.map { .layer($0) }, tint: tint, alpha: alpha, mode: mode)
+        self.init(
+            rect: rect, stack: layers.map { .layer($0) }, tint: tint, alpha: alpha, mode: mode, canvas: canvas,
+            mirrorAxis: mirrorAxis)
     }
 
     /// The layers this sprite draws, bottom first: the declared ones with every insert at its slot. Pure. Throws
@@ -272,8 +325,73 @@ public struct Sprite: Sendable, Hashable {
         return values
     }
 
-    /// The layers to draw, after every rule on the description: a finite rectangle, finite values, slots that
-    /// resolve. A sprite that passes costs no name: one is built only for the value that is refused.
+    /// A number of a turned pose.
+    enum PoseValue: String, Sendable, Hashable {
+        case degrees = "degrees"
+        case pivotX = "pivot.x"
+        case pivotY = "pivot.y"
+    }
+
+    /// A place in a sprite that holds a number of where it is drawn: finite, never clamped. Like `UnitValue`, a
+    /// plain value whose name is built only when asked for.
+    enum PlacementValue: Sendable, Hashable {
+        case canvasWidth
+        case canvasHeight
+        case mirrorAxis
+        /// A number of the pose of the layer at this index of `stack`.
+        case layerPose(Int, PoseValue)
+        /// A number of the pose of the layer of the insert at this index of `inserts`.
+        case insertPose(Int, PoseValue)
+
+        /// The name a fault and a scene file's path give the value.
+        var name: String {
+            switch self {
+            case .canvasWidth: "canvas.width"
+            case .canvasHeight: "canvas.height"
+            case .mirrorAxis: "mirrorAxis"
+            case .layerPose(let index, let value): "stack[\(index)].layer.pose.turned.\(value.rawValue)"
+            case .insertPose(let index, let value): "inserts[\(index)].layer.pose.turned.\(value.rawValue)"
+            }
+        }
+    }
+
+    /// Calls `body` with every number of this sprite's placement that must be finite: the canvas, the mirror axis
+    /// and each turned layer's angle and pivot, the stack's and then the inserts'. A resting layer and a cell
+    /// hold none. The one list of them; it allocates nothing.
+    func eachPlacementValue<Failure: Error>(_ body: (PlacementValue, Float) throws(Failure) -> Void) throws(Failure) {
+        if let canvas {
+            try body(.canvasWidth, canvas.width)
+            try body(.canvasHeight, canvas.height)
+        }
+        if let mirrorAxis {
+            try body(.mirrorAxis, mirrorAxis)
+        }
+        for (index, element) in stack.enumerated() {
+            if case .layer(let layer) = element, case .turned(let degrees, let pivot) = layer.pose {
+                try body(.layerPose(index, .degrees), degrees)
+                try body(.layerPose(index, .pivotX), pivot.x)
+                try body(.layerPose(index, .pivotY), pivot.y)
+            }
+        }
+        for (index, insert) in inserts.enumerated() {
+            if case .turned(let degrees, let pivot) = insert.layer.pose {
+                try body(.insertPose(index, .degrees), degrees)
+                try body(.insertPose(index, .pivotX), pivot.x)
+                try body(.insertPose(index, .pivotY), pivot.y)
+            }
+        }
+    }
+
+    /// `eachPlacementValue` as a list with every name built: for a scene file's validation, not for a frame.
+    var placementValues: [(name: String, value: Float)] {
+        var values = [(name: String, value: Float)]()
+        eachPlacementValue { place, value in values.append((name: place.name, value: value)) }
+        return values
+    }
+
+    /// The layers to draw, after every rule on the description: a finite rectangle, finite values, a canvas with
+    /// an area, slots that resolve, cells inside their sheet. A sprite that passes costs no name: one is built
+    /// only for the value that is refused.
     func checkedLayers() throws(SpriteFault) -> [SpriteLayer] {
         guard rect.x.isFinite, rect.y.isFinite, (rect.x + rect.width).isFinite, (rect.y + rect.height).isFinite else {
             throw .rectNotFinite
@@ -281,7 +399,19 @@ public struct Sprite: Sendable, Hashable {
         try eachUnitValue { (place, value) throws(SpriteFault) in
             guard value.isFinite else { throw .valueNotFinite(place.name) }
         }
-        return try resolvedLayers()
+        try eachPlacementValue { (place, value) throws(SpriteFault) in
+            guard value.isFinite else { throw .valueNotFinite(place.name) }
+        }
+        if let canvas {
+            guard canvas.width > 0, canvas.height > 0 else { throw .canvasNotPositive }
+        }
+        let layers = try resolvedLayers()
+        for layer in layers {
+            if case .cell(let column, let count) = layer.pose {
+                guard column >= 0, column < count else { throw .cellOutOfRange(column: column, count: count) }
+            }
+        }
+        return layers
     }
 
     /// A finite value from outside, clamped to `0...1`.

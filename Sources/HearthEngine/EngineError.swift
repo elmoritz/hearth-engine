@@ -3,12 +3,21 @@ public enum SpriteFault: Error, Sendable, Equatable, CustomStringConvertible {
     /// The rectangle is not finite.
     case rectNotFinite
     /// A value is NaN or infinite. The text names it: `alpha`, `mode.desaturated.amount`, `mode.desaturated.dim`,
-    /// `stack[2].layer.intensity`, `inserts[0].layer.intensity`.
+    /// `stack[2].layer.intensity`, `inserts[0].layer.intensity`, `canvas.width`, `canvas.height`, `mirrorAxis`,
+    /// `stack[2].layer.pose.turned.degrees`, `inserts[0].layer.pose.turned.pivot.x`.
     case valueNotFinite(String)
     /// The stack declares this slot more than once.
     case duplicateSlot(String)
     /// An insert names a slot the stack does not declare.
     case unknownSlot(String)
+    /// The canvas has a side that is not positive.
+    case canvasNotPositive
+    /// A layer's cell is not one of its sheet's: `column` outside `0..<count`, or a `count` below 1.
+    case cellOutOfRange(column: Int, count: Int)
+    /// A layer's sheet is `width` texels wide, which `count` columns do not divide.
+    case sheetNotDivisible(width: Int, count: Int)
+    /// A layer's sheet is a trimmed region: its columns are columns of a canvas the page does not hold.
+    case sheetTrimmed
 
     public var description: String {
         switch self {
@@ -16,6 +25,10 @@ public enum SpriteFault: Error, Sendable, Equatable, CustomStringConvertible {
         case .valueNotFinite(let what): "its \(what) is not finite"
         case .duplicateSlot(let name): "slot '\(name)' is declared twice"
         case .unknownSlot(let name): "an insert names slot '\(name)', which the stack does not declare"
+        case .canvasNotPositive: "its canvas has a side that is not positive"
+        case .cellOutOfRange(let column, let count): "column \(column) is not one of a sheet of \(count)"
+        case .sheetNotDivisible(let width, let count): "a sheet \(width) texels wide does not divide into \(count) columns"
+        case .sheetTrimmed: "a sheet cannot be a trimmed region"
         }
     }
 }
