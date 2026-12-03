@@ -196,6 +196,16 @@ import Testing
         #expect(try ReferenceViewTests.names(in: store.references) == ["E-ALPHA-1-edge.png"])
         // The bytes as an array, the way a process's output arrives.
         #expect(try store.writeBaseView(of: [UInt8](oldBytes), name: "E-ALPHA-1 edge") == base)
+        // No reference is named like a base view: its own view would be written over this one.
+        let baseView = try ([base.view] + base.composites).map { try Data(contentsOf: $0) }
+        #expect(throws: GoldenError.evidenceName("E-ALPHA-1-edge.at-base")) { try store.record(new, name: "E-ALPHA-1 edge.at-base") }
+        #expect(throws: GoldenError.evidenceName("E-ALPHA-1-edge.at-base")) { try store.read(name: "E-ALPHA-1 edge.at-base") }
+        #expect(throws: GoldenError.evidenceName("E-ALPHA-1-edge.at-base")) {
+            try store.writeBaseView(of: oldBytes, name: "E-ALPHA-1 edge.at-base")
+        }
+        #expect(try ([base.view] + base.composites).map { try Data(contentsOf: $0) } == baseView)
+        #expect(try ReferenceViewTests.names(in: store.references) == ["E-ALPHA-1-edge.png"])
+        #expect(try ReferenceViewTests.names(in: store.views).filter { $0.contains("at-base.at-base") }.isEmpty)
 
         // An opaque image at the base: its view file alone.
         let solid = try PixelImage(width: 2, height: 2, filledWith: RGBA8(10, 200, 30))
@@ -222,7 +232,7 @@ import Testing
         let image = try Self.mixed()
         let names = [
             "x.actual", "x.expected", "x.over-1E232B", "x.over-F3F2EE", "x.actual.png", "x.expected.png", "x.over-1E232B.png",
-            "E-ALPHA-1 edge/apple-m.actual", "actual", "expected.png",
+            "E-ALPHA-1 edge/apple-m.actual", "actual", "expected.png", "x.at-base", "x.at-base.png",
         ]
         for name in names {
             let refusal = GoldenError.evidenceName(GoldenCheck.fileStem(name))
@@ -337,6 +347,10 @@ import Testing
             ("a fixed-Huffman block", Self.onePixel(data: [0x78, 0x01] + deflated + Array(idat.suffix(4))), .compressedBlock),
             ("a block of type 1 that is not the last", Self.onePixel(data: Self.zlib(Self.row, flags: [2])), .compressedBlock),
             ("a reserved bit in a block's header", Self.onePixel(data: Self.zlib(Self.row, flags: [0x81])), .compressedBlock),
+            // The data ends on the block's fifth header byte: the header is whole, so the block type is what is judged.
+            ("a compressed block's header at the very end", Self.onePixel(data: [0x78, 0x01, 2, 0, 0, 0xFF, 0xFF]), .compressedBlock),
+            ("a stored block's header at the very end", Self.onePixel(data: [0x78, 0x01, 1, 0, 0, 0xFF, 0xFF]), .deflate),
+            ("a compressed block's header one byte short", Self.onePixel(data: [0x78, 0x01, 2, 0, 0, 0xFF]), .deflate),
             ("the zlib header alone", Self.onePixel(data: [0x78, 0x01]), .deflate),
             ("a block cut in its header", Self.onePixel(data: [0x78, 0x01, 1, 5, 0, 0xFA]), .deflate),
             ("a length and its complement that disagree", Self.onePixel(data: Self.zlib(Self.row, nlen: ~4)), .deflate),
@@ -459,6 +473,7 @@ import Testing
         let accepted = [
             "x.over-1E232", "x.over-1E232B7", "x.over-1E232G", "x.over-", "x.over", "x.overlay", "over-1E232B-x", "x.over_1E232B",
             "actually", "x.actual.v2", "x.actualx", "xactual", "x-actual", "x.expected-", "unexpected", "x.png", "png", "x.diff", "x.flip",
+            "x.at-bas", "x.at-base2", "x.at_base", "x.atbase", "x-at-base", "at-base-x", "x.at-base.v2", "x.base",
         ]
         for name in accepted {
             #expect(!ReferenceStore.isEvidenceName(name), "\(name)")
@@ -469,6 +484,7 @@ import Testing
         let refused = [
             "x.actual", "x.ACTUAL", "x.Actual.PNG", "x.actual.png.png", "x..actual", ".actual", "actual", "x.expected", "x.EXPECTED.png",
             "expected", "x.over-1E232B", "x.over-f3f2ee", "x.OVER-000000", "over-abcdef", "x.over-09AFaf.png",
+            "x.at-base", "x.AT-BASE", "x.At-Base.png", "at-base", "x..at-base",
         ]
         for name in refused {
             #expect(ReferenceStore.isEvidenceName(name), "\(name)")
@@ -542,6 +558,32 @@ import Testing
         #expect(guessed.isEmpty, "\(guessed.prefix(3))")
     }
 
+    @Test func `E-GOLD-8 every byte of a small file changed in every way is refused`() throws {
+        // Two encodings swept whole: every position against every one of the 255 ways a byte can differ.
+        let images = [try PixelImage(width: 1, height: 1, bytes: [10, 20, 30, 40]), try GoldenTests.noise(2, 2, seed: 77)]
+        for image in images {
+            let png = PNGEncoder.encode(image)
+            // Signature, IHDR, IDAT (zlib header, one block header, the rows, Adler-32) and IEND, twelve bytes a chunk.
+            #expect(png.count == 8 + 25 + (12 + 2 + 5 + image.height * (image.width * 4 + 1) + 4) + 12)
+            var guessed = [String]()
+            var refused = 0
+            for position in 0..<png.count {
+                for mask in UInt8(1)...UInt8(255) {
+                    let damaged = Self.changed(png, at: position, by: mask)
+                    do {
+                        _ = try PNGDecoder.decode(damaged)
+                        guessed.append("byte \(position) ^ \(mask)")
+                    } catch {
+                        refused += 1
+                    }
+                }
+            }
+            #expect(guessed.isEmpty, "\(image.width)x\(image.height): \(guessed.prefix(3))")
+            #expect(refused == png.count * 255, "\(image.width)x\(image.height)")
+            #expect(try PNGDecoder.decode(png) == image)
+        }
+    }
+
     @Test func `E-GOLD-8 no name a comparison or a view writes is a reference name`() {
         var random = SplitMix64(seed: 76)
         let letters = Array("abcXYZ019-_.")
@@ -551,7 +593,8 @@ import Testing
             let stem = GoldenCheck.fileStem(name)
             let colour = String((0..<6).map { _ in hex[Int.random(in: 0..<hex.count, using: &random)] })
             // The files `GoldenCheck` and `ReferenceView.write` leave for this name, with and without `.png`.
-            for evidence in ["\(stem).actual", "\(stem).expected", "\(stem).over-\(colour)"] {
+            // And the stem `writeBaseView` gives the view of the image at the base, with that view's composites.
+            for evidence in ["\(stem).actual", "\(stem).expected", "\(stem).over-\(colour)", "\(stem).at-base", "\(stem).at-base.over-\(colour)"] {
                 #expect(ReferenceStore.isEvidenceName(evidence), "\(evidence)")
                 #expect(ReferenceStore.isEvidenceName(evidence + ".png"), "\(evidence).png")
                 // One more letter and it is a name like any other.
