@@ -805,6 +805,16 @@ def self_test():
         forget()
         os.makedirs(os.path.join(root, refs, "dir.png"))
         check("a directory named like an image is not an image", at(refs + "/dir.png") == "path: no such image in this checkout")
+        # Root reads a file of mode 0, so there the cases about unreadable files can only see the file read.
+        can_read_all = os.geteuid() == 0
+        os.chmod(os.path.join(root, p), 0)
+        sealed = reason(good)
+        os.chmod(os.path.join(root, p), 0o644)
+        forget()
+        check("E-GOLD-7 decide: an approved row whose image cannot be read is in review, not a traceback",
+              sealed == ("NOT WAITING" if can_read_all else "path: cannot be read")
+              and outcome([good], 7)["outcome"] == "approved")
+        forget()
 
         mismatch = "the row's id and ticket do not name HE-7"
         check("an approved row whose id and ticket disagree, or whose id is malformed, is in review",
@@ -1132,14 +1142,60 @@ def self_test():
               == pre + "its two composites are one file (edges.twin.png)"
               and bad_composites(listed(("#1E232B", dark_file), ("#F3F2EE", twin_file))) == "STAGED"
               and bad_composites(listed(("#1E232B", None), ("#F3F2EE", None))) == pre + "composite None: no path")
-        locked = os.path.join(root, view(n_path, "locked"))
-        os.chmod(locked, 0)
-        unreadable = stage_why(dict(new_entry, view=views + "/locked.view.json"))
-        os.chmod(locked, 0o644)
-        # Root reads a file of mode 0, so there the case can only see the view staged.
+        # HE-81: the light composite as a link to the dark one, under another name. The names differ; the file is one.
+        os.symlink(os.path.join(root, views, dark_file), os.path.join(root, views, "edges.link.png"))
+        os.link(os.path.join(root, views, dark_file), os.path.join(root, views, "edges.hard.png"))
+        alias = "EDGES.over-1E232B.png"
+        folds_case = os.path.isfile(os.path.join(root, views, alias))
+        one_file = pre + "its two composites are one file (%s and %s)"
+        check("E-GOLD-7 stage: a link to the dark composite named as the light one is refused",
+              bad_composites(listed(("#1E232B", dark_file), ("#F3F2EE", "edges.link.png")))
+              == one_file % (dark_file, "edges.link.png")
+              and bad_composites(listed(("#1E232B", "edges.link.png"), ("#F3F2EE", dark_file)))
+              == one_file % ("edges.link.png", dark_file)
+              and bad_composites(listed(("#1E232B", dark_file), ("#F3F2EE", "edges.hard.png")))
+              == one_file % (dark_file, "edges.hard.png")
+              and bad_composites(listed(("#1E232B", "edges.link.png"), ("#F3F2EE", "edges.hard.png")))
+              == one_file % ("edges.link.png", "edges.hard.png")
+              and bad_composites(listed(("#1E232B", dark_file), ("#F3F2EE", alias)))
+              == (one_file % (dark_file, alias) if folds_case else pre + "composite %s: no such file in this checkout" % alias)
+              and bad_composites(listed(("#1E232B", "edges.link.png"), ("#F3F2EE", twin_file))) == "STAGED")
+
+        def sealed_why(rel, *entries):
+            """Why stage refuses these entries while the file at `rel` is of mode 0."""
+            os.chmod(os.path.join(root, rel), 0)
+            try:
+                return stage_why(*entries)
+            finally:
+                os.chmod(os.path.join(root, rel), 0o644)
+
+        def unless_root(why):
+            return "STAGED" if can_read_all else why
+
+        locked = dict(new_entry, view=view(n_path, "locked"))
         check("E-GOLD-7 stage: a view that is there and cannot be read is refused",
-              unreadable == (pre + "not JSON" if os.geteuid() else "STAGED")
-              and stage_why(dict(new_entry, view=views + "/locked.view.json")) == "STAGED")
+              sealed_why(views + "/locked.view.json", locked) == unless_root(pre + "cannot be read")
+              and stage_why(locked) == "STAGED")
+        shut = dict(new_entry, view=view(n_path, "shut", (b"shut dark", b"shut light")), render=render)
+        check("E-GOLD-7 stage: a composite, an image or a render that cannot be read is refused, not a traceback",
+              sealed_why(views + "/shut.over-F3F2EE.png", shut)
+              == unless_root(pre + "composite shut.over-F3F2EE.png: cannot be read")
+              and sealed_why(views + "/shut.over-1E232B.png", manifest[2], shut)
+              == unless_root("manifest entry 1: view: composite shut.over-1E232B.png: cannot be read")
+              and sealed_why(n_path, shut) == unless_root("manifest entry 0: path: cannot be read")
+              and sealed_why(render, shut) == unless_root("manifest entry 0: render: cannot be read")
+              and sealed_why(diff, dict(shut, diff=diff)) == unless_root("manifest entry 0: diff: cannot be read")
+              and stage_why(shut) == "STAGED")
+        shut_manifest = os.path.join(tmp, "shut.json")
+        with open(shut_manifest, "w", encoding="utf-8") as f:
+            json.dump([shut], f)
+        os.chmod(os.path.join(root, views, "shut.over-F3F2EE.png"), 0)
+        code, out = cli(["stage", "--ticket", "7", "--base", "main", "--manifest", shut_manifest,
+                         "--out", os.path.join(tmp, "staged-shut")], root)
+        os.chmod(os.path.join(root, views, "shut.over-F3F2EE.png"), 0o644)
+        check("E-GOLD-7 stage: the command exits 2 and names a composite that cannot be read",
+              (code == 0 and can_read_all) or (code == 2 and out == "" and not os.path.exists(os.path.join(tmp, "staged-shut"))
+              and said[-1].strip() == "references: manifest entry 0: view: composite shut.over-F3F2EE.png: cannot be read"))
         wrong = pre + "its composites are not over #1E232B and #F3F2EE, in that order"
         check("E-GOLD-7 stage: backgrounds other than the two declared, in another order, one or three of them are refused",
               bad_composites(listed(("#F3F2EE", dark_file), ("#1E232B", dark_file))) == wrong
@@ -1178,12 +1234,22 @@ def self_test():
               and stage_why(dict(changed_entry, old_view=views + "/absent.view.json")) == old_pre + "no such file in this checkout"
               and stage_why(dict(changed_entry, old_view=raw_view("old-broken", "{"))) == old_pre + "not JSON"
               and stage_why(dict(new_entry, old_view=changed_entry["view"])) == "STAGED")
+        no_diff = "manifest entry %d: diff: a changed reference names no diff (D22 rule 1)"
+        check("E-GOLD-7 stage: a changed reference without a diff is refused and nothing is copied",
+              stage_why(without(changed_entry, "diff")) == no_diff % 0
+              and stage_why(without(without(changed_entry, "diff"), "render")) == no_diff % 0
+              and stage_why(new_entry, without(changed_entry, "diff")) == no_diff % 1
+              and stage_why(without(without(changed_entry, "diff"), "old_view")) == old_pre + no_view
+              and stage_why(changed_entry) == "STAGED"
+              and "diff" not in new_entry and stage_why(new_entry) == "STAGED"
+              and "diff" not in manifest[2] and stage_why(manifest[2]) == "STAGED")
         check("E-GOLD-7 stage: a refusal on the last entry copies nothing of the first",
               stage_why(new_entry, without(changed_entry, "old_view")) == "manifest entry 1: old_view: " + no_view
               and stage_why(new_entry, dict(changed_entry, variant="b", view=views + "/absent.view.json"))
               == "manifest entry 1: view: no such file in this checkout")
 
         link = "https://example.invalid/x.png"
+        light = link + "?l"
 
         def rows_why(e, **urls):
             return why_refused(lambda: rows_for(7, 1, [e], {rid: dict(urls, reference_url=link)}, "t", root))
@@ -1198,21 +1264,31 @@ def self_test():
               and labelled["reference_light_url"] == link + "?l" and labelled["old_reference_light_url"] == link + "?ol"
               and labelled["sha256"] == p_sha and labelled["path"] == p and labelled["render_url"] == link
               and not [k for k in made[0] if k.endswith("_label")]
-              and rows_why(changed_entry, reference_light_url=link, old_reference_url=link) is None)
+              and rows_why(changed_entry, reference_light_url=light, old_reference_url=link) is None)
         check("E-GOLD-7 rows: a composite view without its light URL, or a light URL for an opaque image, is refused",
               rows_why(changed_entry) == rid + ": no reference_light_url, and the image is shown as two composites"
-              and rows_why(opaque_now, reference_light_url=link) == rid + ": reference_light_url for an opaque image"
+              and rows_why(opaque_now, reference_light_url=light) == rid + ": reference_light_url for an opaque image"
               and rows_why(opaque_now) is None
-              and rows_why(changed_entry, reference_light_url=link, old_reference_url=link, old_reference_light_url=link)
+              and rows_why(changed_entry, reference_light_url=light, old_reference_url=link, old_reference_light_url=link)
               == rid + ": old_reference_light_url for an opaque image"
-              and rows_why(dict(changed_entry, old_view=old_composites), reference_light_url=link, old_reference_url=link)
+              and rows_why(dict(changed_entry, old_view=old_composites), reference_light_url=light, old_reference_url=link)
               == rid + ": no old_reference_light_url, and the image is shown as two composites"
-              and rows_why(changed_entry, reference_light_url=link, old_reference_light_url=link)
+              and rows_why(changed_entry, reference_light_url=light, old_reference_light_url=link)
               == rid + ": old_reference_light_url without old_reference_url"
-              and rows_why(without(changed_entry, "old_view"), reference_light_url=link, old_reference_url=link)
+              and rows_why(without(changed_entry, "old_view"), reference_light_url=light, old_reference_url=link)
               == rid + ": old_reference_url without an old_view in the manifest"
               and rows_why(changed_entry, reference_light_url="http://example.invalid/x.png")
               == rid + ": reference_light_url is not an https URL")
+        old_pair = dict(changed_entry, old_view=old_composites)
+        # HE-81: one upload under both labels is one picture shown as two. Two uploads of equal bytes are two pictures.
+        check("E-GOLD-7 rows: one URL for both composites is refused",
+              rows_why(changed_entry, reference_light_url=link) == rid + ": reference_url and reference_light_url are one URL"
+              and rows_why(old_pair, reference_light_url=link, old_reference_url=link + "?o", old_reference_light_url=link + "?ol")
+              == rid + ": reference_url and reference_light_url are one URL"
+              and rows_why(old_pair, reference_light_url=light, old_reference_url=link + "?o", old_reference_light_url=link + "?o")
+              == rid + ": old_reference_url and old_reference_light_url are one URL"
+              and rows_why(old_pair, reference_light_url=light, old_reference_url=link + "?o", old_reference_light_url=link + "?ol") is None
+              and rows_why(old_pair, reference_light_url=light, old_reference_url=link, old_reference_light_url=light) is None)
         upath = os.path.join(tmp, "urls.json")
         with open(upath, "w", encoding="utf-8") as f:
             json.dump({i: {k: "https://example.invalid/%s/%s" % (i, k) for k in e["uploads"]} for i, e in plan.items()}, f)
@@ -1238,6 +1314,13 @@ def self_test():
               and stage_why(dict(entry, path=refs + "/absent.png")) == "manifest entry 0: path: no such image in this checkout")
         check("stage: a render that leaves the repository through a link is refused and nothing is copied",
               stage_why(dict(entry, render="docs/escape.png")) == "manifest entry 0: render: leaves the repository")
+        blocker = os.path.join(tmp, "a-file")
+        with open(blocker, "wb") as f:
+            f.write(b"not a directory")
+        code, out = cli(["stage", "--ticket", "7", "--base", "main", "--manifest", mpath,
+                         "--out", os.path.join(blocker, "staged")], root)
+        check("stage: an error of the file system is a refusal, exit 2, not a traceback",
+              code == 2 and out == "" and said[-1].startswith("references: ") and "a-file" in said[-1])
         check("the self-test left no record in its repository", no_records())
 
     failed = [n for n, ok in checks if not ok]
