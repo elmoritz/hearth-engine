@@ -386,7 +386,12 @@ Inside `HearthHarness`:
   and it returns an image exactly when the bytes are that image's encoding, so whatever it reads
   `ReferenceView.write` accepts.
 - **`Corpus/SyntheticCorpus`**: the synthetic tier of D21, generated with integer arithmetic; no binary asset. It
-  also holds the swatch chart (`swatches`, `swatchChart`), outside `generate()`.
+  also holds the swatch chart (`swatches`, `swatchChart`), outside `generate()`. `CorpusProjection` names the
+  three test projections and gives each its three integer vectors (`axisI`, `axisJ`, `axisK`: half a tile height
+  per height unit) and, from the same numbers, the engine's value (`grid(origin:)`). `box(footprint:height:projection:)`
+  (HE-22) draws a box with those vectors, top and viewer-facing sides in three flat colours, and returns it as a
+  `CorpusBox` with the pixel its ground corner lies at, so a sprite showing it at a grid point needs no number
+  that is not the projection's; three boxes per projection are entries of `generate()`.
 - **`Corpus/ContainerWriter`** (`KTX2File`, `ASTCBlock`, `MipChain`) and **`Corpus/TextureFixtures`**: synthetic
   containers for the texture tests: every field of a file settable so one fault can be written, ASTC void-extent
   blocks, box and wide-filter mips, the neighbour atlas and the trimmed sheet. Pages are sRGB unless asked and
@@ -538,7 +543,8 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   `ObservedReport` (`measure`, `files`, `probe`, `region`), `IDMap`, `PixelBox`, `QuadGeometry`, `ImageDifference`
   with `DifferenceTier`, `ReportSummary`, `ReportSchema` (`data()`, `validate(_:as:)`), `HarnessError`.
 - The harness tool: `HarnessTool.run(_:gpu:)` and `HarnessResult`; `HarnessGPU.makeCapturingRenderer`.
-- `SyntheticCorpus`, `CorpusProjection`, `CorpusEntry`, `HarnessScene`, `SplitMix64`, `PixelImage.sha256`.
+- `SyntheticCorpus`, `CorpusProjection`, `CorpusEntry`, `CorpusBox`, `HarnessScene`, `SplitMix64`,
+  `PixelImage.sha256`.
 - `KTX2File`, `ASTCBlock`, `MipChain`, `TextureFixtures`, `Footprint`.
 
 ## Extension points

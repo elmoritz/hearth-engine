@@ -11,8 +11,11 @@ import Testing
         #expect(SyntheticCorpus.serialize(first) == SyntheticCorpus.serialize(second))
         #expect(first == second)
         #expect(Set(first.map(\.name)).count == first.count)
-        #expect(first.count == 6 + 3 * SyntheticCorpus.tilesPerProjection + 1)
+        #expect(first.count == 6 + 3 * SyntheticCorpus.tilesPerProjection + 3 * SyntheticCorpus.boxes.count + 1)
+        #expect(first.count == 43 && SyntheticCorpus.boxes.count == 3)
         #expect(first.first?.name == "flat/white" && first.last?.name == "sheet/numbered")
+        #expect(first[33].name == "box/diamond48x28/1x1x1" && first[41].name == "box/orthogonal/1x3x2")
+        #expect(first[33].image == (try SyntheticCorpus.box(footprint: (1, 1), height: 1, projection: .diamond48x28).image))
         #expect(first[6].name == "tile/diamond48x28/0" && first[6].textureID == TextureID("tile/diamond48x28/0"))
         // The serialised form is the name, the size and the pixels of every entry, in order.
         let tiny = [CorpusEntry(name: "ab", image: try PixelImage(width: 2, height: 1, bytes: [1, 2, 3, 4, 5, 6, 7, 8]))]
@@ -170,6 +173,131 @@ import Testing
                 #expect((inset[x, y] == .white) == (inInset && lit))
             }
         }
+    }
+
+    @Test func `E-CORPUS-1 boxes hold their analytic extents on each projection`() throws {
+        // The image is the bounding box of the eight projected corners, and the anchor the ground corner in it.
+        // (48, 28) diamond: i (24, 14), j (-24, 14), height 14 up. 2:1: i (32, 16), j (-32, 16), 16 up.
+        // Orthogonal: i (32, 0), j (0, 32), 16 up.
+        let extents: [(CorpusProjection, Int, Int, Int, width: Int, height: Int, anchorX: Int, anchorY: Int)] = [
+            (.diamond48x28, 1, 1, 1, 48, 42, 24, 14), (.diamond48x28, 2, 2, 1, 96, 70, 48, 14), (.diamond48x28, 1, 3, 2, 96, 84, 72, 28),
+            (.diamond48x28, 1, 1, 0, 48, 28, 24, 0), (.diamond2to1, 1, 1, 1, 64, 48, 32, 16), (.diamond2to1, 2, 2, 1, 128, 80, 64, 16),
+            (.diamond2to1, 1, 3, 2, 128, 96, 96, 32), (.orthogonal, 1, 1, 1, 32, 48, 0, 16), (.orthogonal, 2, 2, 1, 64, 80, 0, 16),
+            (.orthogonal, 1, 3, 2, 32, 128, 0, 32), (.orthogonal, 3, 1, 0, 96, 32, 0, 0),
+        ]
+        let faces = [SyntheticCorpus.boxTop, SyntheticCorpus.boxSideI, SyntheticCorpus.boxSideJ]
+        #expect(Set(faces).count == 3 && faces.allSatisfy { $0.a == 255 })
+        for (projection, i, j, h, width, height, anchorX, anchorY) in extents {
+            let box = try SyntheticCorpus.box(footprint: (i, j), height: h, projection: projection)
+            let image = box.image
+            #expect(image.width == width && image.height == height, "\(projection) \(i)x\(j)x\(h)")
+            #expect(box.anchorX == anchorX && box.anchorY == anchorY, "\(projection) \(i)x\(j)x\(h)")
+            // The same numbers from the engine's projection: the box of the eight corners.
+            let grid = try projection.grid()
+            var corners = [WorldPoint]()
+            for a in [0, i] {
+                for b in [0, j] {
+                    for c in [0, h] {
+                        corners.append(grid.worldPoint(of: GridPoint(i: Double(a), j: Double(b), h: Double(c))))
+                    }
+                }
+            }
+            let (minX, maxX) = (corners.map(\.x).min() ?? 0, corners.map(\.x).max() ?? 0)
+            let (minY, maxY) = (corners.map(\.y).min() ?? 0, corners.map(\.y).max() ?? 0)
+            #expect(Double(width) == maxX - minX && Double(height) == maxY - minY && Double(anchorX) == -minX && Double(anchorY) == -minY)
+            // Every pixel is clear or one face's colour; the faces reach every edge of the image.
+            var counts = [RGBA8: Int]()
+            var columns = Set<Int>(), rows = Set<Int>()
+            for y in 0..<height {
+                for x in 0..<width {
+                    let pixel = try #require(image[x, y])
+                    counts[pixel, default: 0] += 1
+                    if pixel != .clear {
+                        columns.insert(x)
+                        rows.insert(y)
+                    }
+                }
+            }
+            #expect(Set(counts.keys).isSubset(of: Set(faces + [.clear])))
+            // A diamond's side tips lie between two pixel centres, so a footprint alone misses its outer columns.
+            #expect(columns.isSuperset(of: 1..<(width - 1)) && rows == Set(0..<height), "\(projection) \(i)x\(j)x\(h)")
+            #expect(h == 0 || columns == Set(0..<width), "\(projection) \(i)x\(j)x\(h)")
+            // Each face has its area: the product of its two edges, to within the pixels its outline crosses.
+            let (a, b, c) = (projection.axisI, projection.axisJ, projection.axisK)
+            func cross(_ u: (x: Int, y: Int), _ v: (x: Int, y: Int)) -> Int { abs(u.x * v.y - u.y * v.x) }
+            let slack = 2 * (width + height)
+            #expect(abs((counts[SyntheticCorpus.boxTop] ?? 0) - i * j * cross(a, b)) <= slack, "\(projection) \(i)x\(j)x\(h) top")
+            #expect(abs((counts[SyntheticCorpus.boxSideI] ?? 0) - j * h * cross(b, c)) <= slack, "\(projection) \(i)x\(j)x\(h) i")
+            #expect(abs((counts[SyntheticCorpus.boxSideJ] ?? 0) - i * h * cross(a, c)) <= slack, "\(projection) \(i)x\(j)x\(h) j")
+            // The face under a grid position is the face the projection puts there.
+            func pixel(_ point: GridPoint) -> RGBA8? {
+                let world = grid.worldPoint(of: point)
+                return image[Int((world.x + Double(anchorX)).rounded(.down)), Int((world.y + Double(anchorY)).rounded(.down))]
+            }
+            #expect(pixel(GridPoint(i: Double(i) / 2, j: Double(j) / 2, h: Double(h))) == SyntheticCorpus.boxTop)
+            if h > 0 {
+                #expect(pixel(GridPoint(i: Double(i) / 2, j: Double(j), h: Double(h) / 2)) == SyntheticCorpus.boxSideJ)
+                if projection != .orthogonal {
+                    #expect(pixel(GridPoint(i: Double(i), j: Double(j) / 2, h: Double(h) / 2)) == SyntheticCorpus.boxSideI)
+                }
+            }
+        }
+        // Known pixels of the unit box on the (48, 28) diamond: the top's tip, the two sides, the clear corners.
+        let unit = try SyntheticCorpus.box(footprint: (1, 1), height: 1, projection: .diamond48x28).image
+        #expect(unit[23, 0] == SyntheticCorpus.boxTop && unit[24, 0] == SyntheticCorpus.boxTop && unit[22, 0] == .clear && unit[25, 0] == .clear)
+        #expect(unit[24, 14] == SyntheticCorpus.boxTop && unit[36, 28] == SyntheticCorpus.boxSideI && unit[12, 28] == SyntheticCorpus.boxSideJ)
+        #expect(unit[0, 0] == .clear && unit[47, 0] == .clear && unit[0, 41] == .clear && unit[47, 41] == .clear)
+        #expect(unit[0, 20] == SyntheticCorpus.boxSideJ && unit[47, 20] == SyntheticCorpus.boxSideI && unit[24, 41] == SyntheticCorpus.boxSideI && unit[23, 41] == SyntheticCorpus.boxSideJ)
+        // On the orthogonal grid the box is seen from the front: its top over one side, and no pixel clear.
+        let front = try SyntheticCorpus.box(footprint: (1, 1), height: 1, projection: .orthogonal).image
+        #expect(front == (try expectedImage(width: 32, height: 48) { _, y in y < 32 ? SyntheticCorpus.boxTop : SyntheticCorpus.boxSideJ }))
+        // A box of height 0 is its footprint: the tile's own diamond, edges included.
+        let flat = try SyntheticCorpus.box(footprint: (1, 1), height: 0, projection: .diamond48x28)
+        for y in 0..<28 {
+            for x in 0..<48 {
+                #expect((flat.image[x, y] == SyntheticCorpus.boxTop) == CorpusProjection.diamond48x28.covers(x: x, y: y), "\(x), \(y)")
+            }
+        }
+        #expect(SyntheticCorpus.boxName(i: 2, j: 3, height: 4, .diamond2to1) == "box/diamond2to1/2x3x4")
+        #expect(CorpusBox(image: front, anchorX: 0, anchorY: 16) == (try SyntheticCorpus.box(footprint: (1, 1), height: 1, projection: .orthogonal)))
+        // A different footprint, height or projection is a different image.
+        #expect(try SyntheticCorpus.box(footprint: (2, 1), height: 1, projection: .diamond2to1) != SyntheticCorpus.box(footprint: (1, 2), height: 1, projection: .diamond2to1))
+        #expect(try SyntheticCorpus.box(footprint: (1, 1), height: 2, projection: .orthogonal).image.height == 64)
+    }
+
+    @Test func `E-CORPUS-1 a box of no size or too large is refused`() throws {
+        for (i, j) in [(0, 1), (1, 0), (-1, 1), (1, -3), (16385, 1), (1, 16385), (Int.max, Int.max), (Int.min, 1)] {
+            #expect(throws: EngineError.malformedAssetHeader(width: i, height: j, byteCount: 0)) {
+                try SyntheticCorpus.box(footprint: (i, j), height: 1, projection: .orthogonal)
+            }
+        }
+        for height in [-1, 16385, Int.max, Int.min] {
+            #expect(throws: EngineError.malformedAssetHeader(width: 0, height: height, byteCount: 0)) {
+                try SyntheticCorpus.box(footprint: (1, 1), height: height, projection: .diamond48x28)
+            }
+        }
+        // Sides in range whose image is not: the image's own refusal, with its size.
+        #expect(throws: EngineError.malformedAssetHeader(width: 32 * 513, height: 32 + 16, byteCount: 0)) {
+            try SyntheticCorpus.box(footprint: (513, 1), height: 1, projection: .orthogonal)
+        }
+        #expect(throws: EngineError.malformedAssetHeader(width: 32, height: 32 + 16 * 16384, byteCount: 0)) {
+            try SyntheticCorpus.box(footprint: (1, 1), height: 16384, projection: .orthogonal)
+        }
+        // The largest that fits.
+        #expect(try SyntheticCorpus.box(footprint: (512, 1), height: 0, projection: .orthogonal).image.width == 16384)
+        // A face without area fills nothing; a face is filled edges included.
+        var image = try PixelImage(width: 4, height: 4, filledWith: .clear)
+        SyntheticCorpus.fill(&image, (0, 0), origin: (0, 0), (2, 0), (4, 0), .red)
+        SyntheticCorpus.fill(&image, (0, 0), origin: (0, 0), (0, 0), (0, 4), .red)
+        #expect(image == (try PixelImage(width: 4, height: 4, filledWith: .clear)))
+        SyntheticCorpus.fill(&image, (1, 1), origin: (0, 0), (2, 0), (0, 2), .red)
+        #expect(image == (try expectedImage(width: 4, height: 4) { x, y in (1...2).contains(x) && (1...2).contains(y) ? .red : nil }))
+        // The same face with its edges the other way round.
+        var mirrored = try PixelImage(width: 4, height: 4, filledWith: .clear)
+        SyntheticCorpus.fill(&mirrored, (1, 1), origin: (2, 0), (-2, 0), (0, 2), .red)
+        #expect(mirrored == image)
+        SyntheticCorpus.fill(&mirrored, (1, 1), origin: (2, 2), (0, -2), (-2, 0), .blue)
+        #expect(mirrored == (try expectedImage(width: 4, height: 4) { x, y in (1...2).contains(x) && (1...2).contains(y) ? .blue : nil }))
     }
 
     @Test func `E-CORPUS-1 numbers render distinctly from 0 to 9 and with several digits`() throws {
