@@ -344,7 +344,9 @@ Texture rules the code holds:
   before it filters; a linear page's texels are linear light and read back encoded; a straight page is multiplied by
   alpha after sampling, in linear light. The mapping is `TexturePolicy.sampling`, one function. A straight page that
   is filtered still averages the colour of its transparent texels before the multiply (the halo of pitfall 2.3):
-  pages ship premultiplied, with mips averaged in linear light (E-ALPHA-1, E-ALPHA-3).
+  pages ship premultiplied, with mips averaged in linear light and no texel brighter than its quantised coverage
+  (E-ALPHA-1, E-ALPHA-3). The engine does not check a page for that: it is the mip builder's rule (the kit's,
+  offline; in the harness `MipChain`).
 - **The kit's contract for atlases.** Mips are built per region (offline, D6), and a region is aligned to 2^L for
   the levels it should use, on a page whose sides are multiples of 2^L too (levels floor, so on any other page level
   L's grid does not line up); an unaligned region samples level 0 only. A trimmed region's rectangle and offset, and
@@ -421,7 +423,11 @@ Inside `HearthHarness`:
 - **`Corpus/ContainerWriter`** (`KTX2File`, `ASTCBlock`, `MipChain`) and **`Corpus/TextureFixtures`**: synthetic
   containers for the texture tests: every field of a file settable so one fault can be written, ASTC void-extent
   blocks, box and wide-filter mips, the neighbour atlas and the trimmed sheet. Pages are sRGB unless asked and
-  `MipChain` averages colour in linear light for them (bytes for a linear page). The alpha fixtures (`square`,
+  `MipChain` averages colour in linear light for them (bytes for a linear page). It is told what its texels are
+  (`alpha`, premultiplied unless asked): a premultiplied mip texel has its coverage quantised first and its colour
+  held to `MipChain.cap`, what white has at that coverage (`byte(encode(a))` on an sRGB page, the rounding of
+  `RGBA8.premultiplied()`; `a` on a linear one), so no texel carries light at coverage 0 (HE-61, E-ALPHA-3); a
+  straight chain is averaged and left, and level 0 is never rewritten. The alpha fixtures (`square`,
   `building`, `premultiplied`, `alphaPage`) start from straight texels; `alphaPage`'s defaults are the page as it
   ships and each argument breaks one thing for a negative control.
 - **`Footprint`**: the process's `phys_footprint`.

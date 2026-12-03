@@ -160,6 +160,8 @@ public enum ASTCBlock {
 /// make a whole-page box filter exactly that). Colour is averaged in linear light: for an sRGB page the texels
 /// are decoded, averaged and encoded again; for a linear page the bytes are linear light already. Alpha is
 /// coverage and is averaged as it is. Averaging the encoded bytes of an sRGB page darkens every edge (E-ALPHA-3).
+/// A premultiplied texel of a mip is never brighter than its quantised coverage allows (`cap`, HE-61): none
+/// carries light at coverage 0. Level 0 is the caller's and is not rewritten.
 public enum MipChain {
     public enum Filter: Sendable {
         /// The 2x2 average of the level above: stays inside any region aligned to the level.
@@ -216,6 +218,16 @@ public enum MipChain {
                     let total = weight * weight
                     bytes[(y * width + x) * 4 + channel] =
                         decodes ? SRGB.byte(fromLinear: light / Float(total)) : UInt8((sum + total / 2) / total)
+                }
+                // Colour and coverage were rounded each on its own, so light can outlive the coverage that
+                // carried it (white at 1/255 beside three clear texels is byte 3 at coverage 0, which the
+                // premultiplied blend adds as light). Coverage is quantised first and colour held to it.
+                if alpha == .premultiplied {
+                    let texel = (y * width + x) * 4
+                    let limit = cap(coverage: bytes[texel + 3], colorSpace: colorSpace)
+                    for channel in 0..<3 {
+                        bytes[texel + channel] = min(bytes[texel + channel], limit)
+                    }
                 }
             }
         }
