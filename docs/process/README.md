@@ -156,7 +156,13 @@ beside the manifest (`<manifest>.staged.json`: per row id the stored file's hash
 out for), and `rows` reads it from there (HE-81): a row's `sha256` is the report's, so the hash an approval records
 is the hash of the image whose pictures were uploaded. `rows` refuses when the report is missing, when an image is
 no longer those bytes in the checkout (the answer is to stage and upload again, never to run `rows` alone), and
-when the URLs do not fill exactly the staged fields. `stage` refuses a changed reference without its `diff`. The
+when the URLs do not fill exactly the staged fields. `stage` refuses a changed reference without its `diff`.
+The URLs file is bound to the staging its uploads came from (HE-87): the report names a staging run
+(`staging_run`, the hash of what was laid out, so staging the same bytes again is the same run), and the URLs file
+is `{"staging_run": "<the report's>", "<row id>": {"<row field>": "<URL>"}}`. Whoever uploads copies the run from
+the report into the URLs file. `rows` refuses a file without it or with another run's (after a second `stage` the
+first one's URLs show another image), a key that is no row or no URL field, and a URL of the candidate
+(`reference_url`, `reference_light_url`, `render_url`) that is also the URL of an old image. The
 ticket waits in review and the
 loop goes on. A new round replaces the row, with `round` one higher. A headless run has no gallery tools: it leaves
 the staged files and a note in `.build/auto-loop/gallery-outbox/`, and the supervisor uploads and writes the rows

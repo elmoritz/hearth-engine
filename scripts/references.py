@@ -28,17 +28,26 @@ stage   Checks the manifest the loop wrote for a ticket's candidates (a JSON lis
         copied as they are, without a view: nothing here knows whether they hold transparency.
         A reference that changed since REV must name its `diff` (D22 rule 1). The two composites of a view
         must be two files: one file under two names (a link, a name in another case) is refused. A file
-        that is there and cannot be read is refused by name.
+        that is there and cannot be read is refused with its path.
         After the last copy stage writes its plan as the staging report (`hearth.reference-staging/1`)
         beside the manifest: FILE without its extension, plus `.staged.json`. It removes an earlier report
-        first, so a refused stage leaves none.
-rows    Prints the rows to write (a JSON list). FILE of --urls maps a row id to its URLs. A row is always
+        first, before it judges anything, so a refused stage leaves none. The report names the staging
+        run (`staging_run`, HE-87): the hash of what was laid out, per row id the image's path and hash
+        and per row field the hash of the staged file. The same bytes staged again are the same run; any
+        other picture is another.
+rows    Prints the rows to write (a JSON list). FILE of --urls is the URLs of one staging's uploads:
+        `{"staging_run": "<the report's>", "<row id>": {"<row field>": "<https URL>"}}`. A row is always
         `in_review` and never carries a decision field: those are the owner's. Its `sha256` is the stored
         file's hash, never a composite's; a composite URL comes with a `*_label` ("over #1E232B").
         The hash is the staging report's, the one of the image whose pictures were uploaded (HE-81): rows
         refuses when the report beside the manifest is missing, when an image was not staged or is no
         longer those bytes in the checkout (stage again), when the URLs do not fill exactly the fields
         stage laid a file out for, and when the light composite's URL is the dark one's.
+        The URLs are held to the staging they came from (HE-87): rows refuses a URLs file that names no
+        staging run or another than the report's (upload what stage laid out and write the file again,
+        with the report's `staging_run`), a key that is no row of the manifest, a field that is no URL
+        field (`diff_ur1`), and a URL of the candidate (`reference_url`, `reference_light_url`,
+        `render_url`) that is also the URL of an old image.
 decide  Reads the collection's rows (a JSON list as read from the gallery, or the supervisor's export of
         it, an object with that list under `rows`) and acts per ticket:
           approved           every open row is approved for exactly the bytes in this checkout:
@@ -103,6 +112,8 @@ BACKGROUNDS = ("#1E232B", "#F3F2EE")
 VIEW_FIELDS = ("reference_url", "reference_light_url")
 OLD_VIEW_FIELDS = ("old_reference_url", "old_reference_light_url")
 URL_FIELDS = VIEW_FIELDS + ("render_url",) + OLD_VIEW_FIELDS + ("diff_url",)
+# The pictures of the candidate. None of them may be the URL of a picture of the old image (HE-87).
+CANDIDATE_FIELDS = VIEW_FIELDS + ("render_url",)
 DECISION_FIELDS = ("decision_note", "decided_at", "decided_by", "decided_sha256")
 NOTE_LIMIT = 4000
 
@@ -155,7 +166,9 @@ def inside(root, path, top, what="image"):
     if not os.path.realpath(full).startswith(home):
         return "leaves %s" % (top or "the repository")
     if not os.access(full, os.R_OK):
-        return "cannot be read"
+        # With the path: the caller's prefix says which field named the file, and for a composite only its
+        # name in the view, which is not where to look for it (HE-87).
+        return "cannot be read (%s)" % path
     return None
 
 
@@ -525,10 +538,27 @@ def staging_report_path(manifest_path):
     return os.path.splitext(manifest_path)[0] + STAGING_SUFFIX
 
 
+def staging_run(ticket, plan):
+    """The id of one staging: the hash of what was laid out, read back from the staged files.
+
+    Per row id the image's path and hash and, per row field, the hash of the file to upload for it. So the
+    same bytes staged twice, or into another folder, are one run, and any picture that differs is another:
+    a URLs file that names a run names the bytes its URLs must show (HE-87)."""
+    laid = [{"id": e["id"], "path": e["path"], "sha256": e["sha256"],
+             "uploads": {field: sha256_file(staged) for field, staged in e["uploads"].items()}} for e in plan]
+    body = json.dumps({"schema": STAGING_SCHEMA, "ticket": ticket, "entries": laid}, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
 def staging_report(ticket, base, plan):
     """What stage leaves for rows: its plan, which names per row id the stored image's hash and the row
-    fields a file was laid out for."""
-    return {"schema": STAGING_SCHEMA, "ticket": ticket, "base": base, "entries": plan}
+    fields a file was laid out for, and the staging run, which the URLs file of these uploads must name."""
+    return {"schema": STAGING_SCHEMA, "ticket": ticket, "base": base, "staging_run": staging_run(ticket, plan),
+            "entries": plan}
+
+
+def is_run(v):
+    return isinstance(v, str) and SHA256.fullmatch(v) is not None
 
 
 def staged_entries(report):
@@ -537,11 +567,13 @@ def staged_entries(report):
         raise Refused("the staging report is not a %s file" % STAGING_SCHEMA)
     if not isinstance(report.get("entries"), list):
         raise Refused("the staging report lists no entries")
+    if not is_run(report.get("staging_run")):
+        raise Refused("the staging report names no staging run; stage this manifest again")
     out = {}
     for s in report["entries"]:
         if not (isinstance(s, dict) and isinstance(s.get("id"), str) and isinstance(s.get("path"), str)
                 and isinstance(s.get("sha256"), str) and SHA256.fullmatch(s["sha256"])
-                and isinstance(s.get("uploads"), dict)):
+                and isinstance(s.get("uploads"), dict) and all(f in URL_FIELDS for f in s["uploads"])):
             raise Refused("the staging report holds an entry that stage did not write")
         out[s["id"]] = s
     return out
@@ -558,9 +590,21 @@ def rows_for(ticket, rnd, manifest, urls, staged, now, root=ROOT):
         raise Refused("round %d: rounds start at 1" % rnd)
     if not isinstance(urls, dict):
         raise Refused("the urls are not a JSON object keyed by row id")
-    staged = staged_entries(staged)
+    run, staged = staged.get("staging_run") if isinstance(staged, dict) else None, staged_entries(staged)
+    # The URLs are of one staging's uploads, and say which (HE-87): after a second staging under the same row
+    # ids the report and the checkout agree on the new image, and only this holds the first one's URLs off.
+    theirs = urls.get("staging_run")
+    if not is_run(theirs):
+        raise Refused("the urls name no staging run (staging_run, as the staging report names it)")
+    if theirs != run:
+        raise Refused("the urls are of staging run %s, and this manifest was staged as run %s; "
+                      "upload what stage laid out and write the URLs again" % (theirs, run))
+    entries = manifest_entries(manifest, ticket, root)
+    for key in urls:
+        if key != "staging_run" and key not in [e["id"] for e in entries]:
+            raise Refused("the urls hold %s, which is no row of this manifest" % one_line(key))
     rows = []
-    for e in manifest_entries(manifest, ticket, root):
+    for e in entries:
         s = staged.get(e["id"])
         if s is None:
             raise Refused("%s: not in the staging report; stage this manifest again" % e["id"])
@@ -576,6 +620,11 @@ def rows_for(ticket, rnd, manifest, urls, staged, now, root=ROOT):
                "path": e["path"], "sha256": s["sha256"], "intent": e["intent"], "submitted_at": now}
         if "gates" in e:
             row["gates"] = e["gates"]
+        # A key that is no URL field is a field misspelt (`diff_ur1`) or one that is not the loop's to write;
+        # dropped, the row would go out without that picture (HE-87).
+        for field in mine:
+            if field not in URL_FIELDS:
+                raise Refused("%s: %s is not a row field a URL fills" % (e["id"], one_line(field)))
         for field in URL_FIELDS:
             u = mine.get(field)
             if u is None:
@@ -587,6 +636,12 @@ def rows_for(ticket, rnd, manifest, urls, staged, now, root=ROOT):
             raise Refused("%s: no reference_url" % e["id"])
         label_row(row, e["view"], VIEW_FIELDS)
         label_row(row, e.get("old_view"), OLD_VIEW_FIELDS)
+        # The candidate under the URL of the old image is the old image shown as the candidate, with the
+        # approval recorded for the new hash (HE-87). The render is a picture of the candidate too.
+        for candidate in CANDIDATE_FIELDS:
+            for old in OLD_VIEW_FIELDS:
+                if candidate in row and old in row and row[candidate] == row[old]:
+                    raise Refused("%s: %s and %s are one URL" % (e["id"], candidate, old))
         for field in URL_FIELDS:
             if field in s["uploads"] and field not in row:
                 raise Refused("%s: %s was staged and has no URL" % (e["id"], field))
@@ -633,14 +688,16 @@ def main(args, root=ROOT):
     except SystemExit as x:
         return 2 if x.code else 0
     try:
-        if a.command != "decide" and a.ticket < 1:
-            raise Refused("ticket %d: tickets start at 1" % a.ticket)
         if a.command == "stage":
-            # The report goes first and comes back last: a stage that is refused, or fails at a copy, leaves
-            # none, so rows never pairs this manifest with what an earlier staging of it uploaded.
+            # The report goes first and comes back last: a stage that is refused, for whatever reason and
+            # before anything is judged (HE-87), or fails at a copy, leaves none, so rows never pairs this
+            # manifest with what an earlier staging of it uploaded.
             report = staging_report_path(a.manifest)
             with contextlib.suppress(FileNotFoundError):
                 os.remove(report)
+        if a.command != "decide" and a.ticket < 1:
+            raise Refused("ticket %d: tickets start at 1" % a.ticket)
+        if a.command == "stage":
             result = stage(a.ticket, a.base, load(a.manifest), a.out, root)
             with open(report, "w", encoding="utf-8") as f:
                 f.write(json.dumps(staging_report(a.ticket, a.base, result), indent=2, sort_keys=True,
@@ -1533,9 +1590,6 @@ def self_test():
             with open(report_file, encoding="utf-8") as f:
                 return json.load(f).get("staging_run")
 
-        def is_run(v):
-            return isinstance(v, str) and SHA256.fullmatch(v) is not None
-
         # HE-87, the case the ticket names: image A is staged and uploaded, then image B is staged under the
         # same row id. The report and the checkout agree on B, so nothing above refuses the URLs file of A's
         # uploads: the owner would be shown A and the approval recorded for B. The URLs file names its run.
@@ -1647,7 +1701,7 @@ def self_test():
               and rows_with(report(), diff_url=link) == unstaged % "diff_url"
               and rows_with(report(uploads={})) == unstaged % "reference_url"
               and rows_with(report(uploads={"render_url": "staged"}), render_url=link) == unstaged % "reference_url"
-              and rows_for(7, 1, [new_entry], {nid: {"reference_url": link}}, report(), "t", root)[0]["render_url"] == link)
+              and rows_for(7, 1, [new_entry], of_run({nid: {"reference_url": link}}), report(), "t", root)[0]["render_url"] == link)
         # A changed reference: stage laid out its old image and its diff, so its row carries both (D22 rule 1).
         staged_changed = {"schema": STAGING_SCHEMA, "staging_run": run_id, "entries": [left["entries"][0]]}
         its_urls = {f: "https://example.invalid/%s" % f for f in left["entries"][0]["uploads"]}
