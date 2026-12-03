@@ -648,6 +648,15 @@ import Testing
         #expect(try stage().output == "references: manifest entry 0: old_view: made for another image (reference_sha256)\n")
 
         entry["old_view"] = "\(ReferenceStore.viewFolder)/\(base.view.lastPathComponent)"
+        // A changed reference goes to the owner with its diff (D22 rule 1, HE-81): without one nothing is staged.
+        let undiffed = try stage()
+        #expect(undiffed.code == 2)
+        #expect(undiffed.output == "references: manifest entry 0: diff: a changed reference names no diff (D22 rule 1)\n")
+        #expect(!FileManager.default.fileExists(atPath: staged.path))
+
+        // The diff is uploaded as it is; any picture stands in for one here.
+        try checkout.write(".build/diff.png", Data(PNGEncoder.encode(new.composited(over: ReviewBackground.dark.color))))
+        entry["diff"] = ".build/diff.png"
         let result = try stage()
         #expect(result.code == 0, "\(result.output)")
         let plan = try #require(try JSONSerialization.jsonObject(with: Data(result.output.utf8)) as? [[String: Any]])
@@ -655,7 +664,7 @@ import Testing
         #expect(plan[0]["changed"] as? Bool == true)
         #expect(plan[0]["sha256"] as? String == second.sha256 && second.sha256 != first.sha256)
         let uploads = try #require(plan[0]["uploads"] as? [String: String])
-        #expect(uploads.keys.sorted() == ["old_reference_light_url", "old_reference_url", "reference_light_url", "reference_url"])
+        #expect(uploads.keys.sorted() == ["diff_url", "old_reference_light_url", "old_reference_url", "reference_light_url", "reference_url"])
         func picture(_ field: String) throws -> PixelImage {
             try PNGDecoder.decode([UInt8](try Data(contentsOf: URL(fileURLWithPath: try #require(uploads[field])))))
         }

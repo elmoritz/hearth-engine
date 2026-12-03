@@ -1539,6 +1539,17 @@ def self_test():
         check("E-GOLD-7 stage: a stage refused after a good one takes the good one's report away, and rows then exits 2",
               again_there and code == 2 and not os.path.exists(report_file) and cli(rows_args, root)[0] == 2
               and said[-1].strip() == "references: %s: no staging report (stage writes it beside the manifest)" % report_file)
+        with open(report_file, "w", encoding="utf-8") as f:
+            f.write("{")
+        code, out = cli(rows_args, root)
+        torn = "%d %s%s" % (code, out, said[-1])
+        with open(report_file, "w", encoding="utf-8") as f:
+            f.write("[]")
+        code, out = cli(rows_args, root)
+        check("E-GOLD-7 rows: a staging report that is not JSON, or not a report, exits 2 with the reason",
+              torn.startswith("2 references: %s: " % report_file)
+              and "%d %s%s" % (code, out, said[-1].strip()) == "2 references: " + not_report)
+        os.remove(report_file)
         check("the self-test left no record in its repository", no_records())
 
     failed = [n for n, ok in checks if not ok]

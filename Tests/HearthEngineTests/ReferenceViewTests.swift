@@ -427,6 +427,8 @@ import Testing
         let result = try checkout.references(["stage", "--ticket", "7", "--base", "main", "--manifest", manifest.path, "--out", staged.path])
 
         #expect(result.code == 0, "\(result.output)")
+        // The staging report `rows` takes its hashes from (HE-81) lies beside the manifest.
+        #expect(FileManager.default.fileExists(atPath: checkout.root.appendingPathComponent(".build/manifest.staged.json").path))
         let plan = try #require(try JSONSerialization.jsonObject(with: Data(result.output.utf8)) as? [[String: Any]])
         try #require(plan.count == 2)
         #expect(plan.map { $0["id"] as? String } == ["HE-7-E-ALPHA-1-edge", "HE-7-E-ALPHA-1-solid"])
