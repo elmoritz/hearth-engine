@@ -154,6 +154,15 @@ nothing is duplicated; the viewer shows kit art by opening those scenes. Amends 
 is rewritten; kit-specific rules (E-XF-5, the woodlot numbers of E-XF-3, kit names in E-BLEND-4 and E-XF-4) move
 to the consumer suite or the art tier.
 
+**D21 amendment (owner, 2026-12-02): the oracle tier before the consumer's adapter exists.** Until IdleVillage has
+an engine adapter that exports scene files (C-EXPORT-1), the art tier's oracle part is built here from the kit's
+pinned corpus export: the kit's rendered PNGs (each asset's `sprite.png`, layer PNGs where an oracle scene needs
+them) are converted into engine texture containers by the harness's own container writer, and the three oracle
+scenes (two buildings, three tiles, one glow) are written by hand as scene files; Blender's own render in the
+export is the reference. No engine source or test reads a kit manifest (E-CORPUS-2 holds): positions, layer order
+and blend modes are read once by the person or agent authoring the scenes and written into them. The full art tier
+of K-CORPUS-1 follows when the adapter exists, and replaces these scenes.
+
 **D22. Agents work through a headless harness, and proof has rules.** A command-line harness on the engine library
 renders a scene file at a given time, answers pick queries, reads back pixels and regions, diffs images and runs
 catalogue ids. Each run emits: a PNG; a frame report in JSON; an id map (the topmost drawable per pixel); a
