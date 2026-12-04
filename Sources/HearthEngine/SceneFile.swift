@@ -55,8 +55,10 @@ public struct SceneFile: Sendable, Hashable {
     /// version 6 adds a frame's `projection` and a sprite's `grid` point (HE-22) and lets an order's `depth` be
     /// `null`, the projection's depth of the grid point. A frame of version 5 has no projection, its sprites no
     /// grid point, and every order key a depth; version 7 adds a frame's `tiles` (`FrameDescription.tiles`, HE-7)
-    /// to version 6, whose frames read as they did: no tile.
-    public static let version = 7
+    /// to version 6, whose frames read as they did: no tile; version 8 adds a frame's `camera`
+    /// (`FrameDescription.camera`, HE-8) and a sprite's `space` to version 7, whose frames read as they did: no
+    /// camera, every sprite in the world.
+    public static let version = 8
     /// The versions this build reads (E-SER-2). Each has a fixture in the tests that must keep decoding.
     /// Colour bytes are read as written in every version and mean what an `RGBA8` means today: a file written
     /// before HE-3 is not converted on read (Decisions D18 amendment, E-SER-4).
@@ -179,6 +181,16 @@ extension Quad.Blend {
     }
 }
 
+extension Sprite.Space {
+    /// The spelling in a scene file.
+    var sceneName: String {
+        switch self {
+        case .world: "world"
+        case .screen: "screen"
+        }
+    }
+}
+
 extension SpriteLayer.Kind {
     /// The spelling in a scene file.
     var sceneName: String {
@@ -209,12 +221,22 @@ enum SceneFileCodec {
                 "height": .int(view.target.height),
             ]),
             "frame": .object([
+                "camera": view.frame.camera.map(encode) ?? .null,
                 "clearColor": encode(view.frame.clearColor),
                 "projection": view.frame.projection.map(encode) ?? .null,
                 "quads": .array(view.frame.quads.map(encode)),
                 "sprites": .array(view.frame.sprites.map(encode)),
                 "tiles": .array(view.frame.tiles.map(encode)),
             ]),
+        ])
+    }
+
+    /// A camera: its scale, its translation as `[x, y]` and the display's pixels per point. `Double`s, written
+    /// whole and never narrowed.
+    static func encode(_ camera: Camera) -> SceneJSON {
+        .object([
+            "pixelsPerPoint": .double(camera.pixelsPerPoint), "scale": .double(camera.scale),
+            "translation": .array([.double(camera.translation.x), .double(camera.translation.y)]),
         ])
     }
 
@@ -302,6 +324,7 @@ enum SceneFileCodec {
             "inserts": .array(sprite.inserts.map { .object(["layer": encode($0.layer), "slot": .string($0.slot)]) }),
             "mode": mode,
             "rect": encode(sprite.rect),
+            "space": .string(sprite.space.sceneName),
             "stack": .array(sprite.stack.map { element in
                 switch element {
                 case .layer(let layer): .object(["layer": encode(layer)])
@@ -390,7 +413,17 @@ enum SceneFileCodec {
         // A frame of version 6 or earlier has no tiles.
         let tiled = version >= 7
         if tiled { frameKeys.insert("tiles") }
+        // A frame of version 7 or earlier has no camera.
+        let filmed = version >= 8
+        if filmed { frameKeys.insert("camera") }
         let frame = try members.value("frame").members(exactly: frameKeys)
+        var camera: Camera?
+        if filmed {
+            let cameraValue = try frame.value("camera")
+            if !cameraValue.isNull {
+                camera = try decodeCamera(cameraValue)
+            }
+        }
         var projection: GridProjection?
         if onGrid {
             let projectionValue = try frame.value("projection")
@@ -419,7 +452,24 @@ enum SceneFileCodec {
             target: RenderTarget(width: try target.value("width").int(), height: try target.value("height").int(), format: format),
             frame: FrameDescription(
                 clearColor: try decodeColor(try frame.value("clearColor")), quads: quads, sprites: sprites, projection: projection,
-                tiles: tiles))
+                tiles: tiles, camera: camera))
+    }
+
+    /// A camera is read as it is written and then held to the engine's own rules: one the engine would refuse
+    /// (a scale of 0) is refused here, at its path.
+    private static func decodeCamera(_ value: SceneValue) throws(EngineError) -> Camera {
+        let members = try value.members(exactly: ["pixelsPerPoint", "scale", "translation"])
+        let translationValue = try members.value("translation")
+        let translation = try translationValue.elements()
+        guard translation.count == 2 else { throw translationValue.failure("expected x and y") }
+        let scale = try members.value("scale").double()
+        let point = ViewPoint(x: try translation[0].double(), y: try translation[1].double())
+        let pixelsPerPoint = try members.value("pixelsPerPoint").double()
+        do throws(EngineError) {
+            return try Camera(scale: scale, translation: point, pixelsPerPoint: pixelsPerPoint)
+        } catch {
+            throw value.failure("\(error)")
+        }
     }
 
     private static func decodeTile(_ value: SceneValue, version: Int) throws(EngineError) -> Tile {
@@ -493,7 +543,14 @@ enum SceneFileCodec {
         // A sprite of version 5 or earlier has no grid point, and its order key always a depth.
         let onGrid = version >= 6
         if onGrid { keys.insert("grid") }
+        // A sprite of version 7 or earlier is in the world, and says so by not having the key.
+        let spaced = version >= 8
+        if spaced { keys.insert("space") }
         let members = try value.members(exactly: keys)
+        var space = Sprite.Space.world
+        if spaced {
+            space = try SceneSpelling.named(try members.value("space"), "space") { (space: Sprite.Space) in space.sceneName }
+        }
         var order: SpriteOrder?
         if ordered {
             let orderValue = try members.value("order")
@@ -549,7 +606,8 @@ enum SceneFileCodec {
         return Sprite(
             rect: try decodeRect(try members.value("rect")), stack: stack, inserts: inserts,
             tint: try decodeColor(try members.value("tint")), alpha: try members.value("alpha").float(),
-            mode: try decodeMode(try members.value("mode")), canvas: canvas, mirrorAxis: mirrorAxis, order: order, grid: grid)
+            mode: try decodeMode(try members.value("mode")), canvas: canvas, mirrorAxis: mirrorAxis, order: order, grid: grid,
+            space: space)
     }
 
     private static func decodeLayer(_ value: SceneValue, version: Int) throws(EngineError) -> SpriteLayer {

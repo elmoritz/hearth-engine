@@ -1,10 +1,11 @@
 {
   "format": "hearth-scene",
   "layers": [],
-  "version": 7,
+  "version": 8,
   "views": [
     {
       "frame": {
+        "camera": null,
         "clearColor": [0, 0, 0, 0],
         "projection": null,
         "quads": [],
@@ -20,6 +21,7 @@
             },
             "order": null,
             "rect": {"height": 1024, "width": 512, "x": 0, "y": 0},
+            "space": "world",
             "stack": [
               {
                 "layer": {

@@ -79,10 +79,33 @@ import Testing
     /// holds spelled as it was. A frame of version 1 or 2 gains its empty list of sprites after its quads; a
     /// sprite of version 3 gains what version 4 says of it: no canvas, no mirror axis, every layer at rest.
     static func asCurrent(_ text: String, from version: Int) -> String {
-        // Whatever the version, a frame gains what version 7 says of it: no tiles, after its sprites.
+        // A frame of version 7 or earlier gains what version 8 says of it, no camera, before its clear colour,
+        // and a sprite its space, the world, after its rectangle. A quad's rectangle is its last key and has
+        // no comma; a sprite's is followed by its stack.
+        asVersion7(text, from: version).split(separator: "\n", omittingEmptySubsequences: false)
+            .map { line -> String in
+                if version >= 8 {
+                    return String(line)
+                }
+                let indent = String(line.prefix { $0 == " " })
+                let content = line.dropFirst(indent.count)
+                if content.hasPrefix("\"clearColor\": ") {
+                    return "\(indent)\"camera\": null,\n\(line)"
+                }
+                return content.hasPrefix("\"rect\": ") && content.hasSuffix(",") ? "\(line)\n\(indent)\"space\": \"world\"," : String(line)
+            }
+            .joined(separator: "\n")
+    }
+
+    /// `asCurrent` up to what version 7 said, under the current version's number.
+    static func asVersion7(_ text: String, from version: Int) -> String {
+        // A frame of version 6 or earlier gains what version 7 says of it: no tiles, after its sprites.
         asVersion6(text, from: version).split(separator: "\n", omittingEmptySubsequences: false)
             .map { line -> String in
-                line == "        ]" || line == "        \"sprites\": []" ? line + ",\n        \"tiles\": []" : String(line)
+                if version >= 7 {
+                    return String(line)
+                }
+                return line == "        ]" || line == "        \"sprites\": []" ? line + ",\n        \"tiles\": []" : String(line)
             }
             .joined(separator: "\n")
     }
@@ -577,7 +600,7 @@ import Testing
             #expect(try Self.encode(decoded) == bytes)
         }
         #expect(String(decoding: try Self.encode(SceneFile()), as: UTF8.self)
-            == "{\n  \"format\": \"hearth-scene\",\n  \"layers\": [],\n  \"version\": 7,\n  \"views\": []\n}\n")
+            == "{\n  \"format\": \"hearth-scene\",\n  \"layers\": [],\n  \"version\": 8,\n  \"views\": []\n}\n")
     }
 
     @Test func `E-SER-1 1000 seeded corruptions throw a typed error or decode`() throws {
@@ -839,8 +862,13 @@ import Testing
         let bytes = try Self.fixture(version: 7)
         let scene = try Self.decode(bytes)
         #expect(scene == Self.fixtureSceneV7)
-        #expect(String(decoding: try Self.encode(scene), as: UTF8.self) == String(decoding: bytes, as: UTF8.self))
-        #expect(try Self.encode(Self.fixtureSceneV7) == bytes)
+        // Written back as the current version, with everything version 7 holds spelled the same way.
+        let current = Self.asCurrent(String(decoding: bytes, as: UTF8.self), from: 7)
+        #expect(String(decoding: try Self.encode(scene), as: UTF8.self) == current)
+        #expect(String(decoding: try Self.encode(Self.fixtureSceneV7), as: UTF8.self) == current)
+        #expect(try Self.decode(current) == scene)
+        // A frame of version 7 has no camera, and its sprites are in the world.
+        #expect(scene.views.allSatisfy { $0.frame.camera == nil && $0.frame.sprites.allSatisfy { $0.space == .world } })
         let frame = try #require(scene.view(named: "main")).frame
         #expect(frame.tiles.map(\.at) == [LatticePoint(i: 0, j: 0), LatticePoint(i: 1, j: -2)])
         #expect(frame.tiles[0] == Tile(at: LatticePoint(i: 0, j: 0), fill: .color(RGBA8(128, 128, 128, 255))))
@@ -858,6 +886,166 @@ import Testing
         for (index, expected) in known.enumerated() {
             #expect(try Self.decode(try Self.fixture(version: index + 1)) == expected, "version \(index + 1)")
         }
+    }
+
+    /// The version 8 fixture: version 7's scene under a camera at @3x, its second sprite in screen space.
+    static let fixtureSceneV8: SceneFile = {
+        var scene = fixtureSceneV7
+        scene.views[0].frame.camera = try? Camera(scale: 1.5, translation: ViewPoint(x: 12.25, y: -3), pixelsPerPoint: 3)
+        scene.views[0].frame.sprites[1].space = .screen
+        return scene
+    }()
+
+    @Test func `E-SER-2 the version 8 fixture decodes and versions 1 to 7 read as they did`() throws {
+        let bytes = try Self.fixture(version: 8)
+        let scene = try Self.decode(bytes)
+        #expect(scene == Self.fixtureSceneV8)
+        #expect(String(decoding: try Self.encode(scene), as: UTF8.self) == String(decoding: bytes, as: UTF8.self))
+        #expect(try Self.encode(Self.fixtureSceneV8) == bytes)
+        let frame = try #require(scene.view(named: "main")).frame
+        let camera = try #require(frame.camera)
+        #expect(camera.scale == 1.5 && camera.translation == ViewPoint(x: 12.25, y: -3) && camera.pixelsPerPoint == 3)
+        #expect(frame.sprites.map(\.space) == [.world, .screen, .world])
+        #expect(scene.view(named: "minimap")?.frame.camera == nil)
+        // It differs from version 7's scene in what version 8 added and in nothing else.
+        var plain = scene
+        plain.views[0].frame.camera = nil
+        plain.views[0].frame.sprites[1].space = .world
+        #expect(plain == Self.fixtureSceneV7 && scene != Self.fixtureSceneV7)
+        // Versions 1 to 7 decode to the scenes they always did.
+        let known = [
+            Self.fixtureScene, Self.fixtureSceneV2, Self.fixtureSceneV3, Self.fixtureSceneV4, Self.fixtureSceneV5, Self.fixtureSceneV6,
+            Self.fixtureSceneV7,
+        ]
+        for (index, expected) in known.enumerated() {
+            #expect(try Self.decode(try Self.fixture(version: index + 1)) == expected, "version \(index + 1)")
+        }
+    }
+
+    static func cameraBits(_ scene: SceneFile) -> [UInt64] {
+        scene.views.flatMap { view -> [UInt64] in
+            guard let camera = view.frame.camera else { return [] }
+            return [camera.scale, camera.translation.x, camera.translation.y, camera.pixelsPerPoint].map(\.bitPattern)
+        }
+    }
+
+    @Test func `E-SER-1 a camera and a sprite's space round-trip byte for byte`() throws {
+        var random = SplitMix64(seed: 0x5E50_0008)
+        var cameras = 0, screens = 0
+        for _ in 0..<1000 {
+            var scene = Self.poseBaseScene
+            if random.next() % 4 != 0 {
+                // Any camera the engine holds: scales across the whole range that inverts, translations of any size.
+                let scale = exp(Double.random(in: -300...300, using: &random))
+                let display = [1, 2, 3, 2.625, exp(Double.random(in: -300...300, using: &random))][Int(random.next() % 5)]
+                guard let camera = try? Camera(
+                    scale: scale, translation: ViewPoint(x: Self.randomDouble(&random), y: Self.randomDouble(&random)),
+                    pixelsPerPoint: display)
+                else { continue }
+                scene.views[0].frame.camera = camera
+                cameras += 1
+            }
+            if random.next() % 2 == 0 {
+                scene.views[0].frame.sprites[0].space = .screen
+                screens += 1
+            }
+            let bytes = try Self.encode(scene)
+            let decoded = try Self.decode(bytes)
+            #expect(decoded == scene)
+            #expect(try Self.encode(decoded) == bytes)
+            #expect(Self.cameraBits(decoded) == Self.cameraBits(scene))
+        }
+        #expect(cameras > 500 && screens > 300)
+        // The spelling: the numbers by key, the translation as a pair, a space by name, null for no camera.
+        var scene = Self.poseBaseScene
+        scene.views[0].frame.camera = try Camera(scale: 0.75, translation: ViewPoint(x: -0.0, y: 0.1), pixelsPerPoint: 3)
+        scene.views[0].frame.sprites[0].space = .screen
+        let text = String(decoding: try Self.encode(scene), as: UTF8.self)
+        #expect(text.contains("\"camera\": {\n          \"pixelsPerPoint\": 3,\n          \"scale\": 0.75,\n          \"translation\": [-0, 0.1]\n        },\n        \"clearColor\""))
+        #expect(text.contains("},\n            \"space\": \"screen\",\n            \"stack\": ["))
+        #expect(try Self.decode(text) == scene)
+        scene.views[0].frame.camera = nil
+        scene.views[0].frame.sprites[0].space = .world
+        let plain = String(decoding: try Self.encode(scene), as: UTF8.self)
+        #expect(plain.contains("\"camera\": null,\n        \"clearColor\"") && plain.contains("\"space\": \"world\",\n"))
+        // A scene file holds a screen sprite with a grid point as it is: the refusal is the renderer's.
+        scene.views[0].frame.sprites[0].space = .screen
+        scene.views[0].frame.sprites[0].grid = GridPoint(i: 1, j: 2)
+        #expect(try Self.decode(try Self.encode(scene)) == scene)
+        #expect(Sprite.Space.allCases.map(\.sceneName) == ["world", "screen"])
+    }
+
+    static let cameraText = "{\"pixelsPerPoint\": 3, \"scale\": 1.5, \"translation\": [12.25, -3]}"
+
+    /// `tileBase` as a version-8 file: under a camera, its sprite in screen space.
+    static let cameraBase = tileBase.replacingOccurrences(of: "\"version\": 7", with: "\"version\": 8")
+        .replacingOccurrences(of: "\"clearColor\": [1, 2, 3, 4], ", with: "\"camera\": \(cameraText), \"clearColor\": [1, 2, 3, 4], ")
+        .replacingOccurrences(of: "\"canvas\": {\"height\": 6, \"width\": 8}, ", with: "\"canvas\": {\"height\": 6, \"width\": 8}, \"space\": \"screen\", ")
+
+    @Test func `E-SER-2 a camera or a space with a missing, unknown or malformed key is refused`() throws {
+        let frame = "views[0].frame", sprite = "views[0].frame.sprites[0]"
+        #expect(Self.cameraBase.contains(Self.cameraText) && Self.cameraBase.contains("\"space\": \"screen\"") && Self.cameraBase.contains("\"version\": 8"))
+        var expected = try Self.decode(Self.tileBase)
+        expected.views[0].frame.camera = try Camera(scale: 1.5, translation: ViewPoint(x: 12.25, y: -3), pixelsPerPoint: 3)
+        expected.views[0].frame.sprites[0].space = .screen
+        #expect(try Self.decode(Self.cameraBase) == expected)
+        func camera(_ text: String) -> EngineError? {
+            Self.failure(Self.cameraBase.replacingOccurrences(of: Self.cameraText, with: text))
+        }
+        func edited(_ from: String, _ to: String) -> EngineError? {
+            #expect(Self.cameraText.contains(from), "\(from)")
+            return camera(Self.cameraText.replacingOccurrences(of: from, with: to))
+        }
+        func space(_ text: String) -> EngineError? {
+            Self.failure(Self.cameraBase.replacingOccurrences(of: "\"space\": \"screen\"", with: "\"space\": \(text)"))
+        }
+        // Absent is said as null.
+        expected.views[0].frame.camera = nil
+        #expect(try Self.decode(Self.cameraBase.replacingOccurrences(of: Self.cameraText, with: "null")) == expected)
+        expected.views[0].frame.sprites[0].space = .world
+        #expect(try Self.decode(Self.cameraBase.replacingOccurrences(of: Self.cameraText, with: "null").replacingOccurrences(of: "\"space\": \"screen\"", with: "\"space\": \"world\"")) == expected)
+        // Every key of a camera, missing and unknown.
+        let pairs = [("pixelsPerPoint", "3"), ("scale", "1.5"), ("translation", "[12.25, -3]")]
+        for (key, _) in pairs {
+            let missing = "{" + pairs.filter { $0.0 != key }.map { "\"\($0.0)\": \($0.1)" }.joined(separator: ", ") + "}"
+            #expect(camera(missing) == .invalidSceneFile(path: "\(frame).camera.\(key)", reason: "missing"), "\(key)")
+        }
+        #expect(edited("\"scale\": 1.5", "\"scale\": 1.5, \"zoom\": 2") == .invalidSceneFile(path: "\(frame).camera.zoom", reason: "unknown key"))
+        // The numbers.
+        for (key, value) in pairs.prefix(2) {
+            for spelled in ["\"1\"", "null", "[1]", "1e999", "true"] {
+                #expect(Self.path(of: edited("\"\(key)\": \(value)", "\"\(key)\": \(spelled)")) == "\(frame).camera.\(key)", "\(key) \(spelled)")
+            }
+        }
+        // A translation is two numbers.
+        for spelled in ["[1]", "[1, 2, 3]", "[]"] {
+            #expect(edited("[12.25, -3]", spelled) == .invalidSceneFile(path: "\(frame).camera.translation", reason: "expected x and y"), "\(spelled)")
+        }
+        #expect(Self.path(of: edited("[12.25, -3]", "7")) == "\(frame).camera.translation")
+        #expect(Self.path(of: edited("[12.25, -3]", "[\"a\", 1]")) == "\(frame).camera.translation[0]")
+        #expect(Self.path(of: edited("[12.25, -3]", "[1, null]")) == "\(frame).camera.translation[1]")
+        #expect(Self.path(of: edited("[12.25, -3]", "[1e999, 1]")) == "\(frame).camera.translation[0]")
+        // A camera the engine refuses is refused where the file holds it, with the engine's reason.
+        #expect(edited("\"scale\": 1.5", "\"scale\": 0") == .invalidSceneFile(path: "\(frame).camera", reason: "invalid camera: its scale is not positive or has no inverse"))
+        #expect(edited("\"scale\": 1.5", "\"scale\": -1.5") == .invalidSceneFile(path: "\(frame).camera", reason: "invalid camera: its scale is not positive or has no inverse"))
+        #expect(edited("\"pixelsPerPoint\": 3", "\"pixelsPerPoint\": 0") == .invalidSceneFile(path: "\(frame).camera", reason: "invalid camera: its pixelsPerPoint is not positive or has no inverse"))
+        #expect(edited("\"pixelsPerPoint\": 3", "\"pixelsPerPoint\": 1e300") == nil)
+        #expect(edited("\"pixelsPerPoint\": 3, \"scale\": 1.5", "\"pixelsPerPoint\": 1e300, \"scale\": 1e300") == .invalidSceneFile(path: "\(frame).camera", reason: "invalid camera: its scale * pixelsPerPoint is not positive or has no inverse"))
+        #expect(Self.path(of: camera("7")) == "\(frame).camera" && Self.path(of: camera("[]")) == "\(frame).camera")
+        // A space is one of two names.
+        #expect(space("\"hud\"") == .invalidSceneFile(path: "\(sprite).space", reason: "unknown space \"hud\""))
+        #expect(space("\"World\"") == .invalidSceneFile(path: "\(sprite).space", reason: "unknown space \"World\""))
+        for spelled in ["null", "1", "true", "[\"screen\"]", "{}"] {
+            #expect(Self.path(of: space(spelled)) == "\(sprite).space", "\(spelled)")
+        }
+        // Version 8 always says both, if only that there is no camera; version 7 never does.
+        #expect(Self.failure(Self.cameraBase.replacingOccurrences(of: "\"camera\": \(Self.cameraText), ", with: "")) == .invalidSceneFile(path: "\(frame).camera", reason: "missing"))
+        #expect(Self.failure(Self.cameraBase.replacingOccurrences(of: "\"space\": \"screen\", ", with: "")) == .invalidSceneFile(path: "\(sprite).space", reason: "missing"))
+        let asSeven = Self.cameraBase.replacingOccurrences(of: "\"version\": 8", with: "\"version\": 7")
+        #expect(Self.failure(asSeven) == .invalidSceneFile(path: "\(frame).camera", reason: "unknown key"))
+        #expect(Self.failure(asSeven.replacingOccurrences(of: "\"camera\": \(Self.cameraText), ", with: "")) == .invalidSceneFile(path: "\(sprite).space", reason: "unknown key"))
+        #expect(try Self.decode(Self.tileBase).views[0].frame.camera == nil)
+        #expect(try Self.decode(Self.tileBase).views[0].frame.sprites.allSatisfy { $0.space == .world })
     }
 
     static func randomTile(_ random: inout SplitMix64) -> Tile {
@@ -1573,7 +1761,7 @@ import Testing
     }
 
     @Test func `E-SER-2 a fixture exists for every supported version`() throws {
-        #expect(SceneFile.version == 7 && SceneFile.supportedVersions == 1...7)
+        #expect(SceneFile.version == 8 && SceneFile.supportedVersions == 1...8)
         #expect(SceneFile.supportedVersions.upperBound == SceneFile.version)
         for version in SceneFile.supportedVersions {
             let bytes = try Self.fixture(version: version)
@@ -1586,7 +1774,7 @@ import Testing
     }
 
     @Test func `E-SER-2 an unknown version throws unsupportedSceneVersion`() {
-        for version in [0, -1, 8, 999, Int.max, Int.min] {
+        for version in [0, -1, 9, 999, Int.max, Int.min] {
             let text = Self.base.replacingOccurrences(of: "\"version\": 1", with: "\"version\": \(version)")
             #expect(Self.failure(text) == .unsupportedSceneVersion(version))
         }
@@ -1602,13 +1790,13 @@ import Testing
     }
 
     @Test func `E-SER-2 the version is read before the body`() {
-        let newer = Self.base.replacingOccurrences(of: "\"version\": 1", with: "\"version\": 8")
+        let newer = Self.base.replacingOccurrences(of: "\"version\": 1", with: "\"version\": 9")
             .replacingOccurrences(of: "\"layers\": [{\"name\": \"a\"}]", with: "\"layers\": 7, \"tiles\": {}")
-        #expect(Self.failure(newer) == .unsupportedSceneVersion(8))
+        #expect(Self.failure(newer) == .unsupportedSceneVersion(9))
         #expect(Self.path(of: Self.failure(newer.replacingOccurrences(of: "\"hearth-scene\"", with: "\"other\""))) == "format")
         #expect(Self.failure(newer.replacingOccurrences(of: "\"format\": \"hearth-scene\", ", with: ""))
             == .invalidSceneFile(path: "format", reason: "missing"))
-        #expect(Self.failure("{\"version\": 8, \"format\": \"hearth-scene\"}") == .unsupportedSceneVersion(8))
+        #expect(Self.failure("{\"version\": 9, \"format\": \"hearth-scene\"}") == .unsupportedSceneVersion(9))
     }
 
     @Test func `E-SER-2 error descriptions name the version and the path`() {
@@ -1900,14 +2088,16 @@ import Testing
     @Test func `E-SER-4 the blend fixture is refused under an unknown version or with a colour byte out of range`() throws {
         let text = String(decoding: try Self.blendFixture(), as: UTF8.self)
         #expect(Self.failure(text) == nil)
-        for version in [0, 8] {
+        for version in [0, 9] {
             #expect(Self.failure(text.replacingOccurrences(of: "\"version\": 1,", with: "\"version\": \(version),")) == .unsupportedSceneVersion(version))
         }
         // No clamp and no wrap on read, in any version this build reads. From version 3 a frame says what its
         // sprites are; the fixture has none, so versions 3 to 5 spell it the same way. From version 6 a frame
-        // also says it has no projection, and from version 7 that it has no tiles.
+        // also says it has no projection, from version 7 that it has no tiles, and from version 8 that it has
+        // no camera.
         for version in SceneFile.supportedVersions {
-            let shaped = version >= 7 ? Self.asCurrent(text, from: 1) : version == 6 ? Self.asVersion6(text, from: 1) : Self.asVersion5(text, from: 1)
+            let shaped = version >= 8 ? Self.asCurrent(text, from: 1) : version == 7 ? Self.asVersion7(text, from: 1)
+                : version == 6 ? Self.asVersion6(text, from: 1) : Self.asVersion5(text, from: 1)
             let versioned = version >= 3
                 ? shaped.replacingOccurrences(of: "\"version\": \(SceneFile.version),", with: "\"version\": \(version),")
                 : text.replacingOccurrences(of: "\"version\": 1,", with: "\"version\": \(version),")

@@ -1,10 +1,11 @@
 {
   "format": "hearth-scene",
   "layers": [],
-  "version": 7,
+  "version": 8,
   "views": [
     {
       "frame": {
+        "camera": null,
         "clearColor": [0, 0, 0, 0],
         "projection": null,
         "quads": [

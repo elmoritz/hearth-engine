@@ -1,10 +1,11 @@
 {
   "format": "hearth-scene",
   "layers": [],
-  "version": 7,
+  "version": 8,
   "views": [
     {
       "frame": {
+        "camera": null,
         "clearColor": [0, 0, 0, 0],
         "projection": {
           "i": [48, 28],
@@ -31,6 +32,7 @@
             },
             "order": null,
             "rect": {"height": 56, "width": 96, "x": -48, "y": 0},
+            "space": "world",
             "stack": [
               {
                 "layer": {
@@ -56,6 +58,7 @@
             },
             "order": null,
             "rect": {"height": 56, "width": 96, "x": -48, "y": 0},
+            "space": "world",
             "stack": [
               {
                 "layer": {
@@ -81,6 +84,7 @@
             },
             "order": null,
             "rect": {"height": 56, "width": 96, "x": -48, "y": 0},
+            "space": "world",
             "stack": [
               {
                 "layer": {
