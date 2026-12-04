@@ -62,6 +62,11 @@ import Testing
         // The display scale is not part of the map to view points: it is where points become pixels.
         #expect(camera.pixel(of: WorldPoint(x: 3, y: 4)).x == 48 && camera.pixel(of: WorldPoint(x: 3, y: 4)).y == 84)
         #expect(camera.scale == 2 && camera.translation == ViewPoint(x: 10, y: 20) && camera.pixelsPerPoint == 3)
+        // The same camera as a fit, a zoom and a pan; the display scale is 1 unless it is said.
+        #expect(try Camera(fitScale: 0.5, fitPosition: ViewPoint(x: 4, y: 26), zoom: 4, pan: ViewPoint(x: 6, y: -6), pixelsPerPoint: 3) == camera)
+        let unscaled = try Camera(fitScale: 0.5, fitPosition: ViewPoint(x: 4, y: 26), zoom: 4, pan: ViewPoint(x: 6, y: -6))
+        #expect(unscaled.pixelsPerPoint == 1 && unscaled == (try Camera(scale: 2, translation: ViewPoint(x: 10, y: 20))))
+        #expect(unscaled.pixel(of: WorldPoint(x: 3, y: 4)).x == 16 && unscaled.pixel(of: WorldPoint(x: 3, y: 4)).y == 28)
         // The identity.
         let identity = try Camera()
         #expect(identity.scale == 1 && identity.translation == .zero && identity.pixelsPerPoint == 1)
