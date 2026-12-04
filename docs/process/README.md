@@ -109,14 +109,21 @@ running it is `python3 -I scripts/harness.py <arguments of hearth-harness>`, fro
 `diff` and the rest, every argument handed on as written, the output and the exit code the binary's own. The
 built binary is never started by its path or through `env`. The binary must be the gate's own build of the
 sources in the checkout, and the script checks it: the gate's build step records each green build beside the
-binary (its hash, and a digest of every file under `Sources/` with `Package.swift` and `Package.resolved`), and
-the script runs the binary only while that record holds. It refuses, with exit 69 and nothing run, when there is
-no binary, when the binary has no record (a build by hand), when it was built again since (a full run's mutation
-step builds mutants and builds once more at its end), and when a source changed since: an edit, a new or deleted
-file, a commit or a switch that changed one. The record is of content, not of time, so a commit of docs, a commit
-of what was already built and a switch away and back leave the binary current. The answer to every refusal is
-`scripts/gate fast` on the checkout as it is; nothing but the gate's build step writes a record. The one argument
-the script reads itself is `--self-test` alone.
+binary, and the script runs the binary only while that record holds. The record
+(`hearth-harness.gate-build.json`, `hearth.gate-build/1`; `docs/schema/gate-build.md` is its definition) covers
+three things: the binary (its hash); what the binary loads at run time besides itself, which is every file in the
+resource bundles (`*.bundle`) beside it, the engine's shader library and the harness's report schemas among them;
+and what it was built from, every file under `Sources/` with `Package.swift` and `Package.resolved`. The script
+refuses, with exit 69 and nothing run, when the build path cannot be asked (no `swift`, or one that cannot be
+started), when there is no binary, when the binary has no record (a build by hand), when it was built again since
+(a full run's mutation step builds mutants and builds once more at its end), when a bundle beside it is not the
+recorded one (a build that changed only a shader or a schema leaves the binary as it was: a shader mutant of a
+mutation step that was interrupted, whose handler restores the sources and builds nothing; a build by hand of an
+edit that was then taken back), and when a source changed since: an edit, a new or deleted file, a commit or a
+switch that changed one. The record is of content, not of time, so a commit of docs, a commit of what was already
+built and a switch away and back leave the binary current. The answer to every refusal is `scripts/gate fast` on
+the checkout as it is; nothing but the gate's build step writes a record. The one argument the script reads itself
+is `--self-test` alone.
 
 Every run that ran the tests leaves a receipt, `<run>/receipt.json` (E-PROOF-2, HE-28; `docs/schema/receipt.md`):
 the commit, the GPU, the ids passed, skipped and failed, and every stored reference under `Tests/` with its hash
