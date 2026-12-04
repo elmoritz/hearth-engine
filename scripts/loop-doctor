@@ -2,9 +2,22 @@
 """Preflight for /ticket:auto: exercise the loop's plumbing before the first ticket, not an hour into it.
 
   scripts/loop-doctor <milestone>     exit 0 when every check passes, else 1 naming each failed check
+  scripts/loop-doctor --lock [--pid N]     take this checkout's loop lock for the session; exit 0 taken (or held by
+                                           this session already), 1 another live session holds it, 2 no session
+  scripts/loop-doctor --unlock [--pid N]   release it; exit 0 released, stale or absent, 1 it is another live session's
+  scripts/loop-doctor --lock-state [--pid N]   print absent, stale, mine or held and why; exit 1 when held
   scripts/loop-doctor --self-test
 
+The loop lock (HE-63) is .build/auto-loop/loop.lock: `pid=`, `started=` and `command=` of the session that runs
+/ticket:auto in this checkout. Two loops in one checkout switch each other's branch (2026-12-02), so the loop
+takes the lock before it touches git and releases it on every way out. The session is the nearest ancestor of
+the call whose executable is `claude` (a tool call's shell is its child, and its agents share it); --pid names it
+instead. A lock is live while a process with that pid and that start time exists, so a lock nobody released is
+stale as soon as its session is gone, and a pid that was handed to another process does not hold it.
+
 Checks, in order (all run; the report lists every failure):
+  loop-lock     no other live session holds the loop lock; absent, stale and held by this session pass. The
+                doctor only looks: a preflight by hand must not shut a loop out
   tickets-tool  scripts/tickets --sync-tool pins the game's origin/main scripts/tickets after its self-test
                 (HE-9's close hit a 422 that IV-568 had fixed upstream; the local game checkout was 127 behind)
   toolchain     scripts/metal-toolchain: the Metal compiler is installed (run 2 halted on this inside the implementer)
@@ -16,6 +29,8 @@ Checks, in order (all run; the report lists every failure):
 
 GitHub is only read. A write would post an event comment on every run.
 """
+import contextlib
+import fcntl
 import json
 import os
 import re
@@ -25,6 +40,121 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 IMPLEMENTER = ".claude/agents/ticket-implementer.md"
 SETTINGS = ".claude/settings.json"
+LOCK = ".build/auto-loop/loop.lock"
+# The executable of a session: `claude`, a path that ends in it, or a versioned binary below a `claude` folder.
+SESSION = re.compile(r"(^|/)claude(/|$)")
+
+
+def parse_processes(text):
+    """{pid: (parent pid, start time, executable)} from `ps -axo pid=,ppid=,lstart=,comm=`. The start time is
+    five words (`Fri Dec  4 03:04:41 2026`), kept with single spaces; a line that is not such a row is left out."""
+    table = {}
+    for line in text.splitlines():
+        f = line.split(None, 7)
+        if len(f) == 8 and f[0].isdigit() and f[1].isdigit():
+            table[int(f[0])] = (int(f[1]), " ".join(f[2:7]), f[7].strip())
+    return table
+
+
+def processes():
+    """The process table, or None when `ps` did not give one that holds this process."""
+    try:
+        r = subprocess.run(["ps", "-axo", "pid=,ppid=,lstart=,comm="], capture_output=True, text=True, timeout=60,
+                           env=dict(os.environ, LC_ALL="C"))
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    table = parse_processes(r.stdout)
+    return table if os.getpid() in table else None
+
+
+def session_of(pid, table):
+    """The session a process belongs to: `pid` itself or its nearest ancestor whose executable is `claude`, or
+    None when the chain ends (at launchd, at a process the table does not hold, or in a cycle) without one."""
+    seen = set()
+    while pid > 1 and pid in table and pid not in seen:
+        seen.add(pid)
+        parent, _, command = table[pid]
+        if SESSION.search(command):
+            return pid
+        pid = parent
+    return None
+
+
+def read_lock(path):
+    """The lock file's text, or None when there is none."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def lock_text(pid, table):
+    return "pid=%d\nstarted=%s\ncommand=%s\n" % (pid, table[pid][1], table[pid][2])
+
+
+def lock_state(text, table, me):
+    """-> (state, detail) of a lock file's text (None: no file) against the process table, for the session `me`
+    (None: the caller belongs to none). `absent`; `stale`: unreadable, or no process has that pid and that start
+    time; `mine`; `held`: another live session's; `unknown`: there is a lock and no process table to judge it by."""
+    if text is None:
+        return "absent", "no loop holds this checkout"
+    fields = dict(l.partition("=")[::2] for l in text.splitlines())
+    if not fields.get("pid", "").isdigit():
+        return "stale", "the lock names no pid"
+    if table is None:
+        return "unknown", "the lock names pid %s and `ps` gave no process table to judge it by" % fields["pid"]
+    pid = int(fields["pid"])
+    if pid not in table:
+        return "stale", "the lock's holder, pid %d, is gone" % pid
+    if table[pid][1] != fields.get("started"):
+        return "stale", "the lock's holder is gone: pid %d is another process now (started %s)" % (pid, table[pid][1])
+    if pid == me:
+        return "mine", "held by this session, pid %d" % pid
+    return "held", "a loop is live in this checkout: pid %d (%s), started %s" % (pid, table[pid][2], table[pid][1])
+
+
+@contextlib.contextmanager
+def guarded(path):
+    """One taker or releaser of the lock at `path` at a time: an exclusive lock on a file beside it, which the
+    system lets go of when its holder ends. Reading the lock, judging it and writing it happen inside."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".guard", "w") as g:
+        fcntl.flock(g, fcntl.LOCK_EX)
+        yield
+
+
+def take(path, me, table):
+    """Take the lock for the session `me`. -> (exit code, what happened): 0 taken or held by `me` already, 1
+    another live session holds it, 2 there is no session to take it for. A stale lock is replaced."""
+    if table is None:
+        return 2, "`ps` gave no process table; nothing taken"
+    if me is None:
+        return 2, "no claude session among this call's ancestors; name the holder with --pid"
+    if me not in table:
+        return 2, "no process %d to hold the lock" % me
+    with guarded(path):
+        state, detail = lock_state(read_lock(path), table, me)
+        if state == "held":
+            return 1, detail
+        if state == "mine":
+            return 0, detail
+        with open(path + ".new", "w", encoding="utf-8") as f:
+            f.write(lock_text(me, table))
+        os.replace(path + ".new", path)
+    return 0, "taken for pid %d (%s)%s" % (me, table[me][2], "; a stale lock replaced: " + detail if state == "stale" else "")
+
+
+def release(path, me, table):
+    """Release the lock. -> (exit code, what happened): 0 it was `me`'s, stale or absent and is gone now, 1 it is
+    another live session's (or cannot be judged) and stays."""
+    with guarded(path):
+        state, detail = lock_state(read_lock(path), table, me)
+        if state in ("held", "unknown"):
+            return 1, detail + "; not this session's to release"
+        if state != "absent":
+            os.remove(path)
+    return 0, {"absent": "no lock to release", "stale": "a stale lock removed: " + detail}.get(state, "released")
 
 
 def run(cmd, root):
@@ -59,10 +189,24 @@ def check_allow_rules(implementer_text, settings_text):
     return out
 
 
-def doctor(milestone, root=ROOT, runner=run, read=None):
-    """-> list of (check, ok, detail)."""
+def lock_here(root=ROOT, pid=None):
+    """-> (the lock's path, the session, the process table) for this call in the checkout `root`: the session is
+    `pid` when one is named, else the caller's (session_of)."""
+    table = processes()
+    me = pid if pid is not None else session_of(os.getpid(), table or {})
+    return os.path.join(root, LOCK), me, table
+
+
+def doctor(milestone, root=ROOT, runner=run, read=None, lock=None):
+    """-> list of (check, ok, detail). `lock` gives the loop lock's (state, detail); by default this checkout's,
+    judged for the caller's session."""
     read = read or (lambda p: open(os.path.join(root, p), encoding="utf-8").read())
+    if lock is None:
+        path, me, table = lock_here(root)
+        lock = lambda: lock_state(read_lock(path), table, me)
     res = []
+    state, detail = lock()
+    res.append(("loop-lock", state in ("absent", "stale", "mine"), "%s: %s" % (state, detail)))
     code, out = runner(["scripts/tickets", "--sync-tool"], root)
     res.append(("tickets-tool", code == 0, last(out)))
     code, out = runner([sys.executable, "-I", "scripts/metal-toolchain"], root)
@@ -96,8 +240,178 @@ def doctor(milestone, root=ROOT, runner=run, read=None):
     return res
 
 
+def lock_checks(go, healthy):
+    """The loop lock's self-test cases (HE-63): a process table of their own, locks in a temporary directory.
+    `go` runs the doctor with a given lock state. Nothing here reads or writes this checkout's lock."""
+    import tempfile
+    a_start, b_start = "Fri Dec 4 03:04:41 2026", "Fri Dec 4 04:58:38 2026"
+    table = {
+        1: (0, "Wed Nov 25 23:45:00 2026", "/sbin/launchd"),
+        100: (1, a_start, "claude"), 110: (100, "Fri Dec 4 05:09:31 2026", "/bin/zsh"),
+        111: (110, "Fri Dec 4 05:09:32 2026", "/opt/homebrew/Frameworks/Python.app/Contents/MacOS/Python"),
+        120: (100, a_start, "caffeinate"),
+        200: (1, b_start, "claude"), 210: (200, b_start, "/bin/zsh"),
+        300: (1, a_start, "/Applications/Claude.app/Contents/MacOS/Claude"), 310: (300, a_start, "/bin/zsh"),
+        400: (1, a_start, "/Users/x/.local/bin/claude"), 410: (400, a_start, "/Users/x/.local/share/claude/versions/2.1.323"),
+        411: (410, a_start, "/bin/zsh"),
+        600: (601, a_start, "/bin/sh"), 601: (600, a_start, "/bin/sh"),
+        700: (999, a_start, "/bin/zsh"),
+    }
+    a_lock = "pid=100\nstarted=%s\ncommand=claude\n" % a_start
+    ps = ("    1     0 Wed Nov 25 23:45:00 2026     /sbin/launchd\n"
+          "70128     1 Fri Dec  4 03:04:41 2026     claude\n"
+          "  412 70128 Fri Dec  4 03:04:42 2026     /Applications/Some App.app/Contents/MacOS/Some App\n"
+          "not a row\n  413 x Fri Dec  4 03:04:42 2026 sh\n  414 1 Fri Dec  4 03:04:42 2026\n\n")
+    checks = [
+        ("a process row is its pid, parent, start time in single spaces and executable with its spaces; other lines are left out",
+         parse_processes(ps) == {1: (0, "Wed Nov 25 23:45:00 2026", "/sbin/launchd"), 70128: (1, "Fri Dec 4 03:04:41 2026", "claude"),
+                                 412: (70128, "Fri Dec 4 03:04:42 2026", "/Applications/Some App.app/Contents/MacOS/Some App")}
+         and parse_processes("") == {}),
+        ("a call's session is its nearest claude ancestor, and a session is its own",
+         [session_of(p, table) for p in (111, 110, 100, 120, 210, 200)] == [100, 100, 100, 100, 200, 200]),
+        ("a versioned binary below a claude folder is the session before the claude that started it; a path ending in claude counts",
+         session_of(411, table) == 410 and session_of(410, table) == 410 and session_of(400, table) == 400),
+        ("the desktop app is no session, and a chain that ends at launchd, in a cycle, at a missing parent or nowhere has none",
+         [session_of(p, table) for p in (310, 300, 1, 0, 600, 700, 999, -5)] == [None] * 8 and session_of(111, {}) is None),
+        ("no lock file is absent, with or without a process table",
+         lock_state(None, table, 100)[0] == "absent" and lock_state(None, None, None) == ("absent", "no loop holds this checkout")),
+        ("a lock of a live session is that session's and held for every other caller, named with its pid, command and start",
+         lock_state(a_lock, table, 100) == ("mine", "held by this session, pid 100")
+         and lock_state(a_lock, table, 200) == ("held", "a loop is live in this checkout: pid 100 (claude), started %s" % a_start)
+         and lock_state(a_lock, table, None)[0] == "held"),
+        ("a lock whose pid is gone is stale", lock_state("pid=999\nstarted=%s\ncommand=claude\n" % a_start, table, 100)
+         == ("stale", "the lock's holder, pid 999, is gone")),
+        ("a lock whose pid belongs to a process with another start time is stale, also for that process",
+         lock_state("pid=100\nstarted=%s\ncommand=claude\n" % b_start, table, 200)[0] == "stale"
+         and lock_state("pid=100\nstarted=%s\n" % b_start, table, 100)[0] == "stale"
+         and lock_state("pid=100\n", table, 200)[0] == "stale"),
+        ("an empty lock, one that is no key=value text and one whose pid is no number are stale",
+         [lock_state(t, table, 100) for t in ("", "garbage\n", "pid=abc\nstarted=x\n", "started=x\n", "pid=\n", "pid=-100\n")]
+         == [("stale", "the lock names no pid")] * 6 and lock_state("", None, 100)[0] == "stale"),
+        ("a lock that cannot be judged for want of a process table is unknown, not stale",
+         lock_state(a_lock, None, 100) == ("unknown", "the lock names pid 100 and `ps` gave no process table to judge it by")),
+        ("the doctor fails on a lock another live session holds and on one it cannot judge, and on nothing else",
+         go(healthy, lock=("held", "x")) == dict(go(healthy), **{"loop-lock": False})
+         and go(healthy, lock=("unknown", "x"))["loop-lock"] is False
+         and [go(healthy, lock=(s, "x"))["loop-lock"] for s in ("absent", "stale", "mine")] == [True] * 3),
+    ]
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "deep", "auto-loop", "loop.lock")
+        has = lambda: read_lock(path)
+        none_yet = take(path, None, table), take(path, 12345, table), take(path, 100, None), has()
+        first = take(path, 100, table), has()
+        again = take(path, 100, table), has()
+        second = take(path, 200, table), has()
+        looked = [lock_state(has(), table, me)[0] for me in (100, 200, None)]
+        refused = release(path, 200, table), release(path, None, table), release(path, 100, None), has()
+        released = release(path, 100, table), has(), release(path, 100, table)
+        checks += [
+            ("a take with no session, with a pid that is no process or with no process table exits 2 and writes nothing",
+             none_yet == ((2, "no claude session among this call's ancestors; name the holder with --pid"),
+                          (2, "no process 12345 to hold the lock"), (2, "`ps` gave no process table; nothing taken"), None)),
+            ("taking an absent lock writes the session's pid, start time and command, making the folders",
+             first == ((0, "taken for pid 100 (claude)"), a_lock)),
+            ("the same session taking again keeps the lock as it is", again == ((0, "held by this session, pid 100"), a_lock)),
+            ("a second session is refused, told who holds it, and the lock still names the first",
+             second == ((1, "a loop is live in this checkout: pid 100 (claude), started %s" % a_start), a_lock)
+             and looked == ["mine", "held", "held"]),
+            ("a release by another session, by no session or without a process table is refused and the lock stays",
+             [r[0] for r in refused[:3]] == [1, 1, 1] and refused[3] == a_lock
+             and refused[0][1].endswith("; not this session's to release")),
+            ("the holder's release removes the lock, and releasing no lock is fine",
+             released == ((0, "released"), None, (0, "no lock to release"))),
+        ]
+        stale = "pid=999\nstarted=%s\ncommand=claude\n" % a_start
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        results = []
+        for text in (stale, "pid=100\nstarted=%s\ncommand=claude\n" % b_start, ""):
+            with open(path, "w") as f:
+                f.write(text)
+            results.append((take(path, 200, table), has()))
+        with open(path, "w") as f:
+            f.write(stale)
+        swept = release(path, 100, table), has()
+        b_lock = "pid=200\nstarted=%s\ncommand=claude\n" % b_start
+        checks += [
+            ("a stale lock (holder gone, pid reused, empty file) is replaced by a take, which says so",
+             [r[1] for r in results] == [b_lock] * 3 and [r[0][0] for r in results] == [0] * 3
+             and results[0][0][1] == "taken for pid 200 (claude); a stale lock replaced: the lock's holder, pid 999, is gone"),
+            ("a release sweeps a stale lock away whoever asks", swept == ((0, "a stale lock removed: the lock's holder, pid 999, is gone"), None)),
+            ("a take leaves nothing half-written beside the lock", sorted(os.listdir(os.path.dirname(path))) == ["loop.lock.guard"]),
+        ]
+        with guarded(path):
+            with open(path + ".guard") as other:
+                try:
+                    fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    shut_out = False
+                except OSError:
+                    shut_out = True
+        with open(path + ".guard") as other:
+            fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            let_in = True
+        checks.append(("while one taker judges and writes the lock no second one can, and afterwards it can", shut_out and let_in))
+
+        # The commands, for session 100 or the pid named, on the lock in the temporary directory.
+        asked = []
+
+        def here(pid=None):
+            asked.append(pid)
+            return path, (100 if pid is None else pid), table
+        said = [lock_command(a, here) for a in (
+            ["--lock-state"], ["--lock"], ["--lock-state"], ["--lock-state", "--pid", "200"], ["--lock", "--pid", "200"],
+            ["--unlock", "--pid", "200"], ["--unlock"], ["--unlock"])]
+        checks += [
+            ("the commands print one line and exit 0, or 1 where another session holds the lock",
+             said == [(0, "loop-lock: absent: no loop holds this checkout"), (0, "loop-lock: taken for pid 100 (claude)"),
+                      (0, "loop-lock: mine: held by this session, pid 100"),
+                      (1, "loop-lock: held: a loop is live in this checkout: pid 100 (claude), started %s" % a_start),
+                      (1, "loop-lock: a loop is live in this checkout: pid 100 (claude), started %s" % a_start),
+                      (1, "loop-lock: a loop is live in this checkout: pid 100 (claude), started %s; not this session's to release" % a_start),
+                      (0, "loop-lock: released"), (0, "loop-lock: no lock to release")]
+             and asked == [None, None, None, 200, 200, 200, None, None]),
+            ("a lock command with anything but --pid and a number after it is a usage error and touches nothing",
+             [lock_command(a, here) for a in (["--lock", "--pid"], ["--lock", "--pid", "x"], ["--unlock", "now"],
+                                              ["--lock-state", "--pid", "1", "2"], ["--lock", "--pid", "-1"])]
+             == [(64, "usage: scripts/loop-doctor %s [--pid N]" % v) for v in ("--lock", "--lock", "--unlock", "--lock-state", "--lock")]
+             and len(asked) == 8 and has() is None),
+            ("anything else is not a lock command", [lock_command(a, here) for a in ([], ["engine-01"], ["--self-test"], ["--pid", "1"])]
+             == [None] * 4),
+        ]
+        tableless = lambda pid=None: (os.path.join(tmp, "tableless.lock"), 100, None)
+        before = lock_command(["--lock-state"], tableless)
+        with open(os.path.join(tmp, "tableless.lock"), "w") as f:
+            f.write(a_lock)
+        checks.append(("without a process table an absent lock is still absent, and a lock that is there exits 1 as unknown",
+                       before == (0, "loop-lock: absent: no loop holds this checkout")
+                       and lock_command(["--lock-state"], tableless)
+                       == (1, "loop-lock: unknown: the lock names pid 100 and `ps` gave no process table to judge it by")
+                       and lock_command(["--lock"], tableless)[0] == 2 and lock_command(["--unlock"], tableless)[0] == 1))
+
+        # Through the real `ps`: this process is live, a child that has ended and been waited for is not.
+        child = subprocess.Popen(["true"])
+        child.wait()
+        real = processes()
+        me = os.getpid()
+        own = os.path.join(tmp, "real", "loop.lock")
+        took = take(own, me, real or {})
+        where, whose, seen = lock_here(tmp)
+        named = lock_here(tmp, pid=5)
+        checks += [
+            ("the real process table holds this process under its parent, and not a child that has ended",
+             real is not None and real[me][0] == os.getppid() and len(real[me][1].split()) == 5 and child.pid not in real),
+            ("a lock this process took is live by the real table, and one naming the ended child is stale",
+             took[0] == 0 and lock_state(read_lock(own), processes(), me)[0] == "mine"
+             and lock_state(read_lock(own), processes(), None)[0] == "held"
+             and lock_state("pid=%d\nstarted=%s\n" % (child.pid, (real or {me: (0, "")})[me][1]), processes(), me)[0] == "stale"),
+            ("the lock of a checkout is .build/auto-loop/loop.lock below it, for the caller's session or the pid named",
+             where == os.path.join(tmp, ".build", "auto-loop", "loop.lock") and LOCK == ".build/auto-loop/loop.lock"
+             and (whose is None or whose in seen) and whose == session_of(me, seen or {}) and named[:2] == (where, 5)),
+        ]
+    return checks
+
+
 def self_test():
-    good_impl = "1. Claim: `git switch main`, then `scripts/tickets claim N --auto`.\nrun `scripts/tickets section N --heading H`"
+    good_impl ="1. Claim: `git switch main`, then `scripts/tickets claim N --auto`.\nrun `scripts/tickets section N --heading H`"
     good_set = json.dumps({"permissions": {"allow": ["Bash(scripts/tickets claim:*)", "Bash(scripts/tickets section:*)"]}})
 
     def fake(answers):
@@ -114,8 +428,9 @@ def self_test():
                "scripts/tickets check": (0, "checked 2 issue(s): 0 problem(s)")}
     files = {IMPLEMENTER: good_impl, SETTINGS: good_set}
 
-    def go(answers, f=files, m="engine-01"):
-        return {c: ok for c, ok, _ in doctor(m, runner=fake(answers), read=lambda p: f[p])}
+    # The doctor of these cases never reads this checkout's lock: a loop may be live here while they run.
+    def go(answers, f=files, m="engine-01", lock=("absent", "no loop holds this checkout")):
+        return {c: ok for c, ok, _ in doctor(m, runner=fake(answers), read=lambda p: f[p], lock=lambda: lock)}
 
     def with_(**kw):
         d = dict(healthy)
@@ -123,7 +438,7 @@ def self_test():
         return d
 
     checks = [
-        ("a healthy setup passes every check", all(go(healthy).values()) and len(go(healthy)) == 6),
+        ("a healthy setup passes every check", all(go(healthy).values()) and len(go(healthy)) == 7),
         ("a tool that fails its self-test fails tickets-tool only",
          go(with_(**{"scripts/tickets --sync-tool": (2, "fails its self-test")})) == dict(go(healthy), **{"tickets-tool": False})),
         ("a missing toolchain fails toolchain only",
@@ -142,6 +457,7 @@ def self_test():
             open(os.path.join(ROOT, IMPLEMENTER), encoding="utf-8").read(),
             open(os.path.join(ROOT, SETTINGS), encoding="utf-8").read())),
     ]
+    checks += lock_checks(go, healthy)
     failed = [n for n, ok in checks if not ok]
     for n in failed:
         print("FAIL " + n)
@@ -149,9 +465,35 @@ def self_test():
     return 1 if failed else 0
 
 
+def lock_command(args, here=lock_here):
+    """`--lock`, `--unlock` and `--lock-state`, each with an optional `--pid N`. -> (exit code, the line to
+    print), or None when `args` is none of them. `here` gives (path, session, table) for a named pid or None."""
+    verb, rest = args[0] if args else "", args[1:]
+    if verb not in ("--lock", "--unlock", "--lock-state"):
+        return None
+    pid = None
+    if rest:
+        if len(rest) != 2 or rest[0] != "--pid" or not rest[1].isdigit():
+            return 64, "usage: scripts/loop-doctor %s [--pid N]" % verb
+        pid = int(rest[1])
+    path, me, table = here(pid=pid)
+    if verb == "--lock":
+        code, said = take(path, me, table)
+    elif verb == "--unlock":
+        code, said = release(path, me, table)
+    else:
+        state, detail = lock_state(read_lock(path), table, me)
+        code, said = (1 if state in ("held", "unknown") else 0), "%s: %s" % (state, detail)
+    return code, "loop-lock: " + said
+
+
 def main(args):
     if args == ["--self-test"]:
         return self_test()
+    locked = lock_command(args)
+    if locked:
+        print(locked[1])
+        return locked[0]
     if len(args) != 1 or args[0].startswith("-"):
         print(__doc__.strip(), file=sys.stderr)
         return 64
