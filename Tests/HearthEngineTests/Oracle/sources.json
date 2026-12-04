@@ -39,6 +39,15 @@
       "width": 192
     }
   ],
-  "vendored": [],
+  "vendored": [
+    {"file": "bakery-base.ktx2", "sha256": "5153a70f4dc02eb1f12e2422c127f506a40d2528578690a414765d911ff2c37b"},
+    {"file": "bakery-glow.ktx2", "sha256": "3fa153269c729d159e12e71e52a36d0c759fc67203435927d945bcb5e6669f64"},
+    {"file": "bakery-smoke.ktx2", "sha256": "2e7911e7f3f55c26013d2e8b9061b2b862377de86785d51b9c2be499c57da11d"},
+    {"file": "bakery.ktx2", "sha256": "b9713d24fb07310301b247090e201dde480ddc28822aed01ce586a59da0d07a5"},
+    {"file": "windmill.ktx2", "sha256": "86c941eb9d3fd064fdf0fc9666fe9a2384a76e5dbaeae9a6bbd4a0bda8a7727b"},
+    {"file": "grass.ktx2", "sha256": "7ed6b64bbdce76827330ca7af5d5462f961a71923ac110e8877c7a9f4b63e0b2"},
+    {"file": "plot-locked.ktx2", "sha256": "849d3ee6a5bf1dd703b829795cc18549c25ab4b53bd2e52fe1f91dcaa8ba842d"},
+    {"file": "plot-available.ktx2", "sha256": "d3e3a2d5bd1db5559894ea84c16258edbcd9cab6465e4ebc2168956be58e17cd"}
+  ],
   "version": 2
 }
