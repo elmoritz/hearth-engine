@@ -21,7 +21,7 @@ what and when; they point here for the rules, so a rule is written once.
 | `scripts/land.sh` | Fast-forwards `main` to an approved branch and pushes it |
 | `scripts/loop-close.sh` | Posts the review, lands, and ships a ticket or leaves it waiting for the owner; a failed ticket write that left the ticket in its end state counts as done |
 | `scripts/references.py` | Reference images to the owner's review gallery and back: what to upload, the rows to write, and the decision step that turns the owner's approval into an approval record. It never talks to the gallery itself |
-| `scripts/loop-doctor` | The loop's preflight: toolchain, close path, GitHub, board consistency, the implementer's allow rules |
+| `scripts/loop-doctor` | The loop's preflight: no other live loop in this checkout, toolchain, close path, GitHub, board consistency, the implementer's allow rules. Also takes and releases the loop lock (`--lock`, `--unlock`; *Run state*) |
 | `scripts/retro/extract.py` | Turns a milestone's logs and transcripts into `docs/retros/<M>.metrics.json` |
 | `/ticket:auto <M>` | The loop over one milestone |
 | `/ticket:followups <M>` | Files what the loop noticed and did not do |
@@ -95,6 +95,13 @@ The steps and their switches are in the script's header. Three points matter eve
   group. Starting through `bash scripts/loop-log --pid` still works and is no longer needed for that.)
 - A full run covers a later head only when nothing a test can read changed since: `docs/` (except the catalogue
   and `docs/perf/`), `.claude/` and root Markdown. `scripts/gate --covers RUN_DIR [REV]` answers it.
+- A run whose checkout moved is not proof (E-GATE-4, HE-63). The run records the head, the branch and the last
+  line of `HEAD`'s reflog at its start and compares after every step. If something else switched, committed or
+  reset in the checkout meanwhile, even there and back, the run stops with a `checkout FAIL` line naming both
+  states and exit `3`, writes `moved=` into its `meta.txt`, and `--covers` refuses it. Exit `3` because the code
+  is not at fault: the answer is to find what moved the checkout and run again, not to send a finding to the
+  implementer. So while a gate is in flight nothing runs `git switch`, `commit`, `reset` or `stash` here, not even
+  a switch to the branch the checkout is already on.
 
 Every run that ran the tests leaves a receipt, `<run>/receipt.json` (E-PROOF-2, HE-28; `docs/schema/receipt.md`):
 the commit, the GPU, the ids passed, skipped and failed, and every stored reference under `Tests/` with its hash
@@ -258,3 +265,16 @@ naming, a cheaper way to write the same thing, a one-off oddity and "might matte
 `.build/auto-loop/run.log` is the loop's memory: one line per event, `<ISO time> <HE-N|loop> <event> <detail>`.
 A session that lost its context re-reads it. Lines are appended with `bash scripts/loop-log <who> <event> [detail]` (and background pids written with `bash scripts/loop-log --pid <file> -- <command>`); loops call it with the `bash` prefix because the allow rule `Bash(bash:*)` covers it in `dontAsk` mode, and `dontAsk` refuses `>>` redirection. `.build/gate/` holds every gate run, `.build/tickets/` the briefs and
 section drafts, `.build/retro/` what the retrospective needs after transcripts expire. All of it is gitignored.
+
+**One loop per checkout** (HE-63). Two loops in one checkout switch each other's branch under a running gate
+(2026-12-02). `.build/auto-loop/loop.lock` names the session that runs the loop: `pid=`, `started=` (the
+process's start time) and `command=`. `scripts/loop-doctor --lock` takes it, as the loop's first step, before
+anything touches git; `scripts/loop-doctor --unlock` releases it on every way out; `--lock-state` prints
+`absent`, `stale`, `mine` or `held`. The session is the nearest ancestor of the call whose executable is `claude`
+(a tool call's shell is its child, and the agents it launches share it); `--pid N` names it instead. The lock is
+live while a process with that pid and that start time exists, so a session that crashed leaves a stale lock,
+which the next take replaces, and a pid handed to another process holds nothing. `--lock` exits `1` when another
+live session holds the lock (the loop halts: `halt loop-live <pid>`) and `2` when it finds no session to take it
+for. The doctor's `loop-lock` check fails on another live session's lock and passes on an absent, stale or own
+one; it only looks, so a preflight by hand shuts no loop out. The lock keeps a second loop from starting; what
+catches any other process that moves the checkout is the gate (*The gate*, E-GATE-4).
