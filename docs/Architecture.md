@@ -101,9 +101,9 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   a fading or overlaid tile is covered by them: what stands on the ground is a sprite.
   `desaturate` and `dim` shade every layer of the tile, as `Sprite.FillMode.desaturated` does a sprite's; the
   crossfade target is drawn over the ground with every channel times its progress, which is the mix in linear
-  light for opaque art, the ground alone at 0 (no draw) and the target alone at 1 (E-TILE-4, -5). The engine has
-  no camera: a zoom is the projection's axes scaled and an offset its origin, which is where the vertices come
-  from.
+  light for opaque art, the ground alone at 0 (no draw) and the target alone at 1 (E-TILE-4, -5). Under a camera
+  (HE-8) a vertex is its world point through `Camera.pixel(of:)`, still one function of the same integers
+  narrowed once, so the shared vertices are the same `Float`s at any zoom and pan.
 - **`SpriteOrder.swift`** (HE-6): `SpriteOrder`, the total order key of a sprite without a box, (band, depth, id,
   part), ascending, the greater on top (E-SORT-1). `Sprite.order` is optional: sprites without a key are drawn
   first, in the order given, and a frame with no key sorts nothing; the keyed ones follow, by the key alone, each
@@ -280,6 +280,21 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   cell's and no neighbour is sampled; a sheet whose width the columns do not divide or whose height the rows do
   not, or a trimmed one, is refused (`sheetNotDivisible`, `sheetRowsNotDivisible`, `sheetTrimmed`), and a colour
   has no cells.
+  A frame with a camera (HE-8) is mapped here and nowhere else, once per position, in `Double`, narrowed once:
+  a tile's vertices in `corners(of:on:shared:camera:)`, a quad's and a sprite's rectangle through
+  `Camera.pixelRect` (a sprite on the grid stays a world point, `projection.worldPoint(of:)`, until that one
+  map). Everything after reads the mapped rectangle and knows no camera: pose, mirror, trim, level of detail
+  (so art drawn one texel per device pixel is sampled at level 0 at any display scale) and the clamp. A canvas
+  left to the rectangle's size is that size in the units it was given in, so a pivot and a mirror axis keep
+  their place on the sprite at any zoom. The plan rounds nothing (E-CAM-5). The sort reads the frame's own
+  projection, so a zoom cannot reorder. Finite numbers the camera takes past a `Float` are refused as the same
+  numbers always were (`invalidQuad`, `rectNotFinite`, a tile's `positionNotFinite`). A sprite in
+  `Sprite.Space.screen` is mapped by `pixelsPerPoint` alone and drawn after every world sprite, each group in
+  the order it had (unkeyed first, then by key): the screen layer is made of sprites, because a quad is drawn
+  under every sprite and opaque quads before blended ones (E-PASS-3), so a quad could never tint the scene.
+  A screen sprite with a grid point is refused by `Sprite.check()` (`gridInScreenSpace`). A frame without a
+  camera takes no step of this, and without a screen sprite builds no order of its own; the identity camera
+  gives the places of no camera (E-CAM-3).
   A plan built with `recording: true` (HE-27) also holds a `Trace`: what became of every quad and of every layer
   `eachLayer` visits (drawn as which draw, showing which rectangle of which slot, in place of what; or absent
   because it has no area, faded, is a glow under a silhouette or is not resident), written at the places that
@@ -795,21 +810,32 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   (#23) is a field of `Tile` and a term of the corner function, with a cliff face as its own draw; a per-tile
   colour (#42) is a field beside `dim` and of `Shading`, and a highlight layer a second list of tiles drawn with
   the blended ones. An outline that is not four vertices needs a draw of its own (a fan per tile), not this
-  instance. The camera (#8) hands a frame its projection, scaled and moved; E-TILE-2's sweep is then also the
-  camera's to run. No scene of the scene catalogue holds tiles yet: the postcard still draws its numbered tiles
+  instance. Under a camera (HE-8) the corner function maps each vertex; the shared vertices are held bit for
+  bit across seeded cameras on the plan (E-CAM-3), and E-TILE-2's sweep of rendered offsets and zooms through
+  a camera is still to run. No scene of the scene catalogue holds tiles yet: the postcard still draws its numbered tiles
   as quads, and the grid scenes (HE-106) stand their boxes on the clear colour. Ground under them is a change
   of their stored references (E-GOLD-9).
 - **The grid** (HE-22): whatever needs the lattice reads `GridProjection` and nothing else. Elevation (#23) is
   the `k` vector and `GridPadding.maxHeight`; the box sort (#24) reads `Sprite.grid` and `depth(of:)` inside
   `SpriteOrder.drawOrder`, which already takes the projection; tile layers (#25) draw `tileOutline` over
   `visibleTiles` of a camera's `WorldRect`; picking (#26) is `gridPoint(at:height:)`. A tile that is not a
-  parallelogram is another `outline` (and, for hex, a finer lattice); a camera with zoom is a type of the ticket
-  that owns panning, which hands `visibleTiles` its rectangle. The three test projections are the harness's
+  parallelogram is another `outline` (and, for hex, a finer lattice); the camera (HE-8) hands `visibleTiles`
+  its rectangle as `visibleWorld(width:height:)`. The three test projections are the harness's
   `CorpusProjection.grid`, half a tile height per height unit.
   Where a layer is drawn is `SpriteTransform` and nowhere else: whatever must follow a sprite's parts (a rig's
   mirror, a hit shape, an emitter in canvas coordinates) maps its points through it, and a new kind of placement is
   a term of that map. The transform is applied on the CPU, per corner, and an instance carries the four corners
   it produced, so the shader computes no position (HE-6); `isFinite(over:)` is asked on the CPU.
+- **The camera** (HE-8): where a position becomes target pixels is `Camera.pixel(of:)` and `Camera.pixelRect`,
+  called from `FramePlan` and nowhere else; a rotation or a second axis scale would be a term of those two and
+  of `matrix`. A zoom range, a pan clamp, inertia and an eased recentre are the host's, which writes the camera
+  it wants into each frame; `settled()` is what it eases to. A rule that must round is a caller of
+  `Camera.whole`, so the camera and the sprites cannot come to disagree. Retained layers (#25) cull against
+  `visibleWorld`; chunk-relative coordinates (E-LAYER-6) keep positions in `Double` up to the one map, as a
+  grid sprite does. A screen-space layer that is not a sprite (a full-screen grade, a vignette in the final
+  stage) belongs to the final stage (#11), which no camera reaches. No catalogue scene has a camera yet, and
+  the frame report does not say a frame's camera or a sprite's space: its `rect` is the description's and its
+  draws are where things land.
 - **Time**: on screen, time enters through `FrameContext.clock`, from the link's target timestamps; offscreen,
   through `HarnessScene.frame`. `render` takes no time while the engine has no animated value of its own. Part
   motion (HE-5) keeps it that way: `PartMotion` is evaluated by whoever builds the frame, at the frame's time, and

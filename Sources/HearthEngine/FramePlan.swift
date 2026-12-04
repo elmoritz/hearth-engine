@@ -119,18 +119,24 @@ struct FramePlan {
     /// through `GridProjection.tileVertex`, narrowed once: the vertices two tiles share are the same `Float`s,
     /// so the rasteriser gives every pixel between them to exactly one (D7, E-GRID-2). `projection.outline` has
     /// four vertices, convex and in perimeter order. With `shared` off (the tile tests' control) each tile snaps its own anchor and its own
-    /// edges to whole pixels, and neighbours no longer agree.
-    static func corners(of tile: LatticePoint, on projection: GridProjection, shared: Bool = true) -> Corners {
+    /// edges to whole pixels, and neighbours no longer agree. Under a `camera` a vertex is that world point
+    /// through the camera, still narrowed once: one function of the same integers, so the vertices two tiles
+    /// share stay the same `Float`s at any zoom and pan (E-CAM-3).
+    static func corners(
+        of tile: LatticePoint, on projection: GridProjection, shared: Bool = true, camera: Camera? = nil
+    ) -> Corners {
         func vertex(_ index: Int) -> SIMD2<Float> {
             let offset = projection.outline[index]
-            guard shared else {
+            var world = projection.tileVertex(tile, offset)
+            if !shared {
                 let anchor = projection.worldPoint(of: tile)
                 let x = Double(offset.i) * projection.i.x + Double(offset.j) * projection.j.x
                 let y = Double(offset.i) * projection.i.y + Double(offset.j) * projection.j.y
-                return SIMD2(Float(anchor.x.rounded() + x.rounded()), Float(anchor.y.rounded() + y.rounded()))
+                world = WorldPoint(x: anchor.x.rounded() + x.rounded(), y: anchor.y.rounded() + y.rounded())
             }
-            let world = projection.tileVertex(tile, offset)
-            return SIMD2(Float(world.x), Float(world.y))
+            guard let camera else { return SIMD2(Float(world.x), Float(world.y)) }
+            let pixel = camera.pixel(of: world)
+            return SIMD2(Float(pixel.x), Float(pixel.y))
         }
         return Corners(first: vertex(0), second: vertex(1), third: vertex(2), fourth: vertex(3))
     }
@@ -344,7 +350,8 @@ struct FramePlan {
                 } catch {
                     throw .invalidTile(index: index, error)
                 }
-                let corners = FramePlan.corners(of: tile.at, on: projection, shared: options.controls.sharedTileVertices)
+                let corners = FramePlan.corners(
+                    of: tile.at, on: projection, shared: options.controls.sharedTileVertices, camera: frame.camera)
                 // Finite numbers can still project past the largest Float, or further apart than it.
                 guard corners.isFinite else { throw .invalidTile(index: index, .positionNotFinite) }
                 tileCorners.append(corners)
@@ -358,7 +365,9 @@ struct FramePlan {
         var tileLayersPending = !frame.tiles.isEmpty
         var blended = false
         for (index, quad) in frame.quads.enumerated() {
-            let rect = quad.rect
+            // A quad is in the world: under a camera its rectangle is mapped once, here (E-CAM-3). What is not
+            // finite stays so through the map, and finite numbers the map takes past a Float are refused alike.
+            let rect = frame.camera?.pixelRect(quad.rect) ?? quad.rect
             guard rect.x.isFinite, rect.y.isFinite, (rect.x + rect.width).isFinite, (rect.y + rect.height).isFinite else {
                 throw .invalidQuad(index: index)
             }
@@ -390,6 +399,12 @@ struct FramePlan {
             order = try SpriteOrder.drawOrder(
                 of: frame.sprites, projection: frame.projection, tieBreak: options.controls.orderTieBreak)
         }
+        // Screen sprites follow every world sprite, each group in the order it had (E-CAM-4). A frame without
+        // one takes no step of this.
+        if frame.sprites.contains(where: { $0.space == .screen }) {
+            let given = order ?? Array(frame.sprites.indices)
+            order = given.filter { frame.sprites[$0].space == .world } + given.filter { frame.sprites[$0].space == .screen }
+        }
         sprites.reserveCapacity(frame.sprites.count)
         for position in frame.sprites.indices {
             let index = order?[position] ?? position
@@ -402,14 +417,31 @@ struct FramePlan {
             // A sprite on the grid is the same sprite with its rectangle moved to where the projection puts its
             // grid point (E-GRID-3): everything below reads the moved rectangle and knows no grid. A frame
             // without grid points takes no step of this (E-GRID-6).
+            var anchor = WorldPoint.zero
             if let grid = sprite.grid {
                 guard let projection = frame.projection else {
                     throw .invalidSprite(index: index, .gridWithoutProjection)
                 }
                 if options.controls.gridPlacement {
-                    sprite.rect = projection.placed(sprite.rect, at: grid)
+                    if frame.camera == nil {
+                        sprite.rect = projection.placed(sprite.rect, at: grid)
+                    } else {
+                        // Under a camera the grid point stays a world point until the one map below.
+                        anchor = projection.worldPoint(of: grid)
+                    }
                 }
                 // Finite numbers can still project past the largest Float.
+                guard sprite.rect.isFinite else { throw .invalidSprite(index: index, .rectNotFinite) }
+            }
+            // Under a camera the rectangle is world units, or view points for a screen sprite: it becomes target
+            // pixels here, once (E-CAM-3, -4), and everything below reads the mapped rectangle and knows no
+            // camera. A canvas left to the rectangle's size is that size in the units it was given in, so a
+            // pivot keeps its place on the sprite at any zoom.
+            if let camera = frame.camera {
+                if sprite.canvas == nil {
+                    sprite.canvas = CanvasSize(width: sprite.rect.width, height: sprite.rect.height)
+                }
+                sprite.rect = camera.pixelRect(sprite.rect, at: anchor, in: sprite.space)
                 guard sprite.rect.isFinite else { throw .invalidSprite(index: index, .rectNotFinite) }
             }
             let first = draws.count
