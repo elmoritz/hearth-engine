@@ -20,6 +20,11 @@ public enum GoldenError: Error, Sendable, Equatable {
     case unreadableReference(String, PNGFault)
     /// A negative control handed to `GoldenCheck.control` that does not say how its feature is broken.
     case undeclaredControl
+    /// A device name `GPUFamily` reads no family from: not an Apple chip generation (the Simulator's GPU, a
+    /// paravirtual device, another vendor). The text is the device's name.
+    case unknownGPUFamily(String)
+    /// A GPU family that has no folder of engine references. The text is the folder, relative to the repository.
+    case referenceFolderMissing(String)
 }
 
 /// The near-exact tier of the golden-image method: analytic and same-configuration tests.
