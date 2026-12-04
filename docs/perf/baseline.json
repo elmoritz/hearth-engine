@@ -16,6 +16,11 @@
    "unit": "draws",
    "value": 2.0
   },
+  "draws.tiles32": {
+   "kind": "count",
+   "unit": "draws",
+   "value": 1.0
+  },
   "frame.binds.bars": {
    "kind": "count",
    "unit": "binds",
@@ -152,6 +157,11 @@
    "value": 0.0
   },
   "plan.allocations_per_1000_quads": {
+   "kind": "count",
+   "unit": "allocations",
+   "value": 0.0
+  },
+  "plan.allocations_per_1000_tiles": {
    "kind": "count",
    "unit": "allocations",
    "value": 0.0
