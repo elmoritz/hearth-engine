@@ -36,7 +36,9 @@ stage   Checks the manifest the loop wrote for a ticket's candidates (a JSON lis
         and per row field the hash of the staged file. The same bytes staged again are the same run; any
         other picture is another.
 rows    Prints the rows to write (a JSON list). FILE of --urls is the URLs of one staging's uploads:
-        `{"staging_run": "<the report's>", "<row id>": {"<row field>": "<https URL>"}}`. A row is always
+        `{"staging_run": "<the report's>", "<row id>": {"<row field>": "<URL>"}}`. A URL is `https://`
+        without whitespace or the gallery's own asset URL, `/_blob/` and exactly 32 lowercase hex digits, as
+        an upload to its asset store returns it (HE-125); anything else is refused. A row is always
         `in_review` and never carries a decision field: those are the owner's. Its `sha256` is the stored
         file's hash, never a composite's; a composite URL comes with a `*_label` ("over #1E232B").
         The hash is the staging report's, the one of the image whose pictures were uploaded (HE-81): rows
@@ -105,6 +107,9 @@ VIEW_SCHEMA = "hearth.reference-view/1"
 STAGING_SCHEMA = "hearth.reference-staging/1"
 STAGING_SUFFIX = ".staged.json"
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
+# A URL of the gallery's asset store, as an upload returns it and as the page renders it (HE-125). Matched with
+# fullmatch: `$` would let a trailing newline through.
+ASSET_URL = re.compile(r"/_blob/[0-9a-f]{32}")
 # The Decision on HE-66: a partly transparent reference is shown composited over these two, dark then light.
 # The harness draws them (ReviewBackground.declared); a view that holds others is refused here.
 BACKGROUNDS = ("#1E232B", "#F3F2EE")
@@ -579,6 +584,18 @@ def staged_entries(report):
     return out
 
 
+def is_row_url(u):
+    """Whether `u` is a URL a row may carry: `https://` without whitespace, or the gallery's own asset URL.
+
+    The two forms are the ones the gallery page renders (HE-125): its asset store answers an upload with
+    `/_blob/<32 lowercase hex digits>`. Nothing else is taken, and no other relative path."""
+    if not isinstance(u, str):
+        return False
+    if ASSET_URL.fullmatch(u):
+        return True
+    return u.startswith("https://") and not any(c.isspace() for c in u)
+
+
 def rows_for(ticket, rnd, manifest, urls, staged, now, root=ROOT):
     """The rows the loop writes to the collection: always in review, never a decision.
 
@@ -629,7 +646,7 @@ def rows_for(ticket, rnd, manifest, urls, staged, now, root=ROOT):
             u = mine.get(field)
             if u is None:
                 continue
-            if not isinstance(u, str) or not u.startswith("https://") or any(c.isspace() for c in u):
+            if not is_row_url(u):
                 raise Refused("%s: %s is not an https URL" % (e["id"], field))
             row[field] = u
         if "reference_url" not in row:
@@ -1167,6 +1184,48 @@ def self_test():
               and bad_rows(urls={rid: {"reference_url": "https://example.invalid/a b.png"}})
               and bad_rows(urls={rid: {"reference_url": 7}}) and bad_rows(urls={rid: "x"}) and bad_rows(urls=[])
               and bad_rows(urls={rid: {"reference_url": url, "diff_url": "file:///x.png"}}))
+
+        # HE-125: the gallery's asset store answers an upload with `/_blob/<32 hex>`, and the page renders that
+        # form beside https. A row takes it for every URL field and holds it to the same rules.
+        def blob(digit):
+            return "/_blob/" + digit * 32
+
+        hexes = "0123456789abcdef" * 2
+        with_old = dict(entry, old_view=view(p, "E-TEX-1-a.asset-before"))
+
+        def url_why(u, field="reference_url", e=entry):
+            return why_refused(lambda: rows7([e], {rid: dict({"reference_url": url}, **{field: u})}))
+
+        asset_row = rows7([entry], {rid: {"reference_url": blob("a")}})[0]
+        asset_full = rows7([with_old], {rid: {"reference_url": blob("1"), "render_url": blob("2"),
+                                              "old_reference_url": blob("3"), "diff_url": blob("4")}})[0]
+        check("E-GOLD-7 rows: a gallery asset URL (/_blob/ and 32 lowercase hex digits) is taken as an https URL is",
+              asset_row["reference_url"] == blob("a") and asset_row["render_url"] == blob("a")
+              and asset_row["status"] == "in_review" and asset_row["sha256"] == h
+              and [asset_full[f] for f in ("reference_url", "render_url", "old_reference_url", "diff_url")]
+              == [blob("1"), blob("2"), blob("3"), blob("4")]
+              and url_why("/_blob/" + hexes) is None and url_why(blob("0")) is None and url_why(blob("f")) is None
+              and url_why(blob("9"), "diff_url") is None and url_why(url + "?d", "diff_url", with_old) is None
+              and rows7([with_old], {rid: {"reference_url": blob("1"), "old_reference_url": url + "?o"}})[0]["old_reference_url"] == url + "?o"
+              and url_why(blob("a"), "old_reference_url", dict(with_old)) is None
+              and why_refused(lambda: rows7([with_old], {rid: {"reference_url": blob("a"), "old_reference_url": blob("a")}}))
+              == rid + ": reference_url and old_reference_url are one URL")
+        not_url = rid + ": %s is not an https URL"
+        check("E-GOLD-7 rows: anything but an https URL or a gallery asset URL is refused",
+              not [u for u in ("/assets/1.png", "/_blobs/" + hexes, "/blob/" + hexes, "/_blob", "/_blob/", "",
+                               "javascript:alert(1)", "data:image/png;base64,AAAA", "file:///x.png",
+                               "http://example.invalid/_blob/" + hexes,
+                               "/_blob/" + hexes[:31] + "A", "/_blob/" + hexes[:31] + "g", "/_blob/" + hexes.upper(),
+                               "/_blob/" + hexes + ".png", "/_blob/" + hexes + "?v=1", "/_blob/" + hexes + "#x",
+                               "/_blob/" + hexes + "/x", "/_blob/x/" + hexes, "/_blob/" + hexes[:31], "/_blob/" + hexes + "0",
+                               "_blob/" + hexes, "//_blob/" + hexes, "x/_blob/" + hexes, "javascript:/_blob/" + hexes,
+                               "/_blob/" + hexes + "\n", "/_blob/" + hexes + " ", " /_blob/" + hexes, "\n/_blob/" + hexes,
+                               "/_blob/" + hexes[:16] + " " + hexes[:15], "/_BLOB/" + hexes,
+                               7, [blob("a")], True, {"url": blob("a")})
+                   if url_why(u) != not_url % "reference_url"]
+              and url_why("/_blob/" + hexes[:31], "diff_url") == not_url % "diff_url"
+              and url_why("javascript:alert(1)", "render_url") == not_url % "render_url"
+              and url_why("/assets/old.png", "old_reference_url", with_old) == not_url % "old_reference_url")
         check("a bad catalogue id, variant, family, intent or gates is refused",
               bad_rows(dict(entry, catalogue_id="e-tex-1")) and bad_rows(dict(entry, catalogue_id="E-TEX-1 "))
               and bad_rows(dict(entry, catalogue_id=None)) and bad_rows(dict(entry, variant="A"))
