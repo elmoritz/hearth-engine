@@ -396,7 +396,12 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   thermal state. `MemoryWarnings` is the memory-warning adapter: a dispatch memory-pressure source on the main queue,
   one mechanism on iOS and macOS (UIKit's warning comes from the same events; the engine imports no UIKit);
   critical pressure purges `.all`, a warning `.unused`, a return to normal nothing. The loop purges in any lifecycle
-  state, reports `texturesPurged(level, bytes:)` and requests no frame. A released loop invalidates its link and
+  state, reports `texturesPurged(level, bytes:)` and requests no frame. `FrameLoop.presented` (HE-8, E-CAM-6)
+  is the frame the loop last handed to the display, as a `PresentedFrame`: its time and its camera. It is
+  written when a submit succeeds and at no other time, so a refused frame, a completion and a host that has
+  since moved its own camera leave it; a host overlay pinned to the world asks
+  `presented?.camera?.viewPoint(of:)` and gets the point of the picture on its way to the glass. Reading it
+  requests nothing. Picking (#26, E-PICK-5) answers for the same snapshot and adds its fields to it. A released loop invalidates its link and
   observers (`isolated deinit`): the run loop would keep a
   link firing for an owner that is gone. Command-buffer failures carry the activation they were submitted in; one
   from before the latest return to `.active` is logged and does not pause the loop.
@@ -719,7 +724,8 @@ Inside `HearthHarness`:
   fallback colour; `nonResident`: draw nothing, the default, or a placeholder colour).
 - `FrameLoop`: the on-screen entry point, `@MainActor`. `init(layer:device:configuration:source:events:) async`;
   the host sets `lifecycle`, `interacting`, `isPaused` and calls `layoutChanged(size:scale:)`, `setNeedsFrame()`,
-  `invalidate()`; it reads `contentRate`, `stats` and `textures` (its `TextureLibrary`, as `OffscreenRenderer`'s).
+  `invalidate()`; it reads `contentRate`, `stats`, `textures` (its `TextureLibrary`, as `OffscreenRenderer`'s)
+  and `presented` (`PresentedFrame?`: `time`, `camera`), the frame last handed to the display.
   `FrameLoopConfiguration` (link kind, high rate, start time, display maximum, restrictions, options, idiom,
   `textureBudget`, default `.max`). `FrameSource` (the host: `motion` and
   `frame(for: FrameContext)`), `FrameContext`, `FrameClock`. `FramePolicy`, `FrameConditions`, `FrameRate`,

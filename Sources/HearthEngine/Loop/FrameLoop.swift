@@ -28,6 +28,16 @@ public struct FrameContext: Sendable, Hashable {
     }
 }
 
+/// The frame the loop last handed to the display: what a host reads to place its own views over the picture
+/// that is on its way to the glass, not over the state it has moved on to since (E-CAM-6).
+public struct PresentedFrame: Sendable, Hashable {
+    /// The engine time the frame was built for.
+    public let time: EngineTime
+    /// The frame's camera, `nil` for a frame in target pixels. `camera.viewPoint(of:)` is where a world point
+    /// of that frame is in the view.
+    public let camera: Camera?
+}
+
 /// Why a command buffer failed. `notPermitted` and `accessRevoked` mean the app lost the GPU (backgrounded).
 public enum CommandBufferFailure: Sendable, Hashable {
     case notPermitted
@@ -186,6 +196,11 @@ public final class FrameLoop {
     public private(set) var contentRate: FrameRate = .paused
 
     public private(set) var stats = FrameLoopStats()
+
+    /// The last frame submitted for presentation, `nil` until there is one. It changes when a frame is
+    /// submitted and at no other time: a frame the engine refused leaves it, and reading it requests nothing
+    /// (E-CAM-6). An overlay pinned to the world is placed with `presented?.camera?.viewPoint(of:)`.
+    public private(set) var presented: PresentedFrame?
 
     /// Every texture the loop's frames sample: load, replace, preload, unload, purge and accounting. A frame naming
     /// a texture still loading draws without it (or the placeholder of `configuration.options`) and never waits.
@@ -378,6 +393,7 @@ public final class FrameLoop {
         do {
             let id = try submitter.submit(frame, to: drawable, presentAfter: presentAfter)
             lastSubmission = id
+            presented = PresentedFrame(time: clock.time, camera: frame.camera)
             submittedIn[id] = gate.activation
             inFlight += 1
             stats.framesEncoded += 1

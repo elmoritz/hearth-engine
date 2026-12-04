@@ -107,11 +107,14 @@ final class FakeSubmitter: FrameSubmitter {
 final class FakeSource: FrameSource {
     var motion = ContentMotion.still
     var quads = [Quad(x: 0, y: 0, width: 4, height: 4, color: .red)]
+    var sprites: [Sprite] = []
+    /// The host's camera at this moment; a frame is built with the one it has when it is asked.
+    var camera: Camera?
     var contexts: [FrameContext] = []
 
     func frame(for context: FrameContext) -> FrameDescription {
         contexts.append(context)
-        return FrameDescription(clearColor: .black, quads: quads)
+        return FrameDescription(clearColor: .black, quads: quads, sprites: sprites, camera: camera)
     }
 }
 
