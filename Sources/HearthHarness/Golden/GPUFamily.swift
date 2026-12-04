@@ -45,9 +45,9 @@ extension ReferenceStore {
     /// (E-PROOF-2). The folder is never made here: a new family is added by hand.
     public init(repository: URL, family: GPUFamily) throws(GoldenError) {
         let folder = "\(Self.engineFolder)/\(family.name)"
-        var isDirectory: ObjCBool = false
-        let exists = FileManager.default.fileExists(atPath: repository.appendingPathComponent(folder).path, isDirectory: &isDirectory)
-        guard exists, isDirectory.boolValue else { throw .referenceFolderMissing(folder) }
+        // A file of the family's name is not its folder; what cannot be asked (nothing there) is not one either.
+        let values = try? repository.appendingPathComponent(folder).resourceValues(forKeys: [.isDirectoryKey])
+        guard values?.isDirectory == true else { throw .referenceFolderMissing(folder) }
         self.init(repository: repository, folder: folder)
     }
 }
