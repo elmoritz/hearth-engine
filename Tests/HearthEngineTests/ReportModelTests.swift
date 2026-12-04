@@ -701,6 +701,97 @@ import Testing
         #expect(throws: EngineError.invalidSprite(index: 0, .gridWithoutProjection)) { try ReportFixtures.report(bare, library) }
     }
 
+    @Test func `E-RPT-3 a tile's entry holds its lattice point and its layers without a device`() async throws {
+        let library = try await ReportFixtures.library()
+        let projection = try CorpusProjection.diamond48x28.grid(origin: WorldPoint(x: 30, y: 10))
+        let frame = FrameDescription(
+            clearColor: ReportFixtures.clear, quads: [Quad(x: 0, y: 0, width: 4, height: 4, color: .red)],
+            sprites: [Sprite(rect: PixelRect(x: -4, y: -8, width: 8, height: 8), layers: [SpriteLayer(fill: .color(.green))], grid: GridPoint(i: 3, j: 1))],
+            projection: projection,
+            tiles: [
+                Tile(at: LatticePoint(i: 0, j: 0), fill: .color(.blue)),
+                // Every layer a tile can have, dimmed and desaturated.
+                Tile(
+                    at: LatticePoint(i: 1, j: 0), fill: .color(.white), crossfade: Tile.Crossfade(to: .color(.black), progress: 0.25),
+                    overlay: .color(RGBA8(0, 0, 64, 64)), desaturate: 0.5, dim: 0.75),
+                // A crossfade that has not begun, and a tile off the target's left edge.
+                Tile(at: LatticePoint(i: 0, j: 1), fill: .color(.red), crossfade: Tile.Crossfade(to: .color(.green), progress: 0)),
+                Tile(at: LatticePoint(i: -3, j: 3), fill: .color(.red), dim: 2),
+            ])
+        let report = try ReportFixtures.report(frame, library)
+        #expect(report.observed == nil)
+        let drawables = report.intended.drawables
+        // Tiles in the order given, then quads, then sprites: the order they are drawn in.
+        #expect(drawables.map(\.id) == ["tile:0", "tile:1", "tile:2", "tile:3", "quad:0", "sprite:0"])
+        #expect(drawables.map(\.mapId) == [1, 2, 3, 4, 5, 6])
+        // A tile stands at its lattice point, at height 0; its rectangle is the outline's box from that point.
+        #expect(drawables.map(\.grid) == [GridPoint(i: 0, j: 0), GridPoint(i: 1, j: 0), GridPoint(i: 0, j: 1), GridPoint(i: -3, j: 3), nil, GridPoint(i: 3, j: 1)])
+        #expect(drawables.prefix(4).allSatisfy { $0.rect == PixelRect(x: -24, y: 0, width: 48, height: 28) && $0.order == nil && $0.canvas == nil && $0.mirrorAxis == nil })
+        #expect(drawables.prefix(4).allSatisfy { $0.tint == .white && $0.alpha == 1 })
+        // Dim and desaturation are said as the mode they shade with, as the description holds them.
+        #expect(drawables.map(\.mode) == [.plain, .desaturated(amount: 0.5, dim: 0.75), .plain, .desaturated(amount: 0, dim: 2), .plain, .plain])
+        // The bounds are where the outline is drawn: the diamond under (30, 10), and its neighbours.
+        #expect(drawables[0].bounds == IntendedReport.Bounds(minX: 6, minY: 10, maxX: 54, maxY: 38))
+        #expect(drawables[1].bounds == IntendedReport.Bounds(minX: 30, minY: 24, maxX: 78, maxY: 52))
+        #expect(drawables[3].bounds == IntendedReport.Bounds(minX: -138, minY: 10, maxX: -90, maxY: 38))
+        #expect(drawables.map(\.culledReason) == [nil, nil, nil, .offTarget, nil, nil])
+        // Ground, crossfade target at its progress, overlay: each a surface at rest.
+        #expect(drawables.map(\.layers.count) == [1, 3, 2, 1, 1, 1])
+        let layers = drawables[1].layers
+        #expect(layers.map(\.fill) == [.color(.white), .color(.black), .color(RGBA8(0, 0, 64, 64))])
+        #expect(layers.map(\.intensity) == [1, 0.25, 1] && layers.allSatisfy { $0.kind == .surface && $0.pose == .rest && $0.reason == nil })
+        // Every ground is drawn before anything a tile blends, and the opaque quad between them.
+        #expect(layers.map { $0.draw?.index } == [1, 5, 6] && layers.map { $0.draw?.blend } == [.opaque, .premultipliedOver, .premultipliedOver])
+        #expect(drawables.map { $0.layers[0].draw?.index } == [0, 1, 2, 3, 4, 7])
+        // A draw's quad is the tile's four vertices, the diagonal the triangles share between the second and the third.
+        let quad = try #require(layers[0].draw?.quad)
+        #expect(quad == [IntendedReport.Point(x: 54, y: 24), IntendedReport.Point(x: 78, y: 38), IntendedReport.Point(x: 30, y: 38), IntendedReport.Point(x: 54, y: 52)])
+        #expect(layers[1].draw?.quad == quad && layers[2].draw?.quad == quad)
+        // A target at progress 0 is absent, and said to be.
+        #expect(drawables[2].layers.map(\.reason) == [nil, .faded] && drawables[2].layers[1].draw == nil && drawables[2].layers[1].intensity == 0)
+        #expect(report.intended.batches.map(\.count) == [5, 3] && report.intended.sceneDraws == 2)
+        // The engine's own draw list says the same, and the id map's legend follows the drawables.
+        let list = try DrawList(frame: frame, target: ReportFixtures.target, textures: library)
+        #expect(list.drawables.map(\.source) == [.tile(0), .tile(1), .tile(2), .tile(3), .quad(0), .sprite(0)])
+        #expect(list.mapIDs == [1, 2, 3, 4, 5, 2, 2, 6])
+        #expect(DrawList.outlineBox(of: projection) == PixelRect(x: -24, y: 0, width: 48, height: 28))
+        #expect(DrawList.outlineBox(of: try CorpusProjection.orthogonal.grid(origin: WorldPoint(x: 0.1, y: 7))) == PixelRect(x: 0, y: 0, width: 32, height: 32))
+        // As bytes it is a report of version 2: no field is a tile's own.
+        let bytes = try report.encoded()
+        guard case .object(let root) = try SceneJSON.parse([UInt8](bytes)), case .object(let intended)? = root["intended"],
+            case .array(let entries)? = intended["drawables"], case .object(let tile) = entries[1], case .object(let quadEntry) = entries[4]
+        else {
+            Issue.record("not a report of six drawables")
+            return
+        }
+        #expect(root["version"] == .int(2) && Set(tile.keys) == Set(quadEntry.keys))
+        #expect(tile["id"] == .string("tile:1") && tile["grid"] == .object(["h": .int(0), "i": .int(1), "j": .int(0)]) && tile["sortBox"] == .null)
+        #expect(tile["mode"] == .object(["desaturated": .object(["amount": .number("0.5"), "dim": .number("0.75")])]))
+        try ReportSchema.validate(bytes)
+        let observed = try ReportFixtures.observed(report)
+        try ReportSchema.validate(try observed.encoded())
+        #expect(try FrameReport(data: bytes) == report && (try FrameReport(data: bytes).encoded()) == bytes)
+        #expect(try report.intendedBytes() == (try ReportFixtures.report(frame, library).intendedBytes()))
+        // Measured from an id image, a tile owns its outline: the first is whole on the target and hidden by nobody.
+        let seen = try #require(observed.observed).drawables
+        let footprint = (0..<28).reduce(0) { sum, y in sum + (0..<48).filter { CorpusProjection.diamond48x28.covers(x: $0, y: y) }.count }
+        #expect(seen[0].visiblePixels == footprint && footprint > 600 && seen[3].visiblePixels == 0 && observed.disagreements().isEmpty)
+        // The scene's hash is of the frame as a scene file, which holds the tiles.
+        let scene = try FrameReport.scene(name: "tiles", view: "main", source: .file, time: nil, target: ReportFixtures.target, frame: frame)
+        var other = frame
+        other.tiles[1].dim = 0.5
+        #expect(scene.sha256 != (try FrameReport.scene(name: "tiles", view: "main", source: .file, time: nil, target: ReportFixtures.target, frame: other)).sha256)
+        // A frame the engine refuses has no report.
+        var bare = frame
+        bare.projection = nil
+        bare.sprites = []
+        #expect(throws: EngineError.invalidTile(index: 0, .withoutProjection)) { try ReportFixtures.report(bare, library) }
+        // And a frame with a projection and no tile lists none.
+        var empty = frame
+        empty.tiles = []
+        #expect(try ReportFixtures.report(empty, library).intended.drawables.map(\.id) == ["quad:0", "sprite:0"])
+    }
+
     @Test func `E-RPT-3 the animation state follows the time`() async throws {
         for time in [0, 2.25] {
             let report = try await ReportFixtures.catalogue("parts", time: time).report

@@ -141,7 +141,7 @@
         "culledReason", "layers"
       ],
       "properties": {
-        "id": {"description": "quad:<index> or sprite:<index>: the place in the description.", "type": "string"},
+        "id": {"description": "tile:<index>, quad:<index> or sprite:<index>: the place in the description.", "type": "string"},
         "mapId": {"description": "The id in the id map: the place in draw order plus 1.", "type": "integer", "minimum": 1},
         "order": {
           "type": ["object", "null"], "additionalProperties": false, "required": ["band", "depth", "id", "part"],
@@ -161,7 +161,7 @@
         "alpha": {"type": "number"},
         "mode": {"$ref": "#/$defs/mode"},
         "grid": {
-          "description": "Where the sprite stands on the frame's grid: i and j in tiles, h in height units, as Doubles. Null for a quad and for a sprite placed in world points.",
+          "description": "Where the sprite stands on the frame's grid: i and j in tiles, h in height units, as Doubles. Null for a quad and for a sprite placed in world points. A tile's lattice point, at height 0.",
           "type": ["object", "null"], "additionalProperties": false, "required": ["h", "i", "j"],
           "properties": {"h": {"type": "number"}, "i": {"type": "number"}, "j": {"type": "number"}}
         },

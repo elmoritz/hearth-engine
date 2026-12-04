@@ -23,17 +23,25 @@ canonically encoded.
 
 ## `intended`: what the frame is meant to draw
 
-Needs no GPU. One entry of `drawables` per quad and per sprite of the description, in draw order (quads, then
-sprites without an order key in the order given, then keyed sprites by their key):
+Needs no GPU. One entry of `drawables` per tile, per quad and per sprite of the description, in draw order (tiles
+in the order given, then quads, then sprites without an order key in the order given, then keyed sprites by their
+key):
 
 | Field | Meaning |
 |---|---|
-| `id` | `quad:<index>` or `sprite:<index>`: the place in the description, stable when the draw order changes. The consumer's own id arrives with picking (#26) |
+| `id` | `tile:<index>`, `quad:<index>` or `sprite:<index>`: the place in the description, stable when the draw order changes. The consumer's own id arrives with picking (#26) |
 | `mapId` | Its id in the id map: its place in draw order plus 1. 0 is "nothing here". The legend is complete by construction: every drawable has one, visible or not |
 | `order` | The sort key (`band`, `depth`, `id`, `part`), or `null`. Since version 2 `depth` is `null` for a key that leaves its depth to the grid: the projection's depth of the grid point |
 | `rect`, `canvas`, `mirrorAxis`, `tint`, `alpha`, `mode` | As the description holds them. The `rect` of a sprite with a grid point is relative to that point; `bounds` and each draw's `quad` are where it is drawn |
 | `grid` | Since version 2 (HE-22): where the sprite stands on the frame's grid, `i` and `j` in tiles and `h` in height units, as `Double`s; `null` for a quad and for a sprite placed in world points. Always `null` in version 1 |
 | `sortBox` | `null`: the engine has no sort box yet (#24). The ticket that adds it adds a report version |
+
+A tile (HE-7) is a drawable in the fields a sprite has, and adds none: `grid` is its lattice point at height 0,
+`rect` the box of the projection's tile outline relative to that point (what its fills are laid over), `mode` its
+dim and desaturation (`plain` with neither), `tint` white and `alpha` 1. Its `layers` are its ground, then its
+crossfade target with the progress as `intensity`, then its overlay, each a surface at rest; a target at progress
+0 is `absent`, `faded`. A draw's `quad` holds the tile's four vertices where a sprite's holds its corners: the
+first, the second, the fourth and the third vertex of the outline, the order the two triangles are drawn in.
 | `bounds` | The box of the corners of its draws, in target pixels; `null` without a draw |
 | `culled`, `culledReason` | Whether it leaves nothing on the target, and why: `noArea`, `nothingDrawn`, `offTarget`. The engine culls nothing yet; this is what the description and the geometry say |
 | `layers` | One per layer the sprite walks, bottom first, inserts at their slots; a quad is one surface layer |
@@ -97,3 +105,7 @@ The reader reads `format`, then `version`, then the body of that version; a vers
 
 The writer writes the current version. A report of version 1 reads as it did (no drawable on the grid, every
 key with a depth; a grid point or a `null` depth in it is refused) and is written back as version 2.
+
+Tiles (HE-7) added the id form `tile:<index>` and no field, so no version: a frame without tiles lists
+the drawables it did (`scene.sha256` follows the scene file's version, as it always has), and a tile's entry is
+read by the reader of version 2 as it stands.
