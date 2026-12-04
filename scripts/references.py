@@ -1334,6 +1334,100 @@ def self_test():
               and stage_why(dict(new_entry, view=7)) == pre + "no path"
               and stage_why(dict(new_entry, view=None)) == pre + no_view)
 
+        # HE-85: the manifest as the loop's Close step builds it. The cases above name a manifest's fields
+        # themselves and would pass while that step left one out, so here the names are read from the step's
+        # own text: .claude/commands/ticket/auto.md of the checkout this script lies in, read and never written.
+        def text_of(path):
+            """The text of the file at `path`; none when it cannot be read, which then names no field."""
+            try:
+                with open(path, encoding="utf-8") as f:
+                    return f.read()
+            except OSError:
+                return ""
+
+        def close_fields(text):
+            """The manifest fields the Close step names: in `### Close`, every word in backticks between the
+            manifest's file and the first stage command after it. Whatever the wording; no description, no field."""
+            section = re.search(r"^### Close\b.*?(?=^#{1,3} |\Z)", text, re.M | re.S)
+            described = section and re.search(r"HE-N-references\.json`(.*?)`[^`]*references\.py stage", section.group(0), re.S)
+            return re.findall(r"`([a-z_]+)`", described.group(1)) if described else []
+
+        def by_close(evidence, fields):
+            """A manifest entry as the Close step builds it: of what the implementer's Evidence lists for an
+            image, the fields the step names, and no other."""
+            return {f: evidence[f] for f in fields if f in evidence}
+
+        def stage_close(name, fields, *evidence):
+            """Stage, through the command, the manifest built from these fields of the Close step.
+            -> its exit code, the plan it printed, what it said, whether it left a report, whether it copied."""
+            file, target = os.path.join(tmp, name + ".json"), os.path.join(tmp, "staged-" + name)
+            with open(file, "w", encoding="utf-8") as f:
+                json.dump([by_close(e, fields) for e in evidence], f)
+            code, out = cli(["stage", "--ticket", "7", "--base", "main", "--manifest", file, "--out", target], root)
+            return (code, json.loads(out) if code == 0 else [], said[-1].strip(),
+                    os.path.isfile(staging_report_path(file)), os.path.exists(target))
+
+        def shape(entries):
+            return [(e["id"], e["path"], e["sha256"], e["changed"], sorted(e["uploads"]), e["labels"]) for e in entries]
+
+        close_text = text_of(os.path.join(ROOT, ".claude", "commands", "ticket", "auto.md"))
+        close = close_fields(close_text)
+        # What Evidence *References* gives the loop for a changed reference: every field a manifest entry has.
+        seen_changed = dict(changed_entry, gates="FLIP mean 0.01\nmax 3/255")
+        evidence = [seen_changed, new_entry, manifest[2]]
+        code, built, _, reported, copied = stage_close("close", close, *evidence)
+        check("E-GOLD-7 stage: a manifest built from the fields the loop's Close step names is staged",
+              code == 0 and len(plan) == 3 and shape(built) == shape(plan.values()) and reported and copied
+              and staging_run(7, built) == staging_run(7, list(plan.values()))
+              and built[0]["uploads"]["reference_url"] == os.path.join(tmp, "staged-close", rid + ".reference.png"))
+
+        def unnamed(field):
+            """The fields of a Close step whose text no longer names this one."""
+            return close_fields(close_text.replace("`%s`" % field, ""))
+
+        code, built, err, reported, copied = stage_close("close-no-view", unnamed("view"), *evidence)
+        # The negative control: with `view` gone from the step's text, the manifest it builds is not staged.
+        check("E-GOLD-7 stage: control a Close step that names no view builds a manifest that is refused",
+              "view" in close and unnamed("view") == [f for f in close if f != "view"]
+              and code == 2 and built == [] and err == "references: manifest entry 0: view: " + no_view
+              and not reported and not copied)
+
+        def close_why(field, of):
+            return stage_why(by_close(of, unnamed(field)))
+
+        missing_text = "manifest entry 0: %s is missing, longer than %d characters or more than one line"
+        check("E-GOLD-7 stage: a Close step that leaves out a field stage requires builds a manifest that is refused, and says which",
+              close_why("path", new_entry) == "manifest entry 0: path: no path"
+              and close_why("catalogue_id", new_entry) == "manifest entry 0: catalogue_id is not a catalogue id"
+              and close_why("variant", new_entry) == "manifest entry 0: variant is not lower-case letters, digits, `.`, `_` or `-`"
+              and close_why("gpu_family", new_entry) == missing_text % ("gpu_family", 80)
+              and close_why("intent", new_entry) == missing_text % ("intent", 300)
+              and close_why("view", new_entry) == pre + no_view
+              and close_why("view", seen_changed) == pre + no_view
+              and close_why("old_view", seen_changed) == "manifest entry 0: old_view: " + no_view
+              and close_why("diff", seen_changed) == "manifest entry 0: diff: a changed reference names no diff (D22 rule 1)")
+        check("E-GOLD-7 stage: the Close step names enough for a reference with nothing optional, and every field of a changed one",
+              sorted(new_entry) == ["catalogue_id", "gpu_family", "intent", "path", "variant", "view"]
+              and by_close(new_entry, close) == new_entry and stage_why(by_close(new_entry, close)) == "STAGED"
+              and by_close(seen_changed, close) == seen_changed and len(seen_changed) == 10
+              and stage_why(by_close(seen_changed, close)) == "STAGED"
+              and close_why("old_view", new_entry) == "STAGED" and close_why("diff", new_entry) == "STAGED"
+              and close_why("gates", seen_changed) == "STAGED" and close_why("render", seen_changed) == "STAGED"
+              and by_close(dict(new_entry, approved_by="an agent"), close) == new_entry
+              and by_close(new_entry, []) == {} and by_close({}, close) == {})
+        described = "### Close\nwrite `t/HE-N-references.json` (per candidate `path`, `view`). `python3 scripts/references.py stage`"
+        check("E-GOLD-7 stage: a text without the Close step's description of the manifest names no field",
+              close_fields(described) == ["path", "view"] and close_fields(described + "\n### Park\n`intent`") == ["path", "view"]
+              and close_fields("") == [] and text_of(os.path.join(tmp, "absent.md")) == "" and close_fields("### Close\n") == []
+              and close_fields(described.replace("### Close", "### Park")) == []
+              and close_fields(described.replace("HE-N-references.json", "HE-N-urls.json")) == []
+              and close_fields(described.replace("references.py stage", "references.py rows")) == []
+              and close_fields(described.replace("### Close", "### Park") + "\n### Close\n`path`") == []
+              and close_fields(described + " with `intent`, then `references.py stage` again") == ["path", "view"]
+              and close_fields("### Close\nwrite `HE-N-references.json` with `path`\n## Gate runs\n`view` `references.py stage`") == []
+              and stage_why(by_close(new_entry, [])) == "manifest entry 0: path: no path"
+              and text_of(os.path.join(tmp, "close.json")).startswith("[{"))
+
         composite = dict(new_entry, view=view(n_path, "edges", (b"dark", b"light")))
         light_file = os.path.join(root, views, "edges.over-F3F2EE.png")
         whole = stage_why(composite)

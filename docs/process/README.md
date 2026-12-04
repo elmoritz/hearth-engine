@@ -173,7 +173,11 @@ first one's URLs show another image), a key that is no row or no URL field, and 
 ticket waits in review and the
 loop goes on. A new round replaces the row, with `round` one higher. A headless run has no gallery tools: it leaves
 the staged files and a note in `.build/auto-loop/gallery-outbox/`, and the supervisor uploads and writes the rows
-after the run.
+after the run. The manifest's fields are the ones the loop's Close step names, and the self-test of
+`scripts/references.py` holds that step to `stage` (HE-85): it reads the names from
+`.claude/commands/ticket/auto.md` *Close*, between the manifest's file and the `stage` command, and stages a
+manifest built from them, so a step that no longer names a field `stage` requires fails the gate's `selftest`
+step and not the first submission. That file is the one place under `.claude/` a test reads.
 
 **What the owner is shown** (E-GOLD-7; decided on HE-66, 2026-12-02). An opaque reference is uploaded as stored,
 byte for byte. A partly transparent one is uploaded as two opaque pictures: the image composited as the engine
