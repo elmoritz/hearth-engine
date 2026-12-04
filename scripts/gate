@@ -10,7 +10,8 @@ fast (the implementer's loop, a minute or two):
   lint        scripts/lint.py
   build       scripts/metal-toolchain (B-TOOL-1), then swift build --build-tests (the package sets
               Swift 6 and warnings as errors, E-API-1). A green build is recorded beside its
-              hearth-harness (the binary's hash and a digest of the sources it was built from), and
+              hearth-harness (the binary's hash, a digest of the resource bundles beside it and a
+              digest of the sources it was built from; docs/schema/gate-build.md), and
               `python3 -I scripts/harness.py <arguments>` runs that binary by hand only while the record
               holds (E-GATE-5)
   test        swift test --parallel, with coverage

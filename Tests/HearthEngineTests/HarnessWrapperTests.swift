@@ -12,6 +12,8 @@ import Testing
     static let older = "harness: \(binary) is older than the checkout: Sources/, Package.swift or Package.resolved "
         + "changed since the gate's build step built it" + tail
     static let unrecorded = "harness: \(binary) has no build record of the gate's" + tail
+    static let rebundled = "harness: a resource bundle beside \(binary) (its shaders, its schemas) is not the one the "
+        + "gate's build step recorded: something built it again" + tail
 
     // MARK: happy
 
@@ -184,6 +186,41 @@ import Testing
         #expect(repo.called == nil)
     }
 
+    @Test func `E-GATE-5 a resource bundle changed since the record is refused and nothing runs`() throws {
+        // What the binary loads at run time lies in the bundles beside it, and a build can change one and leave
+        // the binary as it was: a shader mutant whose sources were put back, a build by hand of an edit that was
+        // then taken back. The binary's hash and the sources' digest both still match the record.
+        let files = FileManager.default
+        let changes: [(String, (URL) throws -> Void)] = [
+            ("shader library", { try "a mutant's shaders\n".write(to: $0.appendingPathComponent(WrapperRepo.library), atomically: true, encoding: .utf8) }),
+            ("new resource", { try "{}\n".write(to: $0.appendingPathComponent(WrapperRepo.resources + "/more.json"), atomically: true, encoding: .utf8) }),
+            ("deleted resource", { try files.removeItem(at: $0.appendingPathComponent(WrapperRepo.library)) }),
+            ("new bundle", {
+                let bundle = $0.appendingPathComponent(WrapperRepo.products + "/HearthEngine_HearthHarness.bundle/Contents/Resources")
+                try files.createDirectory(at: bundle, withIntermediateDirectories: true)
+                try "{}\n".write(to: bundle.appendingPathComponent("frame-report-1.schema.json"), atomically: true, encoding: .utf8)
+            }),
+        ]
+        for (name, change) in changes {
+            let repo = try WrapperRepo("bundle-\(name.replacingOccurrences(of: " ", with: "-"))")
+            defer { repo.remove() }
+            try repo.record()
+            #expect(try repo.wrapper(["render"]).code == 0, "\(name)")
+            try repo.forget()
+            let binary = try Data(contentsOf: repo.url.appendingPathComponent(Self.binary))
+            try change(repo.url)
+
+            let ran = try repo.wrapper(["render"])
+
+            #expect(ran.code == 69, "\(name)")
+            #expect(ran.error == Self.rebundled, "\(name)")
+            #expect(ran.output.isEmpty, "\(name)")
+            #expect(repo.called == nil, "\(name)")
+            // The control: the binary is the recorded file still, so only the bundle refused it.
+            #expect(try Data(contentsOf: repo.url.appendingPathComponent(Self.binary)) == binary, "\(name)")
+        }
+    }
+
     @Test func `E-GATE-5 a build record that cannot be read is refused`() throws {
         let repo = try WrapperRepo("record")
         defer { repo.remove() }
@@ -191,11 +228,17 @@ import Testing
         let record = "\(Self.binary).gate-build.json"
         let good = try String(contentsOf: repo.url.appendingPathComponent(record), encoding: .utf8)
         #expect(good.contains("\"schema\": \"hearth.gate-build/1\""))
+        let fields = try JSONSerialization.jsonObject(with: Data(good.utf8)) as? [String: String]
+        #expect(fields.map { Set($0.keys) } == ["schema", "binary", "bundles", "sources"])
+        #expect(fields?.filter { $0.key != "schema" }.values.allSatisfy { $0.count == 64 } == true)
+        #expect(!FileManager.default.fileExists(atPath: repo.url.appendingPathComponent(record + ".writing").path))
         let digest = String(repeating: "0", count: 64)
         let bad = [
             "not json", "[1, 2]", "", good.replacingOccurrences(of: "hearth.gate-build/1", with: "hearth.gate-build/2"),
             "{\"schema\": \"hearth.gate-build/1\", \"binary\": 7, \"sources\": \"\(digest)\"}",
             "{\"schema\": \"hearth.gate-build/1\", \"binary\": \"\(digest)\"}",
+            // A record of the binary and the sources alone says nothing of the bundles: it is none.
+            "{\"schema\": \"hearth.gate-build/1\", \"binary\": \"\(digest)\", \"sources\": \"\(digest)\"}",
         ]
 
         for text in bad {
@@ -315,6 +358,32 @@ import Testing
         #expect(try read("profile.txt") == "/tmp/the-caller's.profraw")
     }
 
+    @Test func `E-GATE-5 a bundle put back as it was recorded runs again and what else lies beside the binary is not asked`() throws {
+        let repo = try WrapperRepo("beside")
+        defer { repo.remove() }
+        try repo.record()
+
+        // The record is of content: the recorded shader library written again is the recorded one.
+        try repo.write("a mutant's shaders\n", to: WrapperRepo.library)
+        #expect(try repo.wrapper(["render"]).code == 69)
+        #expect(repo.called == nil)
+        try repo.write("shaders\n", to: WrapperRepo.library)
+        #expect(try repo.wrapper(["render"]).code == 0)
+        #expect(repo.called == ["render"])
+
+        // What the binary does not load: the objects and the coverage data of the build, and a dotfile in a bundle.
+        try repo.forget()
+        try repo.write("object\n", to: "\(WrapperRepo.products)/HearthEngine.o")
+        try FileManager.default.createDirectory(
+            at: repo.url.appendingPathComponent("\(WrapperRepo.products)/codecov"), withIntermediateDirectories: true)
+        try repo.write("counters\n", to: "\(WrapperRepo.products)/codecov/default.profdata")
+        try repo.write("finder\n", to: "\(WrapperRepo.resources)/.DS_Store")
+        let ran = try repo.wrapper(["render"])
+
+        #expect(ran.code == 0)
+        #expect(repo.called == ["render"])
+    }
+
     @Test func `E-GATE-5 a dotfile under Sources leaves the build current`() throws {
         let repo = try WrapperRepo("dotfile")
         defer { repo.remove() }
@@ -335,6 +404,9 @@ import Testing
 struct WrapperRepo {
     static let standIn = ".build/stand-in"
     static let products = ".build/out/Products/Debug"
+    /// The engine's resource bundle beside the binary, as the build lays it out, and the shader library in it.
+    static let resources = products + "/HearthEngine_HearthEngine.bundle/Contents/Resources"
+    static let library = resources + "/default.metallib"
 
     let url: URL
     let outside: URL
@@ -345,7 +417,7 @@ struct WrapperRepo {
         url = files.temporaryDirectory.appendingPathComponent(base)
         outside = files.temporaryDirectory.appendingPathComponent(base + "-outside")
         remove()
-        for folder in ["scripts", "Sources/E", "Tests/T", "docs", Self.standIn, Self.products] {
+        for folder in ["scripts", "Sources/E", "Tests/T", "docs", Self.standIn, Self.resources] {
             try files.createDirectory(at: url.appendingPathComponent(folder), withIntermediateDirectories: true)
         }
         try files.createDirectory(at: outside, withIntermediateDirectories: true)
@@ -377,6 +449,7 @@ struct WrapperRepo {
         try write("0\n", to: "\(Self.standIn)/bin.code")
         try installBinary()
         try write("0\n", to: "\(Self.products)/exit.code")
+        try write("shaders\n", to: Self.library)
     }
 
     /// Writes the stand-in `hearth-harness`: it records its arguments (each ended by a NUL), its folder and where

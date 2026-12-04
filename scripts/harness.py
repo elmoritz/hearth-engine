@@ -10,13 +10,18 @@ form the wrapper reads itself is `--self-test` as the only argument.
 
 The binary is the one `swift build --show-bin-path` names, and it runs only while it is the gate's build of the
 sources in this checkout. The gate's build step records every green build beside the binary
-(`hearth-harness.gate-build.json`, `hearth.gate-build/1`): the SHA-256 of the binary, and a digest of what it was
-built from, which is every file under Sources/ with Package.swift and Package.resolved, by path and content,
-files and folders whose name starts with a dot left out. The wrapper refuses, runs nothing and exits 69 when
+(`hearth-harness.gate-build.json`, `hearth.gate-build/1`, docs/schema/gate-build.md): the SHA-256 of the binary; a
+digest of what the binary loads at run time besides itself, which is every file in the resource bundles
+(`*.bundle`: the shader library, the report schemas) beside it; and a digest of what it was built from, which is
+every file under Sources/ with Package.swift and Package.resolved. Both digests are by path and content, files and
+folders whose name starts with a dot left out. The wrapper refuses, runs nothing and exits 69 when
 
+  the build path cannot be asked (no swift toolchain, or one that cannot be started or does not answer);
   there is no binary;
   the binary has no such record (somebody built it by hand);
   the binary is not the file that was recorded (something built it again: a mutant of the mutation step);
+  a bundle beside it is not what was recorded (a build of a changed shader or schema, which leaves the binary as
+    it was: a shader mutant of an interrupted mutation step, a build by hand of an edit that was then taken back);
   the sources are not the ones recorded (an edit, a new or deleted file, a commit or a switch that changed one).
 
 The record is of content, not of time. A commit that touches no source, a commit of what was already built and a
@@ -57,24 +62,60 @@ def file_digest(path):
     return h.hexdigest()
 
 
-def source_files(root):
-    """What the binary is built from, as sorted paths relative to the root: the package files that exist and
-    every file under Sources/. A name that starts with a dot is no source (.DS_Store, an editor's folder)."""
-    out = [p for p in PACKAGE_FILES if os.path.isfile(os.path.join(root, p))]
-    for folder, dirs, files in os.walk(os.path.join(root, "Sources")):
+def entry_digest(path):
+    """What stands for one entry of a tree in a digest: a file's `file_digest`, and for a link to a folder, which
+    is an entry and is not walked, the place it points to."""
+    if os.path.islink(path) and os.path.isdir(path):
+        return "-> " + os.readlink(path)
+    return file_digest(path)
+
+
+def tree_files(root, top):
+    """Every file under root/top, and every link to a folder there, as paths relative to the root. A name that
+    starts with a dot is left out, file or folder (.DS_Store, an editor's folder). No such folder: nothing."""
+    out = []
+    for folder, dirs, files in os.walk(os.path.join(root, top)):
+        links = [d for d in dirs if os.path.islink(os.path.join(folder, d))]
         dirs[:] = [d for d in dirs if not d.startswith(".")]
         rel = os.path.relpath(folder, root)
-        out += [os.path.join(rel, f) for f in files if not f.startswith(".")]
-    return sorted(out)
+        out += [os.path.join(rel, f) for f in files + links if not f.startswith(".")]
+    return out
+
+
+def digest_of(root, files):
+    """One digest over the paths and the contents of `files` (relative to the root, in the order given): it
+    changes with an edit, a new file, a deleted one and a rename, and with nothing else. No time is in it."""
+    h = hashlib.sha256()
+    for rel in files:
+        h.update(("%s\0%s\n" % (rel, entry_digest(os.path.join(root, rel)))).encode("utf-8", "surrogateescape"))
+    return h.hexdigest()
+
+
+def source_files(root):
+    """What the binary is built from, as sorted paths relative to the root: the package files that exist and
+    every file under Sources/."""
+    return sorted([p for p in PACKAGE_FILES if os.path.isfile(os.path.join(root, p))] + tree_files(root, "Sources"))
 
 
 def sources_digest(root):
-    """One digest over the paths and the contents of `source_files`: it changes with an edit, a new file, a
-    deleted one and a rename, and with nothing else. No time and no commit is in it."""
-    h = hashlib.sha256()
-    for rel in source_files(root):
-        h.update(("%s\0%s\n" % (rel, file_digest(os.path.join(root, rel)))).encode("utf-8", "surrogateescape"))
-    return h.hexdigest()
+    """The digest of `source_files`. No commit is in it."""
+    return digest_of(root, source_files(root))
+
+
+def bundle_files(folder):
+    """What a binary in `folder` loads at run time besides itself, as sorted paths relative to the folder: every
+    file in the resource bundles (`*.bundle`) the build put there. `Bundle.module` of each target with resources
+    is one of them: the engine's holds the shader library, the harness's the report schemas. Every bundle counts,
+    not a list of names, so a target that gains resources is covered the day it does. Nothing else in the folder
+    is loaded by the binary (it links its libraries statically), and nothing else is read here."""
+    bundles = [d for d in next(os.walk(folder), (folder, [], []))[1] if d.endswith(".bundle") and not d.startswith(".")]
+    return sorted(p for b in bundles for p in tree_files(folder, b))
+
+
+def bundles_digest(binary):
+    """The digest of `bundle_files` beside a binary."""
+    folder = os.path.dirname(binary)
+    return digest_of(folder, bundle_files(folder))
 
 
 def build_path(root, swift="swift", seconds=300):
@@ -87,6 +128,9 @@ def build_path(root, swift="swift", seconds=300):
         return None, "%s could not be asked: no swift toolchain" % asked
     except subprocess.TimeoutExpired:
         return None, "%s gave no answer in %g seconds" % (asked, seconds)
+    except OSError as x:
+        # A `swift` that is there and cannot be started (first on PATH and not executable): refused like the rest.
+        return None, "%s could not be asked: swift could not be started (%s)" % (asked, type(x).__name__)
     lines = r.stdout.strip().splitlines()
     if r.returncode != 0 or not lines:
         return None, "%s gave no build path (exit %d)" % (asked, r.returncode)
@@ -105,8 +149,8 @@ def record_path(binary):
 
 
 def read_record(binary):
-    """The build record beside a binary as {"binary": digest, "sources": digest}, or None when there is none
-    that reads: no file, no JSON object, another schema, or a digest that is not a string."""
+    """The build record beside a binary as its three digests, {"binary", "bundles", "sources"}, or None when
+    there is none that reads: no file, no JSON object, another schema, or a digest that is not a string."""
     try:
         with open(record_path(binary), encoding="utf-8") as f:
             said = json.load(f)
@@ -114,24 +158,30 @@ def read_record(binary):
         return None
     if not isinstance(said, dict) or said.get("schema") != SCHEMA:
         return None
-    record = {k: said.get(k) for k in ("binary", "sources")}
+    record = {k: said.get(k) for k in ("binary", "bundles", "sources")}
     return record if all(isinstance(v, str) for v in record.values()) else None
 
 
 def record_build(root, sources, swift="swift"):
-    """Write the record of the binary that is there now as the build of `sources` (a `sources_digest` taken
-    before the build started). -> the record's path, or None when there is no binary or the record could not be
-    written; a binary without a record is refused, so a failure here is on the safe side."""
+    """Write the record of the binary that is there now, with the bundles beside it as they are now, as the build
+    of `sources` (a `sources_digest` taken before the build started). -> the record's path, or None when there is
+    no binary or the record could not be written; a binary without a record is refused, so a failure here is on
+    the safe side, and it leaves no half-written file behind."""
     binary = built_binary(root, swift)
     if not binary:
         return None
     path = record_path(binary)
+    record = {"schema": SCHEMA, "binary": file_digest(binary), "bundles": bundles_digest(binary), "sources": sources}
     try:
         with open(path + ".writing", "w", encoding="utf-8") as f:
-            json.dump({"schema": SCHEMA, "binary": file_digest(binary), "sources": sources}, f, indent=1, sort_keys=True)
+            json.dump(record, f, indent=1, sort_keys=True)
             f.write("\n")
         os.replace(path + ".writing", path)
     except OSError:
+        try:
+            os.remove(path + ".writing")
+        except OSError:
+            pass
         return None
     return path
 
@@ -163,6 +213,9 @@ def check(root=ROOT, swift="swift"):
         return None, "%s has no build record of the gate's" % shown
     if record["binary"] != file_digest(binary):
         return None, "%s was built again since the gate's build step recorded it" % shown
+    if record["bundles"] != bundles_digest(binary):
+        return None, ("a resource bundle beside %s (its shaders, its schemas) is not the one the gate's build step "
+                      "recorded: something built it again" % shown)
     if record["sources"] != sources_digest(root):
         return None, ("%s is older than the checkout: Sources/, Package.swift or Package.resolved changed since "
                       "the gate's build step built it" % shown)
@@ -265,9 +318,20 @@ def self_test():
         os.symlink(os.path.join(root, "absent"), os.path.join(root, "Sources", "E", "D.swift"))
         dangling = sources_digest(root)
         os.remove(os.path.join(root, "Sources", "E", "D.swift"))
+        link = os.path.join(root, "Sources", "E", "L")
+        os.symlink(stand_in, link)
+        linked = (sources_digest(root), tree_files(root, "Sources"))
+        os.remove(link)
+        os.symlink(root, link)
+        relinked = sources_digest(root)
+        os.remove(link)
         checks += [
             ("an edit, a rename, a resolved file and a source that cannot be read each change the digest",
              len({first, edited, renamed, resolved, dangling}) == 5),
+            ("a link to a folder is an entry that stands for where it points, and is not walked",
+             len({first, linked[0], relinked}) == 3
+             and sorted(linked[1]) == ["Sources/E/A.swift", "Sources/E/B.swift", "Sources/E/L"]
+             and entry_digest(stand_in) == "unreadable"),
             ("the sources put back have the digest they had", sources_digest(root) == first),
         ]
 
@@ -282,7 +346,12 @@ def self_test():
         answer("\n")
         silent = build_path(root, swift)
         put(os.path.join(stand_in, "slow"), "#!/bin/sh\nexec sleep 30\n", 0o755)
+        put(os.path.join(stand_in, "locked"), "#!/bin/sh\necho " + products + "\n", 0o644)
         checks += [
+            ("a swift that is there and cannot be started is said as that, and is no error of this script",
+             build_path(root, os.path.join(stand_in, "locked"))
+             == (None, "swift build --show-bin-path could not be asked: swift could not be started (PermissionError)")
+             and check(root, os.path.join(stand_in, "locked"))[0] is None),
             ("the build path is the last line the query printed", found == (products, None) and last_line == (products, None)),
             ("a query that failed or printed nothing gives no path and says its exit code",
              failed == (None, no_path % 1) and silent == (None, no_path % 0)),
@@ -301,14 +370,19 @@ def self_test():
         put(binary, harness, 0o755)
         unrecorded = (check(root, swift), built_binary(root, swift))
         records = []
-        for text in ("not json", "[1]", '{"schema": "hearth.gate-build/2", "binary": "a", "sources": "b"}',
-                     '{"schema": "%s", "binary": 1, "sources": "b"}' % SCHEMA, '{"schema": "%s", "sources": "b"}' % SCHEMA):
+        for text in ("not json", "[1]", '{"schema": "hearth.gate-build/2", "binary": "a", "bundles": "c", "sources": "b"}',
+                     '{"schema": "%s", "binary": 1, "bundles": "c", "sources": "b"}' % SCHEMA,
+                     '{"schema": "%s", "bundles": "c", "sources": "b"}' % SCHEMA,
+                     '{"schema": "%s", "binary": "a", "sources": "b"}' % SCHEMA,
+                     '{"schema": "%s", "binary": "a", "bundles": null, "sources": "b"}' % SCHEMA):
             put(record_path(binary), text)
             records.append((read_record(binary), check(root, swift)))
-        put(record_path(binary), '{"schema": "%s", "binary": "a", "sources": "b", "more": 1}' % SCHEMA)
+        put(record_path(binary), '{"schema": "%s", "binary": "a", "bundles": "c", "sources": "b", "more": 1}' % SCHEMA)
         read = read_record(binary)
         other_binary = check(root, swift)
-        put(record_path(binary), json.dumps({"schema": SCHEMA, "binary": file_digest(binary), "sources": "b"}))
+        put(record_path(binary), json.dumps({"schema": SCHEMA, "binary": file_digest(binary), "bundles": "c", "sources": "b"}))
+        other_bundles = check(root, swift)
+        put(record_path(binary), json.dumps({"schema": SCHEMA, "binary": file_digest(binary), "bundles": empty, "sources": "b"}))
         other_sources = check(root, swift)
         written = record_build(root, first, swift)
         with open(record_path(binary), encoding="utf-8") as f:
@@ -317,6 +391,66 @@ def self_test():
         no_record = tail(" has no build record of the gate's")
         older = tail(" is older than the checkout: Sources/, Package.swift or Package.resolved changed since the gate's build step built it")
         again = tail(" was built again since the gate's build step recorded it")
+        rebundled = (None, "a resource bundle beside %s (its shaders, its schemas) is not the one the gate's build "
+                           "step recorded: something built it again" % shown)
+
+        # The bundles beside the binary: what it loads at run time. The engine's holds the shader library.
+        resources = os.path.join(products, "P_E.bundle", "Contents", "Resources")
+        library = os.path.join(resources, "default.metallib")
+        in_bundle = "P_E.bundle/Contents/Resources/default.metallib"
+        os.makedirs(resources)
+        put(library, "shaders\n")
+        new_bundle = check(root, swift)
+        record_build(root, first, swift)
+        with_bundle = (check(root, swift), bundle_files(products), bundles_digest(binary), read_record(binary)["bundles"])
+        put(library, "a mutant's shaders\n")
+        mutant = check(root, swift)
+        put(library, "shaders\n")
+        taken_back = check(root, swift)
+        put(os.path.join(resources, "more.json"), "{}\n")
+        added = check(root, swift)
+        os.remove(os.path.join(resources, "more.json"))
+        os.rename(library, library + "x")
+        renamed_resource = check(root, swift)
+        os.rename(library + "x", library)
+        os.makedirs(os.path.join(products, "P_H.bundle"))
+        empty_bundle = check(root, swift)
+        put(os.path.join(products, "P_H.bundle", "schema.json"), "{}\n")
+        second_bundle = (check(root, swift), bundle_files(products))
+        os.remove(os.path.join(products, "P_H.bundle", "schema.json"))
+        # What the binary does not load: a dotfile in a bundle, a bundle whose name starts with a dot, the objects
+        # and the coverage data beside it, and a folder that only ends like a bundle's name inside another folder.
+        put(os.path.join(resources, ".DS_Store"), "finder")
+        for folder, name in ((".hidden.bundle", "x.json"), ("codecov", "default.profdata"), ("codecov/in.bundle", "y.json")):
+            os.makedirs(os.path.join(products, folder))
+            put(os.path.join(products, folder, name), "{}\n")
+        put(os.path.join(products, "HearthEngine.o"), "object\n")
+        put(os.path.join(products, "loose.bundle.txt"), "no folder\n")
+        beside = (check(root, swift), bundle_files(products))
+        os.symlink(stand_in, os.path.join(resources, "Linked"))
+        linked_resource = check(root, swift)
+        os.remove(os.path.join(resources, "Linked"))
+        checks += [
+            ("a bundle that appeared beside a recorded binary is refused: the record is of the bundles as they were",
+             new_bundle == rebundled),
+            ("the bundles are every file in the folders named *.bundle beside the binary, and the record holds their digest",
+             with_bundle == ((binary, None), [in_bundle], hashlib.sha256(
+                 ("%s\0%s\n" % (in_bundle, hashlib.sha256(b"shaders\n").hexdigest())).encode()).hexdigest(),
+                 bundles_digest(binary))
+             and with_bundle[2] != empty),
+            ("a shader library that changed while the binary and the sources did not is refused, and current again once it is the recorded one",
+             mutant == rebundled and taken_back == (binary, None)),
+            ("a new file in a bundle, a renamed one and a second bundle with a file are each refused",
+             added == rebundled and renamed_resource == rebundled
+             and second_bundle == (rebundled, [in_bundle, "P_H.bundle/schema.json"])),
+            ("an empty bundle holds nothing the binary could load", empty_bundle == (binary, None)),
+            ("a dotfile in a bundle, a bundle named with a dot, and what else lies beside the binary are no part of the record",
+             beside == ((binary, None), [in_bundle])),
+            ("a link to a folder in a bundle is refused", linked_resource == rebundled),
+            ("a folder that is not there has no bundles, and the digest of none is the digest of nothing",
+             bundle_files(os.path.join(tmp, "nowhere")) == []
+             and bundles_digest(os.path.join(tmp, "nowhere", NAME)) == empty),
+        ]
         checks += [
             ("a build path that cannot be asked is the first refusal", unasked == (None, no_path % 1)),
             ("no binary is refused, is nothing the gate can run, and gets no record",
@@ -324,13 +458,14 @@ def self_test():
              and built_binary(root, os.path.join(stand_in, "absent")) is None),
             ("a binary nobody recorded is refused though it is there", unrecorded == (no_record, binary)),
             ("a record that is no object of this schema with two digests does not read, and is refused as none",
-             records == [(None, no_record)] * 5),
-            ("a record reads as its two digests", read == {"binary": "a", "sources": "b"}),
-            ("a binary that is not the recorded file is refused before its sources are asked", other_binary == again),
+             records == [(None, no_record)] * 7),
+            ("a record reads as its three digests", read == {"binary": "a", "bundles": "c", "sources": "b"}),
+            ("a binary that is not the recorded file is refused before its bundles and its sources are asked", other_binary == again),
+            ("a recorded binary beside other bundles is refused before its sources are asked", other_bundles == rebundled),
             ("a recorded binary of other sources is older than the checkout", other_sources == older),
             ("the record is written beside the binary, whole, and nothing is left of the writing",
              written == binary + ".gate-build.json"
-             and json.loads(text) == {"schema": SCHEMA, "binary": file_digest(binary), "sources": first}
+             and json.loads(text) == {"schema": SCHEMA, "binary": file_digest(binary), "bundles": empty, "sources": first}
              and text.endswith("}\n") and not os.path.exists(written + ".writing")),
             ("the recorded build of the checkout's sources is the binary to run", current == (binary, None)),
         ]
@@ -360,10 +495,13 @@ def self_test():
         after_again = check(root, swift)
         os.remove(record_path(binary))
         os.makedirs(record_path(binary))
-        blocked = (recorded_build(build(0), root, swift), record_build(root, first, swift), check(root, swift))
+        blocked = (recorded_build(build(0), root, swift), record_build(root, first, swift), check(root, swift),
+                   os.path.exists(record_path(binary) + ".writing"))
         os.rmdir(record_path(binary))
-        if os.path.exists(record_path(binary) + ".writing"):
-            os.remove(record_path(binary) + ".writing")
+        # The half-written file cannot be made either: the record that could not be written is still no error.
+        os.makedirs(record_path(binary) + ".writing")
+        unwritable = (record_build(root, first, swift), os.path.exists(record_path(binary)))
+        os.rmdir(record_path(binary) + ".writing")
         os.remove(binary)
         gone = recorded_build(build(0), root, swift)
         put(binary, harness, 0o755)
@@ -377,8 +515,9 @@ def self_test():
             ("a source that changed while the build ran leaves a record of the sources before it",
              racing == (0, "built\n") and after_race == older),
             ("the next green build of those sources is current again", again_green[0] == 0 and after_again == (binary, None)),
-            ("a record that cannot be written is no record, and the build's result is still returned",
-             blocked == ((0, "built\n"), None, no_record)),
+            ("a record that cannot be written is no record, the build's result is still returned, and the half-written file is removed",
+             blocked == ((0, "built\n"), None, no_record, False)),
+            ("a record whose writing cannot start is no record either", unwritable == (None, False)),
             ("a green build that left no binary records nothing",
              gone == (0, "built\n") and not os.path.exists(record_path(binary))),
             ("the build ran once per call", calls == [0, 1, 0, 1, 0, 0, 0, 0]),
@@ -416,6 +555,17 @@ def self_test():
         codes = [wrapped(["verify"], c)[0] for c in (0, 1, 2, 3)]
         odd = [wrapped(a)[3] for a in (["--self-test", "x"], ["-h"], ["a b", "*", "--"])]
         own = wrapped(["render"], 0, {"LLVM_PROFILE_FILE": "/tmp/mine.profraw"})
+        # What a shader mutant leaves when the mutation step is interrupted: the sources restored, the binary
+        # untouched, the mutant's shader library in the bundle.
+        put(library, "a mutant's shaders\n")
+        mutated = wrapped(["render"])
+        put(library, "shaders\n")
+        gate_built = wrapped(["render"])
+        # No swift on PATH, and one that is there and is not executable: each refused, neither a traceback.
+        no_swift = wrapped(["render"], 0, {"PATH": os.path.join(tmp, "nowhere")})
+        os.makedirs(os.path.join(tmp, "locked"))
+        put(os.path.join(tmp, "locked", "swift"), "#!/bin/sh\n", 0o644)
+        locked_swift = wrapped(["render"], 0, {"PATH": os.path.join(tmp, "locked")})
         os.chmod(binary, 0o644)
         unstartable = wrapped(["vendor"])
         said = "harness: %s; run scripts/gate fast: its build step builds hearth-harness and records the build. Nothing was run.\n"
@@ -428,6 +578,14 @@ def self_test():
             ("arguments that are no subcommand are passed through, the self-test's name among others too",
              odd == [["--self-test", "x"], ["-h"], ["a b", "*", "--"]]),
             ("a caller's own place for the coverage counters is kept", own[0] == 0 and own[4] == "/tmp/mine.profraw"),
+            ("a bundle file changed after the gate's record is refused with exit 69 and no call, and runs once it is the recorded one again",
+             mutated == (REFUSED, "", said % ("a resource bundle beside %s (its shaders, its schemas) is not the one "
+                                              "the gate's build step recorded: something built it again" % shown), None, "")
+             and gate_built[0] == 0 and gate_built[3] == ["render"]),
+            ("no swift and a swift that cannot be started are refused with exit 69 and one line each",
+             no_swift == (REFUSED, "", said % "swift build --show-bin-path could not be asked: no swift toolchain", None, "")
+             and locked_swift == (REFUSED, "", said % "swift build --show-bin-path could not be asked: swift could not "
+                                                       "be started (PermissionError)", None, "")),
             ("a binary that cannot be started is refused and nothing ran",
              unstartable == (REFUSED, "", said % (shown + " could not be started (PermissionError)"), None, "")),
         ]
