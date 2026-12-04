@@ -1281,6 +1281,8 @@ def self_test():
         detached = checkout(repo)
         g("switch", "--quiet", "main")
         g("config", "core.logAllRefUpdates", "false")
+        open(os.path.join(repo, ".git", "logs", "HEAD"), "w").close()
+        emptied = checkout(repo)
         os.remove(os.path.join(repo, ".git", "logs", "HEAD"))
         bare_log = checkout(repo)
         g("switch", "--quiet", "other")
@@ -1302,7 +1304,8 @@ def self_test():
             ("a detached head is on no branch", detached[0] == first[0] and detached[1] == ""
              and moved(back, detached).endswith("is now at %s on no branch" % first[0][:9])),
             ("without a reflog a checkout reads as head and branch, and a round trip is not seen",
-             bare_log == (first[0], "refs/heads/main", "") and bare_trip == bare_log and moved(bare_log, bare_trip) is None),
+             bare_log == (first[0], "refs/heads/main", "") and bare_trip == bare_log and moved(bare_log, bare_trip) is None
+             and emptied == bare_log),
             ("a folder that is no repository, and a repository with no commit, read without a crash",
              empty_repo[1:] == ("", "") and unborn[1:] == ("refs/heads/main", "") and moved(unborn, unborn) is None
              and moved(unborn, first) is not None),

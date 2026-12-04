@@ -56,11 +56,10 @@ def parse_processes(text):
     return table
 
 
-def processes():
+def processes(ps=("ps", "-axo", "pid=,ppid=,lstart=,comm=")):
     """The process table, or None when `ps` did not give one that holds this process."""
     try:
-        r = subprocess.run(["ps", "-axo", "pid=,ppid=,lstart=,comm="], capture_output=True, text=True, timeout=60,
-                           env=dict(os.environ, LC_ALL="C"))
+        r = subprocess.run(list(ps), capture_output=True, text=True, timeout=60, env=dict(os.environ, LC_ALL="C"))
     except (OSError, subprocess.TimeoutExpired):
         return None
     table = parse_processes(r.stdout)
@@ -406,6 +405,26 @@ def lock_checks(go, healthy):
             ("the lock of a checkout is .build/auto-loop/loop.lock below it, for the caller's session or the pid named",
              where == os.path.join(tmp, ".build", "auto-loop", "loop.lock") and LOCK == ".build/auto-loop/loop.lock"
              and (whose is None or whose in seen) and whose == session_of(me, seen or {}) and named[:2] == (where, 5)),
+            ("a `ps` that cannot be run, and one whose answer does not hold this process, give no table",
+             processes(("no-such-command-hearth",)) is None and processes(("true",)) is None
+             and processes(("echo", "1 0 Wed Nov 25 23:45:00 2026 /sbin/launchd")) is None),
+        ]
+        # The doctor's own reading, in a checkout of its own: no lock, then one held by launchd, which is always
+        # live and never this call's session.
+        import io
+        checkout =os.path.join(tmp, "checkout")
+        unlocked = go(healthy, lock=None, root=checkout)
+        os.makedirs(os.path.join(checkout, ".build", "auto-loop"))
+        with open(os.path.join(checkout, LOCK), "w") as f:
+            f.write(lock_text(1, real or {1: (0, "", "")}))
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            usage = main(["--lock", "--pid"])
+        checks += [
+            ("the doctor reads the lock of the checkout it is run in: none passes, another live process's fails that check alone",
+             unlocked == go(healthy) and go(healthy, lock=None, root=checkout) == dict(go(healthy), **{"loop-lock": False})),
+            ("a lock command is answered by main with its line and its exit code",
+             usage == 64 and said.getvalue() == "usage: scripts/loop-doctor --lock [--pid N]\n"),
         ]
     return checks
 
@@ -429,8 +448,10 @@ def self_test():
     files = {IMPLEMENTER: good_impl, SETTINGS: good_set}
 
     # The doctor of these cases never reads this checkout's lock: a loop may be live here while they run.
-    def go(answers, f=files, m="engine-01", lock=("absent", "no loop holds this checkout")):
-        return {c: ok for c, ok, _ in doctor(m, runner=fake(answers), read=lambda p: f[p], lock=lambda: lock)}
+    # `lock=None` with a `root` is the doctor's own reading of the lock below that folder.
+    def go(answers, f=files, m="engine-01", lock=("absent", "no loop holds this checkout"), root=ROOT):
+        return {c: ok for c, ok, _ in doctor(m, root=root, runner=fake(answers), read=lambda p: f[p],
+                                             lock=(lambda: lock) if lock else None)}
 
     def with_(**kw):
         d = dict(healthy)
