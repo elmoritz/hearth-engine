@@ -12,7 +12,8 @@ library that accounts, evicts, purges and replaces them; since HE-47 the frame l
 purges it on a memory warning. Since HE-3 the scene is composited in linear light and encoded once, by the final
 stage (D1, provisional until #49). Since HE-4 a frame also holds sprites: stacks of layers with named slots, glow,
 intensity, tint, alpha and fill modes, all through the one premultiplied blend state. Since HE-5 a layer has a pose
-(turned about a pivot, or one cell of a sheet) and a sprite a canvas and a mirror axis.
+(turned about a pivot, or one cell of a sheet) and a sprite a canvas and a mirror axis. Since HE-35 the harness
+converts a pinned art export into the oracle tier of the corpus, vendored under `Tests/` (D21 amendment).
 
 ## Invariants
 
@@ -54,7 +55,7 @@ One package (`Package.swift`: Swift 6 language mode and warnings as errors on ev
 | `HearthEngine` | `Sources/HearthEngine` | The engine: values, errors, the frame plan, the GPU boundary, shaders, the frame loop | Metal, QuartzCore, Foundation, os |
 | `HearthHarness` | `Sources/HearthHarness` | What tests, the D22 harness tool and later the viewer and the benchmark app are built on: device probe, receipts, golden comparison, synthetic corpus, scene catalogue, the frame report and the tool's commands | `HearthEngine`, Metal, Foundation, CryptoKit |
 | `hearth-harness` | `Sources/hearth-harness` | The D22 harness as a command: `HarnessCommand` hands the process's arguments to `HarnessTool.run`, prints what it returns and exits with its code. No logic of its own; the test target depends on it so that the entry is compiled and reached by a test | `HearthHarness`, Foundation |
-| `HearthEngineTests` | `Tests/HearthEngineTests` | The E and B suites that run on the Mac; `Fixtures/` holds a scene file of every version the engine reads (E-SER-2) and the version-1 file whose rendering is pinned (E-SER-4) | both |
+| `HearthEngineTests` | `Tests/HearthEngineTests` | The E and B suites that run on the Mac; `Fixtures/` holds a scene file of every version the engine reads (E-SER-2) and the version-1 file whose rendering is pinned (E-SER-4); `Oracle/` is the vendored oracle tier of the art corpus (HE-35, E-CORPUS-3), the one folder with binary assets | both |
 
 The engine imports nothing of the harness. Inside `HearthEngine`:
 
@@ -450,6 +451,29 @@ Inside `HearthHarness`:
   straight chain is averaged and left, and level 0 is never rewritten. The alpha fixtures (`square`,
   `building`, `premultiplied`, `alphaPage`) start from straight texels; `alphaPage`'s defaults are the page as it
   ships and each argument breaks one thing for a negative control.
+- **`Corpus/ForeignPNG`** (HE-35): the reader of an 8-bit RGBA, non-interlaced PNG from any writer: chunks and
+  CRCs through `PNGDecoder.chunks`, inflate through Foundation, the Adler-32 checked, the five filter types
+  undone. The pixels come back as the file holds them, straight alpha, a colour under alpha 0 included; every other
+  file is a `PNGFault`. No image framework. It serves the conversion below and nothing else: a stored reference
+  is read by `PNGDecoder` only.
+- **`Corpus/OracleTier`** (HE-35, D21 amendment, E-CORPUS-3): the oracle tier of the art corpus, until the
+  consumer's adapter exports it. The tier is the folder `Tests/HearthEngineTests/Oracle`: `KIT_VERSION` (the
+  export's version and commit), `sources.json` (`OracleSources`, `hearth.oracle-sources` version 1: per container
+  the export's file it was converted from and that file's SHA-256, per reference its size and the containers it
+  is laid out from, each at a pixel), the containers, three scene files written by hand (`oracle-glow`,
+  `oracle-buildings`, `oracle-tiles`, version 6, canonical) and their references. `OracleTier.vendor(export:tier:views:)`
+  is the conversion and the one entry point: it holds the pin to the stamp of the export's index (`corpus.json`),
+  refuses a dirty export, a source the index does not list and a hash that is not the index's or not the file's,
+  converts each source through `ForeignPNG` and `container(_:)` (`KTX2File`: RGBA8, sRGB, straight alpha, one
+  level, the PNG's bytes unchanged) and records each reference through `ReferenceStore`. Everything is converted
+  and laid out before anything is written. `reference(_:pages:)` lays a reference out from the containers'
+  pixels, premultiplied by `RGBA8.premultiplied()`, and composites nothing: a pixel two parts both cover is
+  `OracleFault.overlap`, because how two renders look on top of each other is what the oracle is asked. So only
+  a scene whose layers the engine stacks (the glow scene) sets the engine's compositing against Blender's; a
+  scene laid out side by side holds the texture path to Blender's pixels. The export's index is read for its
+  stamp and its hashes; no manifest of the kit is read by anything (invariant 3), and which layers a scene stacks
+  is in the scene file. The containers are drawn one texel per pixel: they have no mips and are not for filtered
+  use (a straight page that is filtered halos, pitfall 2.3).
 - **`Footprint`**: the process's `phys_footprint`.
 - **`HarnessScene`**: a named scene, its textures and its frame as a function of `EngineTime`. `catalogue()` is the
   scene catalogue of D19; `postcard` is its smoke-test scene and stays opaque; `overlay` holds what is blended
@@ -488,7 +512,8 @@ Inside `HearthHarness`:
   count, every string cut at 64 scalars. `HarnessError` is the typed error of all of it, each case with a `code`
   and an exit code.
 - **`Tool/`** (HE-27): `HarnessTool.run(_:gpu:)`, the six commands of D22 (`render`, `report`, `pick`, `probe`,
-  `diff`, `verify`) as one function from arguments to an exit code and one canonical JSON object
+  `diff`, `verify`) and, since HE-35, `vendor` (`--export DIR --tier DIR --views DIR`: `OracleTier.vendor`, its
+  refusals `HarnessError.oracle` with exit 2) as one function from arguments to an exit code and one canonical JSON object
   (`ReportSchema.Definition.toolOutput`). Exit 0 done, 1 what was asked failed, 2 a usage error or input that
   cannot be read, 3 a GPU is needed and there is none. A scene is a view of a scene file (rendered as written, no
   time; textures from `--textures DIR` as `<name>.ktx2`, then from the catalogue's textures by name) or a
@@ -619,6 +644,9 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
 - `SyntheticCorpus`, `CorpusProjection`, `CorpusEntry`, `CorpusBox`, `HarnessScene`, `SplitMix64`,
   `PixelImage.sha256`.
 - `KTX2File`, `ASTCBlock`, `MipChain`, `TextureFixtures`, `Footprint`.
+- The oracle tier (HE-35): `OracleTier` (`vendor(export:tier:views:)`, `container(_:)`, `reference(_:pages:)`,
+  `stampFile`, `listingFile`, `indexFile`) with `Vendored`; `OracleSources` (`init(data:)`) with `Container`,
+  `Part` and `Reference`; `OracleFault`, carried by `HarnessError.oracle`; `ForeignPNG.decode`.
 
 ## Extension points
 
@@ -687,7 +715,11 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   later scene-file version that spells those cases, and until then only catalogue scenes carry them. A receipt
   field is a `Receipt.version`. Picking (#26) queries `DrawList` and
   uses the id image as its oracle; the Simulator's draw-list comparison (E-SIM-1) compares `intendedBytes()`. A
-  new harness command is a case of `ToolArguments.Command` and of `HarnessTool.perform`.
+  new harness command is a case of `ToolArguments.Command` and of `HarnessTool.perform`, as `vendor` is (HE-35).
+- **The art tier**: a new kit version is a new `KIT_VERSION` and new hashes in `sources.json`, then
+  `hearth-harness vendor` against that export; a fourth oracle scene is a scene file, its containers and its
+  reference in the listing. When the consumer's adapter exports the art tier (K-CORPUS-1, C-EXPORT-1), its scene
+  files and containers replace this folder and `OracleTier` goes with it.
 - **Serialisation**: a field of `FrameDescription` or `Quad` is a field of the scene file. Adding one, or the tile
   layers' content, is a new version: `SceneFile.version` and `supportedVersions` grow, `SceneFileCodec` decodes each
   supported version, and a `Fixtures/scene-v<N>.json` is added and never edited, so every earlier file keeps
