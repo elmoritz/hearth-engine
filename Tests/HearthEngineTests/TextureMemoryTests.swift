@@ -47,7 +47,8 @@ import Testing
 
     /// Whether every reading lies within 2% or 2 MiB of the first, whichever is larger, in either direction
     /// (E-MEM-2). Integer arithmetic, so the boundary is exact. E-TEX-11 applies the same limit, as
-    /// `footprintLimit`, to the two ends of its series through `replaceVerdict`, which may set one step aside.
+    /// `footprintLimit`, upward only, to the baseline and the end of its series through `replaceVerdict`, which may
+    /// set one step aside.
     static func withinFootprintLimit(_ readings: [UInt64]) -> Bool {
         guard let first = readings.first else { return false }
         return readings.allSatisfy { reading in
@@ -183,11 +184,18 @@ import Testing
     /// concurrency runtime settle over the first few replaces, about three pages' worth, and stay flat after.
     static let replaceWarmup = 5
 
-    /// The reading after replace `replaceWarmup` and the reading after the last replace, or `nil` when there are
-    /// fewer readings than the warm-up.
+    /// How many readings the baseline is taken from, the first of them the one after replace `replaceWarmup`
+    /// (HE-137, decided 2026-12-04). One reading is not a baseline: `phys_footprint` can stand megabytes above
+    /// its neighbours for a single reading, and a series measured from such a reading ends far below it.
+    static let baselineReadings = 3
+
+    /// The baseline, which is the median of the readings after replaces 5, 6 and 7, and the reading after the
+    /// last replace; `nil` when there are fewer than those seven readings. Of three readings one that stands
+    /// out, above or below, is never the median, wherever among the three it is.
     static func steadyState(_ readings: [UInt64]) -> (baseline: UInt64, last: UInt64)? {
-        guard readings.count >= replaceWarmup, let last = readings.last else { return nil }
-        return (readings[replaceWarmup - 1], last)
+        let window = readings.dropFirst(replaceWarmup - 1).prefix(baselineReadings).sorted()
+        guard window.count == baselineReadings, let last = readings.last else { return nil }
+        return (window[baselineReadings / 2], last)
     }
 
     /// The largest change `withinFootprintLimit` accepts against `baseline`: 2% of it or 2 MiB, whichever is larger.
@@ -197,28 +205,33 @@ import Testing
 
     /// What a replace series says about the footprint after its warm-up (E-TEX-11).
     enum ReplaceVerdict: Equatable {
-        /// The last reading is within the limit of the baseline.
+        /// The last reading is at most the limit above the baseline, or below it.
         case flat
         /// It is not, because the reading after replace `replace` rose `bytes` above the highest reading before it;
         /// without that rise it is.
         case step(replace: Int, bytes: UInt64)
-        /// The footprint grew, or fell, past the limit.
+        /// The footprint grew past the limit.
         case outside
     }
 
-    /// The verdict on the readings after each replace, or `nil` when there are fewer than the warm-up.
+    /// The verdict on the readings after each replace, or `nil` when there are fewer than the baseline needs.
     ///
-    /// The baseline is the reading after replace `replaceWarmup` and the limit is `footprintLimit` of it. A series
-    /// whose last reading is past the limit is still steady when one rise, of at most twice the limit, accounts for
-    /// it: the last reading within half the limit of the baseline plus that rise. The Metal driver takes memory on
-    /// the process's graphics ledger once, at a replace nothing in the engine chooses and in no engine resource
-    /// (HE-62: up to 2.5 MB when many processes share the GPU).
+    /// The baseline is `steadyState`'s median and the limit is `footprintLimit` of it. The verdict is about
+    /// growth and compares one way (HE-137): a leak is memory that stays, so a series that ends below its
+    /// baseline, however far, is flat. A series whose last reading is more than the limit above the baseline is
+    /// still steady when one rise, of at most twice the limit, accounts for it: the last reading within half the
+    /// limit of the baseline plus that rise. The Metal driver takes memory on the process's graphics ledger once,
+    /// at a replace nothing in the engine chooses and in no engine resource (HE-62: up to 2.5 MB when many
+    /// processes share the GPU).
     ///
     /// A rise is what a reading adds above the highest reading since the baseline, the baseline included, so the
-    /// rises add up to how far the series got above its baseline. The recovery from a dip adds nothing and is no
-    /// rise (HE-77: measured against the reading before it, a recovery was set aside as the step and hid a climb
-    /// of its own size), and a jump that follows a fall counts from the high, not from the fall. A leak per
-    /// replace is a slope: with one of its rises set aside the others must fit in half the limit.
+    /// rises add up to how far the series got above its baseline. The readings compared are those after the
+    /// three the baseline is taken from: none of the three is a rise or a high, so one that stands out excuses
+    /// nothing later, and a rise in the third of them is seen in the reading that follows. The recovery from a
+    /// dip adds nothing and is no rise (HE-77: measured against the reading before it, a recovery was set aside
+    /// as the step and hid a climb of its own size), and a jump that follows a fall counts from the high, not
+    /// from the fall. A leak per replace is a slope: with one of its rises set aside the others must fit in half
+    /// the limit.
     ///
     /// The bound: that holds for the part of a climb made at or above the high. What a series climbs while it
     /// sits below its high is not seen until it passes the high, and arrives there as one rise. So a dip of depth
@@ -228,15 +241,12 @@ import Testing
     static func replaceVerdict(_ readings: [UInt64]) -> ReplaceVerdict? {
         guard let (baseline, last) = steadyState(readings) else { return nil }
         let limit = footprintLimit(baseline)
-        let change = last > baseline ? last - baseline : baseline - last
-        if change <= limit {
-            return .flat
-        }
-        // A fall past the limit is not a step: a rise on the way only puts the last reading further from it.
-        guard last > baseline else { return .outside }
+        // Growth only: a series that ends at or below its baseline has no change to hold to the limit.
+        guard last > baseline, last - baseline > limit else { return .flat }
+        let change = last - baseline
         var step: (replace: Int, bytes: UInt64)?
         var high = baseline
-        for index in replaceWarmup..<readings.count where readings[index] > high {
+        for index in (replaceWarmup - 1 + baselineReadings)..<readings.count where readings[index] > high {
             let rise = readings[index] - high
             high = readings[index]
             let rest = change > rise ? change - rise : rise - change
@@ -247,10 +257,12 @@ import Testing
         return step.map { .step(replace: $0.replace, bytes: $0.bytes) } ?? .outside
     }
 
-    /// The line the E-TEX-11 child prints for `readings`: the two ends and the verdict, with the step it set aside.
+    /// The line the E-TEX-11 child prints for `readings`: the baseline, the last reading and the verdict, with the
+    /// step it set aside.
     static func replaceReport(_ readings: [UInt64]) -> String? {
         guard let (baseline, last) = steadyState(readings), let verdict = replaceVerdict(readings) else { return nil }
-        let ends = "E-TEX-11 replace \(replaceWarmup) to \(readings.count): \(baseline) to \(last)"
+        let window = "\(replaceWarmup) to \(replaceWarmup - 1 + baselineReadings)"
+        let ends = "E-TEX-11 median of replaces \(window) to replace \(readings.count): \(baseline) to \(last)"
         switch verdict {
         case .flat: return "\(ends), within 2% or 2 MiB"
         case .step(let replace, let bytes): return "\(ends), within 2% or 2 MiB beside one step of \(bytes) at replace \(replace)"
