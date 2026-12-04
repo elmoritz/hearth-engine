@@ -261,6 +261,42 @@ public struct GridProjection: Sendable, Hashable {
         worldPoint(of: LatticePoint(i: tile.i &+ vertex.i, j: tile.j &+ vertex.j))
     }
 
+    /// Whether every turn of the outline goes the same way, none of them straight: for four vertices, a convex
+    /// quadrilateral in perimeter order, which is what two triangles along one diagonal cover exactly once
+    /// (E-TILE-1). A reflex vertex, a crossing order, three vertices on one line and a repeated vertex all fail
+    /// it. Exact in lattice integers; an edge longer than `Int` holds fails it too, as a tile's vertices would
+    /// wrap along it.
+    var outlineTurnsOneWay: Bool {
+        var way = 0
+        for index in outline.indices {
+            let turn = GridProjection.turn(
+                outline[index], outline[(index + 1) % outline.count], outline[(index + 2) % outline.count])
+            guard let turn, turn != 0, way == 0 || turn == way else { return false }
+            way = turn
+        }
+        return true
+    }
+
+    /// Which way the path from `a` over `b` to `c` turns in lattice coordinates: the sign of the cross product
+    /// of its two edges, 0 when it goes straight on or back. The products are taken at full width, so the sign
+    /// is exact for any edges; nil when an edge itself is longer than `Int` holds.
+    static func turn(_ a: LatticePoint, _ b: LatticePoint, _ c: LatticePoint) -> Int? {
+        let (ui, first) = b.i.subtractingReportingOverflow(a.i)
+        let (uj, second) = b.j.subtractingReportingOverflow(a.j)
+        let (vi, third) = c.i.subtractingReportingOverflow(b.i)
+        let (vj, fourth) = c.j.subtractingReportingOverflow(b.j)
+        guard !first, !second, !third, !fourth else { return nil }
+        let left = ui.multipliedFullWidth(by: vj)
+        let right = uj.multipliedFullWidth(by: vi)
+        if left.high != right.high {
+            return left.high < right.high ? -1 : 1
+        }
+        if left.low != right.low {
+            return left.low < right.low ? -1 : 1
+        }
+        return 0
+    }
+
     /// `rect` moved by where `point` is: the rectangle of a sprite placed at a grid position (E-GRID-3). The one
     /// place a grid point becomes target pixels: the sum is taken in `Double` and narrowed once.
     public func placed(_ rect: PixelRect, at point: GridPoint) -> PixelRect {

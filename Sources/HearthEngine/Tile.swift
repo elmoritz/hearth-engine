@@ -13,8 +13,14 @@
 /// in and is refused (`TileFault.regionTrimmed`).
 ///
 /// A frame draws every tile's ground before anything else, in the order given, then its opaque quads, then each
-/// tile's crossfade target and overlay, then everything blended (E-PASS-3). Tiles need the frame's projection,
-/// and one whose outline has four vertices.
+/// tile's crossfade target and overlay, then everything blended (E-PASS-3). So an opaque quad over a tile that
+/// is fading or carries an overlay is covered by those layers, as far as they are opaque: they are the ground's,
+/// and they are drawn after it. What stands on the ground is a sprite (or a blended quad), which is drawn after
+/// every layer of every tile.
+///
+/// Tiles need the frame's projection, and one whose outline is a convex quadrilateral in perimeter order: four
+/// vertices whose turns all go one way (`TileFault.outlineNotQuadrilateral`, `.outlineNotConvex`). Either
+/// direction around is drawn.
 public struct Tile: Sendable, Hashable {
     /// The ground on its way to another texture (E-TILE-5): `to` is drawn over the ground with every channel
     /// times `progress`, in linear light, so opaque art shows `to * progress + ground * (1 - progress)`.
@@ -86,10 +92,14 @@ public enum TileFault: Error, Sendable, Equatable, CustomStringConvertible {
     case withoutProjection
     /// The projection's tile outline has this many vertices, and a tile is drawn as four.
     case outlineNotQuadrilateral(vertices: Int)
+    /// The projection's four outline vertices are not a convex quadrilateral in perimeter order: one of them is
+    /// a reflex vertex, they cross, three lie on one line, two are the same, or an edge is longer than `Int`
+    /// holds. The two triangles a tile is drawn as would not be its outline.
+    case outlineNotConvex
     /// A value is NaN or infinite. The text names it: `crossfade.progress`, `desaturate`, `dim`.
     case valueNotFinite(String)
-    /// A vertex of the tile lies past the largest `Float`: every number is finite, but the lattice point and the
-    /// projection together put it there.
+    /// A vertex of the tile lies past the largest `Float`, or two of them further apart than it: every number is
+    /// finite, but the lattice point and the projection together put them there.
     case positionNotFinite
     /// A fill of the tile is a trimmed region: it holds part of a canvas, and a tile's fill is its whole box.
     case regionTrimmed
@@ -98,6 +108,7 @@ public enum TileFault: Error, Sendable, Equatable, CustomStringConvertible {
         switch self {
         case .withoutProjection: "the frame has no projection"
         case .outlineNotQuadrilateral(let vertices): "a tile outline of \(vertices) vertices is not drawn; a tile has four"
+        case .outlineNotConvex: "a tile outline that is not a convex quadrilateral in the order of its perimeter is not drawn"
         case .valueNotFinite(let what): "its \(what) is not finite"
         case .positionNotFinite: "a vertex is at a position that is not finite"
         case .regionTrimmed: "a tile's fill cannot be a trimmed region"

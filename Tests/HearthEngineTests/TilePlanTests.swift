@@ -153,31 +153,155 @@ import Testing
             // A projection of another outline is refused for its tiles only.
             #expect(Self.failure(FrameDescription(quads: [Quad(x: 0, y: 0, width: 1, height: 1, color: .red)], projection: projection)) == nil)
         }
-        // Any four vertices are drawn, in their order.
+        // Any convex four vertices are drawn, in their order around the perimeter.
         let kite = [LatticePoint(i: 0, j: 0), LatticePoint(i: 2, j: 0), LatticePoint(i: 3, j: 3), LatticePoint(i: 0, j: 1)]
         let odd = try GridProjection(i: i, j: j, outline: kite)
         let drawn = try Self.plan(FrameDescription(projection: odd, tiles: [Self.tile(1, 1)]))
         #expect(Self.around(drawn.places[0]) == odd.tileOutline(LatticePoint(i: 1, j: 1)).map(Self.narrowed))
-        // Finite numbers that project past the largest Float: each vertex and each coordinate on its own.
+        // Finite numbers that project past the largest Float: each vertex of a convex outline, and each coordinate
+        // on its own, in both directions.
         let huge = WorldVector(x: 3e38, y: 0), tall = WorldVector(x: 0, y: 3e38)
-        for vertex in 0..<4 {
-            for far in [LatticePoint(i: 2, j: 0), LatticePoint(i: 0, j: 2), LatticePoint(i: -2, j: 0), LatticePoint(i: 0, j: -2)] {
-                var outline = GridProjection.parallelogram
-                outline[vertex] = far
-                let projection = try GridProjection(i: huge, j: tall, outline: outline)
-                let frame = FrameDescription(projection: projection, tiles: [Self.tile(0, 0), Self.tile(0, 0), Self.tile(0, 0)])
-                #expect(Self.failure(frame) == .invalidTile(index: 0, .positionNotFinite), "vertex \(vertex) at \(far)")
-            }
+        let fars = [
+            (0, LatticePoint(i: -2, j: 0)), (0, LatticePoint(i: 0, j: -2)), (1, LatticePoint(i: 2, j: 0)), (1, LatticePoint(i: 1, j: -2)),
+            (2, LatticePoint(i: 2, j: 1)), (2, LatticePoint(i: 1, j: 2)), (3, LatticePoint(i: -2, j: 1)), (3, LatticePoint(i: 0, j: 2)),
+        ]
+        for (vertex, far) in fars {
+            var outline = GridProjection.parallelogram
+            outline[vertex] = far
+            let projection = try GridProjection(i: huge, j: tall, outline: outline)
+            #expect(projection.outlineTurnsOneWay, "vertex \(vertex) at \(far)")
+            let frame = FrameDescription(projection: projection, tiles: [Self.tile(0, 0), Self.tile(0, 0), Self.tile(0, 0)])
+            #expect(Self.failure(frame) == .invalidTile(index: 0, .positionNotFinite), "vertex \(vertex) at \(far)")
+            // The same outline on a lattice of ordinary size is drawn.
+            #expect(Self.failure(FrameDescription(projection: try GridProjection(i: i, j: j, outline: outline), tiles: tiles)) == nil)
         }
         // Just inside it is drawn, and the tile that is past it is the one named.
         let wide = try GridProjection(i: huge, j: tall)
         #expect(Self.failure(FrameDescription(projection: wide, tiles: [Self.tile(0, 0)])) == nil)
         #expect(Self.failure(FrameDescription(projection: wide, tiles: [Self.tile(0, 0), Self.tile(-1, -1), Self.tile(1, 0)])) == .invalidTile(index: 2, .positionNotFinite))
+        // Four finite vertices further apart than the largest Float: the box the fills lie over has no finite
+        // width, or no finite height, and a vertex's uv would be divided by it.
+        let across = [LatticePoint(i: -1, j: 0), LatticePoint(i: 1, j: 0), LatticePoint(i: 1, j: 1), LatticePoint(i: -1, j: 1)]
+        let down = [LatticePoint(i: 0, j: -1), LatticePoint(i: 1, j: -1), LatticePoint(i: 1, j: 1), LatticePoint(i: 0, j: 1)]
+        for (outline, width, height) in [(across, Float.infinity, Float(3e38)), (down, Float(3e38), .infinity)] {
+            let projection = try GridProjection(i: huge, j: tall, outline: outline)
+            let corners = FramePlan.corners(of: LatticePoint(i: 0, j: 0), on: projection)
+            #expect([corners.first, corners.second, corners.third, corners.fourth].allSatisfy { $0.x.isFinite && $0.y.isFinite })
+            #expect(corners.box.width == width && corners.box.height == height && !corners.isFinite)
+            #expect(Self.failure(FrameDescription(projection: projection, tiles: [Self.tile(0, 0), Self.tile(0, 0)])) == .invalidTile(index: 0, .positionNotFinite))
+            // Half as large the box is finite, and the tile is drawn.
+            let half = try GridProjection(i: WorldVector(x: 1.5e38, y: 0), j: WorldVector(x: 0, y: 1.5e38), outline: outline)
+            #expect(FramePlan.corners(of: LatticePoint(i: 0, j: 0), on: half).isFinite)
+            #expect(Self.failure(FrameDescription(projection: half, tiles: [Self.tile(0, 0)])) == nil)
+        }
         #expect(EngineError.invalidTile(index: 3, .withoutProjection).description == "tile 3: the frame has no projection")
         #expect(EngineError.invalidTile(index: 0, .outlineNotQuadrilateral(vertices: 6)).description == "tile 0: a tile outline of 6 vertices is not drawn; a tile has four")
         #expect(EngineError.invalidTile(index: 1, .positionNotFinite).description == "tile 1: a vertex is at a position that is not finite")
         #expect(EngineError.invalidTile(index: 2, .valueNotFinite("dim")).description == "tile 2: its dim is not finite")
         #expect(EngineError.invalidTile(index: 4, .regionTrimmed).description == "tile 4: a tile's fill cannot be a trimmed region")
+    }
+
+    static func lattice(_ points: [(Int, Int)]) -> [LatticePoint] {
+        points.map { LatticePoint(i: $0.0, j: $0.1) }
+    }
+
+    /// `outline` started at each of its vertices, in its own direction and the other.
+    static func turned(_ outline: [LatticePoint]) -> [[LatticePoint]] {
+        outline.indices.flatMap { start in
+            let rotated = Array(outline[start...] + outline[..<start])
+            return [rotated, Array(rotated.reversed())]
+        }
+    }
+
+    @Test func `E-TILE-1 an outline with a reflex vertex, a crossing order or a straight turn is refused`() throws {
+        let i = WorldVector(x: 24, y: 14), j = WorldVector(x: -24, y: 14)
+        let tiles = [Self.tile(0, 0), Self.tile(1, 0)]
+        func failure(_ outline: [LatticePoint]) throws -> EngineError? {
+            Self.failure(FrameDescription(projection: try GridProjection(i: i, j: j, outline: outline), tiles: tiles))
+        }
+        let refused = EngineError.invalidTile(index: 0, .outlineNotConvex)
+        // A dart: the reflex vertex at each of the four positions, around either way.
+        let dart = Self.lattice([(0, 0), (4, 0), (1, 1), (0, 4)])
+        #expect(Self.turned(dart).count == 8 && Set(Self.turned(dart).map { $0.firstIndex(of: LatticePoint(i: 1, j: 1)) }).count == 4)
+        for outline in Self.turned(dart) {
+            #expect(try failure(outline) == refused, "\(outline)")
+        }
+        // The unit cell's vertices in crossing order: a bow tie, from every vertex.
+        let bow = Self.lattice([(0, 0), (1, 0), (0, 1), (1, 1)])
+        #expect(try failure(bow) == refused)
+        for outline in Self.turned(bow) + Self.turned(Self.lattice([(0, 0), (3, 2), (4, 0), (-1, 2)])) {
+            #expect(try failure(outline) == refused, "\(outline)")
+        }
+        // A turn that is none: three vertices on one line, at each position; a vertex twice; all on one line; one point.
+        let flats = [
+            [(0, 0), (1, 0), (2, 0), (0, 1)], [(0, 0), (1, 0), (1, 0), (0, 1)], [(0, 0), (1, 1), (2, 2), (3, 3)], [(0, 0), (2, 0), (1, 0), (3, 0)],
+            [(5, 5), (5, 5), (5, 5), (5, 5)], [(0, 0), (2, 0), (0, 0), (0, 2)],
+        ]
+        for flat in flats {
+            for outline in Self.turned(Self.lattice(flat)) {
+                #expect(try failure(outline) == refused, "\(outline)")
+            }
+        }
+        // Convex in perimeter order is drawn from any vertex and around either way, on the plan's corners.
+        let convex = [
+            GridProjection.parallelogram, Self.lattice([(0, 0), (2, 0), (3, 3), (0, 1)]), Self.lattice([(-1, 0), (0, -1), (1, 0), (0, 1)]),
+            Self.lattice([(0, 0), (1000, 1), (1001, 3), (1, 2)]),
+        ]
+        for shape in convex {
+            for outline in Self.turned(shape) {
+                let projection = try GridProjection(i: i, j: j, outline: outline)
+                let plan = try Self.plan(FrameDescription(projection: projection, tiles: tiles))
+                #expect(Self.around(plan.places[1]) == projection.tileOutline(LatticePoint(i: 1, j: 0)).map(Self.narrowed), "\(outline)")
+            }
+        }
+        // It is the outline that is refused, for its tiles only, and before any tile is read.
+        var bad = Self.tile(0, 0)
+        bad.dim = .nan
+        let crossing = try GridProjection(i: i, j: j, outline: bow)
+        #expect(Self.failure(FrameDescription(projection: crossing, tiles: [bad])) == refused)
+        #expect(Self.failure(FrameDescription(quads: [Quad(x: 0, y: 0, width: 1, height: 1, color: .red)], projection: crossing)) == nil)
+        #expect(Self.failure(FrameDescription(projection: crossing, tiles: [])) == nil)
+        #expect(EngineError.invalidTile(index: 0, .outlineNotConvex).description == "tile 0: a tile outline that is not a convex quadrilateral in the order of its perimeter is not drawn")
+    }
+
+    @Test func `E-TILE-1 the turn of an outline is exact for edges of any length`() throws {
+        func turn(_ u: (Int, Int), _ v: (Int, Int), from a: (Int, Int) = (0, 0)) -> Int? {
+            GridProjection.turn(
+                LatticePoint(i: a.0, j: a.1), LatticePoint(i: a.0 + u.0, j: a.1 + u.1), LatticePoint(i: a.0 + u.0 + v.0, j: a.1 + u.1 + v.1))
+        }
+        // Known turns: from i toward j is 1, the other way -1, straight on and straight back 0, wherever the path starts.
+        #expect(turn((-1, 2), (-1, 1)) == 1 && turn((-1, 2), (-1, 3)) == -1 && turn((-1, 2), (1, 1)) == -1)
+        #expect(turn((1, 0), (0, 1)) == 1 && turn((0, 1), (1, 0)) == -1 && turn((1, 0), (1, 0)) == 0 && turn((1, 0), (-1, 0)) == 0)
+        #expect(turn((3, 1), (-1, 2), from: (-7, 9)) == 1 && turn((-1, 2), (3, 1), from: (-7, 9)) == -1 && turn((0, 0), (5, 5)) == 0)
+        #expect(turn((2, 3), (4, 6)) == 0 && turn((2, 3), (4, 7)) == 1 && turn((2, 3), (4, 5)) == -1)
+        // Products past Int: 2^66 against 2^66 - 2^33 differ in the high word, 2^64 + 2^32 against 2^64 in the low.
+        let p32 = 1 << 32, p33 = 1 << 33
+        #expect(turn((p33, p33), (p33 - 1, p33)) == 1 && turn((p33, p33), (p33, p33 - 1)) == -1)
+        #expect(turn((p32, p32), (p32, p32 + 1)) == 1 && turn((p32, p32), (p32 + 1, p32)) == -1)
+        #expect(turn((p33, p33), (p33, p33)) == 0 && turn((-p33, p33), (p33, p33)) == -1 && turn((p33, -p33), (p33, p33)) == 1)
+        // A product that wrapped would be 0 here, and the turn lost.
+        #expect(p33 &* p33 == 0)
+        // An edge longer than Int has no turn: each of the four differences on its own.
+        let low = Int.min, high = Int.max
+        #expect(GridProjection.turn(LatticePoint(i: low, j: 0), LatticePoint(i: high, j: 0), LatticePoint(i: high, j: 1)) == nil)
+        #expect(GridProjection.turn(LatticePoint(i: 0, j: high), LatticePoint(i: 0, j: low), LatticePoint(i: 1, j: low)) == nil)
+        #expect(GridProjection.turn(LatticePoint(i: 0, j: 0), LatticePoint(i: low, j: 1), LatticePoint(i: high, j: 1)) == nil)
+        #expect(GridProjection.turn(LatticePoint(i: 0, j: 0), LatticePoint(i: 1, j: -2), LatticePoint(i: 1, j: high)) == nil)
+        // The longest edge there is has one.
+        #expect(GridProjection.turn(LatticePoint(i: low, j: 0), LatticePoint(i: -1, j: 0), LatticePoint(i: -1, j: high)) == 1)
+        #expect(GridProjection.turn(LatticePoint(i: 0, j: 0), LatticePoint(i: high, j: 0), LatticePoint(i: high, j: low)) == -1)
+        // On the plan: a large convex outline is drawn, and one whose edges wrap is refused.
+        let i = WorldVector(x: 24, y: 14), j = WorldVector(x: -24, y: 14)
+        let p40 = 1 << 40
+        let large = try GridProjection(i: i, j: j, outline: Self.lattice([(0, 0), (p40, 0), (p40, p40), (0, p40)]))
+        #expect(large.outlineTurnsOneWay && Self.failure(FrameDescription(projection: large, tiles: [Self.tile(0, 0)])) == nil)
+        let dented = try GridProjection(i: i, j: j, outline: Self.lattice([(0, 0), (p40, 0), (1, 1), (0, p40)]))
+        #expect(!dented.outlineTurnsOneWay && Self.failure(FrameDescription(projection: dented, tiles: [Self.tile(0, 0)])) == .invalidTile(index: 0, .outlineNotConvex))
+        let wrapping = try GridProjection(i: i, j: j, outline: Self.lattice([(low, 0), (high, 0), (high, 1), (low, 1)]))
+        #expect(Self.failure(FrameDescription(projection: wrapping, tiles: [Self.tile(0, 0)])) == .invalidTile(index: 0, .outlineNotConvex))
+        // A triangle and a hexagon have turns too; what refuses them for tiles is their count.
+        #expect(try GridProjection(i: i, j: j, outline: Self.lattice([(0, 0), (1, 0), (0, 1)])).outlineTurnsOneWay)
+        #expect(try !GridProjection(i: i, j: j, outline: Self.lattice([(0, 0), (1, 0), (2, 0)])).outlineTurnsOneWay)
     }
 
     @Test func `E-TILE-1 no tile, one tile, the far lattice and a frame without tiles`() throws {

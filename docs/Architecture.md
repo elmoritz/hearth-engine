@@ -92,7 +92,11 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   screen-aligned, as a tile's art is rendered (D6); the outline cuts the tile out of it, and sampling is clamped
   to the fill's region as a quad's is (E-TILE-3). `Tile.check()` holds the description to finite values; the rest
   is refused in the plan as a `TileFault` (`EngineError.invalidTile`): tiles without a projection, an outline
-  that is not four vertices (hex is a later draw path, D12), a vertex past a `Float`, a trimmed region as a fill.
+  that is not four vertices (hex is a later draw path, D12) or not a convex quadrilateral in perimeter order (the
+  four turns go one way, exact in lattice integers: `GridProjection.outlineTurnsOneWay`; the two triangles of an
+  instance are the outline only then), a vertex past a `Float` or a box wider than one, a trimmed region as a
+  fill. The tiles' crossfade targets and overlays follow the last opaque quad (E-PASS-3), so an opaque quad over
+  a fading or overlaid tile is covered by them: what stands on the ground is a sprite.
   `desaturate` and `dim` shade every layer of the tile, as `Sprite.FillMode.desaturated` does a sprite's; the
   crossfade target is drawn over the ground with every channel times its progress, which is the mix in linear
   light for opaque art, the ground alone at 0 (no draw) and the target alone at 1 (E-TILE-4, -5). The engine has
@@ -620,8 +624,8 @@ Inside `HearthHarness`:
   `FrameDescription.tiles`: the ground, a list of `Tile`, drawn under every quad and sprite.
 - `Tile` (`at`, `fill`, `crossfade` of `Tile.Crossfade` (`to`, `progress`), `overlay`, `desaturate`, `dim`):
   one tile of the frame's projection, drawn as its outline. `progress`, `desaturate` and `dim` clamp to `0...1`.
-  `TileFault` (`withoutProjection`, `outlineNotQuadrilateral`, `valueNotFinite`, `positionNotFinite`,
-  `regionTrimmed`) says what `EngineError.invalidTile` refused.
+  `TileFault` (`withoutProjection`, `outlineNotQuadrilateral`, `outlineNotConvex`, `valueNotFinite`,
+  `positionNotFinite`, `regionTrimmed`) says what `EngineError.invalidTile` refused.
 - `Sprite`: `rect`, `stack` (`Sprite.Element`: `.layer(SpriteLayer)` or `.slot(String)`, bottom first), `inserts`
   (`Sprite.Insert`: a slot's name and a layer; several into one slot keep their order), `tint` (default `.white`,
   a multiplier), `alpha` (default 1) and `mode` (`Sprite.FillMode`: `.plain`, `.silhouette(RGBA8)`: rgb replaced,

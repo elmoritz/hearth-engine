@@ -105,16 +105,20 @@ struct FramePlan {
             return PixelRect(x: low.x, y: low.y, width: high.x - low.x, height: high.y - low.y)
         }
 
+        /// Whether every vertex and the box's extent are finite: two finite vertices of opposite signs can lie
+        /// further apart than the largest `Float`, and the uv of a vertex are divided by that extent.
         var isFinite: Bool {
             func finite(_ point: SIMD2<Float>) -> Bool { point.x.isFinite && point.y.isFinite }
-            return finite(first) && finite(second) && finite(third) && finite(fourth)
+            let box = box
+            return finite(first) && finite(second) && finite(third) && finite(fourth) && box.width.isFinite
+                && box.height.isFinite
         }
     }
 
     /// Where `tile` of `projection` is drawn (E-TILE-1). A vertex is the tile's lattice point plus the outline's
     /// through `GridProjection.tileVertex`, narrowed once: the vertices two tiles share are the same `Float`s,
     /// so the rasteriser gives every pixel between them to exactly one (D7, E-GRID-2). `projection.outline` has
-    /// four vertices. With `shared` off (the tile tests' control) each tile snaps its own anchor and its own
+    /// four vertices, convex and in perimeter order. With `shared` off (the tile tests' control) each tile snaps its own anchor and its own
     /// edges to whole pixels, and neighbours no longer agree.
     static func corners(of tile: LatticePoint, on projection: GridProjection, shared: Bool = true) -> Corners {
         func vertex(_ index: Int) -> SIMD2<Float> {
@@ -330,6 +334,9 @@ struct FramePlan {
             guard projection.outline.count == 4 else {
                 throw .invalidTile(index: 0, .outlineNotQuadrilateral(vertices: projection.outline.count))
             }
+            // Two triangles along one diagonal are the outline only when it is convex and in perimeter order:
+            // around a reflex vertex or a crossing they would draw outside it, twice over, and leave holes.
+            guard projection.outlineTurnsOneWay else { throw .invalidTile(index: 0, .outlineNotConvex) }
             tileCorners.reserveCapacity(frame.tiles.count)
             for (index, tile) in frame.tiles.enumerated() {
                 do throws(TileFault) {
@@ -338,7 +345,7 @@ struct FramePlan {
                     throw .invalidTile(index: index, error)
                 }
                 let corners = FramePlan.corners(of: tile.at, on: projection, shared: options.controls.sharedTileVertices)
-                // Finite numbers can still project past the largest Float.
+                // Finite numbers can still project past the largest Float, or further apart than it.
                 guard corners.isFinite else { throw .invalidTile(index: index, .positionNotFinite) }
                 tileCorners.append(corners)
                 let style = Style(blend: .opaque, shading: FramePlan.shading(of: tile), corners: corners, tile: index)
