@@ -51,17 +51,25 @@ RUN_DIR is in the run's first line, and is the newest directory under .build/gat
 run for the same head; a second one exits 2, and so does a `--wait` on it. To end a run, kill the
 process group of the pid in RUN_DIR/pid.txt.
 
+A run watches the checkout it runs in (E-GATE-4). It records the commit HEAD names, the branch HEAD is on and
+the last line of HEAD's reflog before its first line, and compares after every step. A difference means
+something else switched, committed or reset here while the run built and tested, so what it ran is not the head
+it recorded: the run stops there with a `checkout FAIL` line naming both states, exit 3, and `moved=` in
+meta.txt, and --covers refuses it. The reflog catches a checkout that was moved and put back; a repository that
+keeps no reflog is watched by head and branch alone. Nothing in a run writes that reflog itself.
+
 For the gate's own tests only: GATE_HOME moves .build/gate (runs and lock) elsewhere, and under it the tier
 `idle` is a run with no steps that ends when RUN_DIR/release exists. An idle run proves nothing (--covers),
 and `fast` and `full` are refused under GATE_HOME, so a checkout has one lock for its real runs.
 
-Every run writes .build/gate/<stamp>/: meta.txt (head, tree, tier, base, ticket, gpu), one log per
+Every run writes .build/gate/<stamp>/: meta.txt (head, tree, tier, base, ticket, gpu, and moved when the checkout did), one log per
 step, out.txt (what was printed), summary.json, exit.txt. The output is one line per step, the failing lines, and a last line
 `gate: exit <n> ...`. Read that; open a log only for a step that failed.
 
 Exit codes: 0 green; 1 the code's fault; 2 another gate holds this checkout (wait, retry); 3
-infrastructure (no toolchain; a full run with no Metal device: nothing here can prove a GPU test; or a
-run with --ticket whose ticket the tracker did not return: nothing here knows which ids to hold it to).
+infrastructure (no toolchain; a full run with no Metal device: nothing here can prove a GPU test; a
+run with --ticket whose ticket the tracker did not return: nothing here knows which ids to hold it to; or a
+run whose checkout moved under it: nothing says which tree it tested).
 """
 import glob
 import json
@@ -105,6 +113,41 @@ def git(*args):
     return sh(["git"] + list(args))[1].strip()
 
 
+def checkout(root=ROOT):
+    """Where a checkout is (E-GATE-4): (the commit HEAD names, the branch HEAD is on or "" when it is on none,
+    the last line of HEAD's reflog or "" when there is none). Every checkout, commit and reset appends to that
+    reflog, so its last line differs after a move even when head and branch are back where they were; expiry
+    takes old lines from its front and leaves the last one."""
+    head = sh(["git", "rev-parse", "HEAD"], cwd=root)[1].strip()
+    code, ref = sh(["git", "symbolic-ref", "-q", "HEAD"], cwd=root)
+    last = ""
+    try:
+        path = sh(["git", "rev-parse", "--git-path", "logs/HEAD"], cwd=root)[1].strip()
+        with open(os.path.join(root, path), encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+        last = lines[-1] if lines else ""
+    except OSError:
+        pass
+    return head, ref.strip() if code == 0 else "", last
+
+
+def moved(start, now):
+    """What changed between two states of a checkout (E-GATE-4), or None when they are one. Head and branch come
+    first: they name where the checkout is now. A reflog that alone differs means it went somewhere and came
+    back, and the line's message (what follows its tab) says how."""
+    name = lambda ref: ref[len("refs/heads/"):] if ref.startswith("refs/heads/") else (ref or "no branch")
+    if tuple(now[:2]) != tuple(start[:2]):
+        return "it started at %s on %s and is now at %s on %s" % (start[0][:9], name(start[1]), now[0][:9], name(now[1]))
+    if now[2] != start[2]:
+        return 'it was moved and put back to %s on %s: its reflog now ends with "%s"' % (
+            now[0][:9], name(now[1]), now[2].partition("\t")[2] or now[2])
+    return None
+
+
+class CheckoutMoved(Exception):
+    """The checkout is not where the run started (E-GATE-4); the message is what `moved` said."""
+
+
 def xunit(paths):
     """{classname.name: passed|failed|skipped}, [(name, message)] failures."""
     res, fails = {}, []
@@ -139,6 +182,8 @@ class Run:
         os.makedirs(self.dir, exist_ok=True)
         self.steps, self.failed, self.summary = [], False, {}
         self.results = {}
+        # Where the checkout was when the run started; None until the run has looked (E-GATE-4).
+        self.start = None
         self.has_package = os.path.isfile(os.path.join(ROOT, "Package.swift"))
 
     def log(self, name):
@@ -152,6 +197,12 @@ class Run:
         for l in list(lines)[:12]:
             print("    " + l[:300])
         sys.stdout.flush()
+        # E-GATE-4: every step ends here, so this is where a run sees that its checkout is somewhere else. The
+        # line that says so is the one note that does not look again.
+        if self.start is not None and name != "checkout":
+            what = moved(self.start, checkout())
+            if what:
+                raise CheckoutMoved(what)
 
     def swift_test(self, name, extra=(), env=None, scratch=None):
         x = os.path.join(self.dir, name + ".xml")
@@ -827,7 +878,8 @@ def run(tier, ticket, base, run_dir):
     lk = lock(run_dir)
     r = Run(tier, ticket, base, run_dir)
     started = time.time()
-    head = r.head = git("rev-parse", "HEAD")
+    r.start = checkout()
+    head = r.head = r.start[0]
     tree = r.tree = "dirty" if git("status", "--porcelain") else "clean"
     gpu = gpu_name() if tier == "full" and r.has_package else "not-probed"
     if base:
@@ -837,10 +889,19 @@ def run(tier, ticket, base, run_dir):
             head, tree, tier, base or "", ticket or "", gpu, started))
     print("gate: %s run at %s, head %s, tree %s" % (tier, os.path.relpath(r.dir, ROOT), head[:9], tree))
     sys.stdout.flush()
+    what = None
     try:
         code = exit_code(idle(r) if tier == "idle" else steps(r, tier, gpu), r.failed)
+    except CheckoutMoved as x:
+        # E-GATE-4: the steps that are left would test a tree nobody recorded. Infrastructure, not the code.
+        what, code = str(x), 3
     finally:
         os.remove(lk)
+    if what:
+        r.note("checkout", "FAIL", "the checkout moved under this run: " + what)
+        r.summary["moved"] = what
+        with open(os.path.join(r.dir, "meta.txt"), "a") as f:
+            f.write("moved=%s\n" % what)
     r.summary.update({"head": head, "tree": tree, "tier": tier, "ticket": ticket, "base": base, "gpu": gpu,
                       "exit": code, "steps": r.steps})
     with open(os.path.join(r.dir, "summary.json"), "w") as f:
@@ -873,6 +934,9 @@ def covers(run_dir, rev, ticket, changed=None):
         code = open(os.path.join(run_dir, "exit.txt")).read().strip()
     except OSError:
         return False, "no finished run at %s" % run_dir
+    if m.get("moved"):
+        # E-GATE-4, before the exit code: a run that recorded a move is not proof whatever else it says.
+        return False, "the checkout moved under that run: %s" % m["moved"]
     if code != "0":
         return False, "that run exited %s" % code
     if m.get("tier") != "full" or m.get("tree") != "clean":
@@ -1165,6 +1229,108 @@ def self_test():
             ("dirty run not covered", not covers(mk(0, tree="dirty"), "x", 7, [])[0]),
             ("other ticket not covered", not covers(mk(0, ticket="8"), "x", 7, [])[0]),
             ("missing run not covered", not covers(os.path.join(tmp, "none"), "x", 7, [])[0]),
+            ("a run that recorded a move is not covered, green or not, and the answer says what moved",
+             covers(mk(0, moved="it started at abc on main and is now at def on other"), "x", 7, [])
+             == (False, "the checkout moved under that run: it started at abc on main and is now at def on other")
+             and covers(mk(3, moved="m"), "x", 7, []) == (False, "the checkout moved under that run: m")
+             and covers(mk(0, moved=""), "x", 7, [])[0]),
+        ]
+
+        # E-GATE-4: where a checkout is, and what moved between two looks at it.
+        at = ("1111111112222", "refs/heads/main", "a b N <e> 1 +0000\tcommit: one")
+        checks += [
+            ("a checkout that is where it was has not moved", moved(at, at) is None and moved(at, tuple(at)) is None
+             and moved(("h", "", ""), ("h", "", "")) is None),
+            ("another head is named with the branch on both sides",
+             moved(at, ("3333333334444", at[1], at[2])) == "it started at 111111111 on main and is now at 333333333 on main"),
+            ("another branch at the same head is named, and no branch is said in words",
+             moved(at, (at[0], "refs/heads/tech/HE-1-x", at[2]))
+             == "it started at 111111111 on main and is now at 111111111 on tech/HE-1-x"
+             and moved(at, (at[0], "", at[2])) == "it started at 111111111 on main and is now at 111111111 on no branch"
+             and moved((at[0], "", at[2]), at) == "it started at 111111111 on no branch and is now at 111111111 on main"
+             and moved(at, (at[0], "refs/remotes/o/m", at[2])).endswith(" on refs/remotes/o/m")),
+            ("a reflog that alone differs is a checkout moved and put back, quoted by its message",
+             moved(at, (at[0], at[1], "b a N <e> 2 +0000\tcheckout: moving from other to main"))
+             == 'it was moved and put back to 111111111 on main: its reflog now ends with "checkout: moving from other to main"'),
+            ("where the checkout is now comes before how it got there",
+             moved(at, ("3333333334444", at[1], "x\ty")) == "it started at 111111111 on main and is now at 333333333 on main"),
+            ("a reflog line without a message is quoted whole, and a reflog that is gone ends with nothing",
+             moved(at, (at[0], at[1], "no tab here")).endswith('its reflog now ends with "no tab here"')
+             and moved(at, (at[0], at[1], "")).endswith('its reflog now ends with ""')),
+        ]
+        repo = os.path.join(tmp, "checkout")
+        os.makedirs(repo)
+        quiet = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+
+        def g(*args):
+            code, out = sh(["git", "-c", "user.name=hearth", "-c", "user.email=hearth@example.invalid",
+                            "-c", "commit.gpgsign=false"] + list(args), cwd=repo, env=quiet)
+            return out.strip() if code == 0 else "git failed: " + out
+        empty_repo = checkout(repo)
+        g("init", "--quiet", "--initial-branch=main")
+        unborn = checkout(repo)
+        g("commit", "--quiet", "--allow-empty", "-m", "one")
+        first = checkout(repo)
+        g("switch", "--quiet", "-c", "other")
+        on_other = checkout(repo)
+        g("commit", "--quiet", "--allow-empty", "-m", "two")
+        ahead = checkout(repo)
+        g("switch", "--quiet", "main")
+        back = checkout(repo)
+        g("switch", "--quiet", "--detach")
+        detached = checkout(repo)
+        g("switch", "--quiet", "main")
+        g("config", "core.logAllRefUpdates", "false")
+        os.remove(os.path.join(repo, ".git", "logs", "HEAD"))
+        bare_log = checkout(repo)
+        g("switch", "--quiet", "other")
+        g("switch", "--quiet", "main")
+        bare_trip = checkout(repo)
+        checks += [
+            ("a checkout reads as its head, its branch and the last line of its reflog",
+             first[0] == g("rev-parse", "HEAD~0") and len(first[0]) == 40 and first[1] == "refs/heads/main"
+             and first[2].endswith("\tcommit (initial): one") and "\n" not in first[2]),
+            ("a new branch at the same commit is another branch and another reflog line",
+             on_other[0] == first[0] and on_other[1] == "refs/heads/other" and on_other[2] != first[2]
+             and moved(first, on_other) == "it started at %s on main and is now at %s on other" % (first[0][:9], first[0][:9])),
+            ("a commit is another head", ahead[0] != first[0] and ahead[1] == "refs/heads/other"
+             and moved(on_other, ahead) == "it started at %s on other and is now at %s on other" % (first[0][:9], ahead[0][:9])),
+            ("a checkout put back has its head and branch again and a reflog that says it travelled",
+             back[:2] == first[:2] and back[2] != first[2]
+             and moved(first, back) == 'it was moved and put back to %s on main: its reflog now ends with '
+                                       '"checkout: moving from other to main"' % first[0][:9]),
+            ("a detached head is on no branch", detached[0] == first[0] and detached[1] == ""
+             and moved(back, detached).endswith("is now at %s on no branch" % first[0][:9])),
+            ("without a reflog a checkout reads as head and branch, and a round trip is not seen",
+             bare_log == (first[0], "refs/heads/main", "") and bare_trip == bare_log and moved(bare_log, bare_trip) is None),
+            ("a folder that is no repository, and a repository with no commit, read without a crash",
+             empty_repo[1:] == ("", "") and unborn[1:] == ("refs/heads/main", "") and moved(unborn, unborn) is None
+             and moved(unborn, first) is not None),
+        ]
+
+        # The watch itself: a run compares after every step line but the one that reports the move.
+        import contextlib
+        import io
+        watched = Run("idle", None, None, os.path.join(tmp, "watched"))
+        said = io.StringIO()
+        raised = []
+        with contextlib.redirect_stdout(said):
+            watched.note("lint", "ok", "before the run has looked")
+            watched.start = checkout()
+            watched.note("lint", "ok", "where it started")
+            watched.start = (watched.start[0], "refs/heads/somewhere-else", watched.start[2])
+            watched.note("checkout", "FAIL", "the one line that does not look again")
+            try:
+                watched.note("build", "ok", "")
+            except CheckoutMoved as x:
+                raised.append(str(x))
+        checks += [
+            ("a run that has not looked yet, and one whose checkout is where it started, note without a word more",
+             said.getvalue().splitlines()[:2] == ["lint       ok   before the run has looked", "lint       ok   where it started"]),
+            ("the note after a move raises what moved, once the step's own line is printed; the checkout line never does",
+             len(raised) == 1 and raised[0].startswith("it started at ") and " on somewhere-else and is now at " in raised[0]
+             and said.getvalue().splitlines()[2:] == ["checkout   FAIL the one line that does not look again", "build      ok   "]
+             and watched.failed),
         ]
     tdir = os.path.join(tmp, "childtests")
     os.makedirs(os.path.join(tdir, "Tests", "T"))
