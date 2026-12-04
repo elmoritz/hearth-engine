@@ -24,9 +24,15 @@ stage   Checks the manifest the loop wrote for a ticket's candidates (a JSON lis
         stored file it was made from; stage refuses, and copies nothing, when a view is missing, names
         other bytes, or a composite is missing or not the file the view was written with. This script
         decodes no image and converts nothing: the pixels are the harness's, and the harness writes a
-        view only for the bytes that are the encoding of the image it composited. Render and diff are
-        copied as they are, without a view: nothing here knows whether they hold transparency.
-        A reference that changed since REV must name its `diff` (D22 rule 1). The two composites of a view
+        view only for the bytes that are the encoding of the image it composited. The render is
+        copied as it is, without a view: nothing here knows whether it holds transparency.
+        A reference that changed since REV must name its `diff` (D22 rule 1), and the diff is held to the
+        two images (HE-86): `ReferenceStore.writeBaseDiff` writes the old view with the difference map
+        beside it and records in the view the map's hash and the hash of the candidate it was measured
+        against. stage refuses a changed reference whose old view records no difference, one measured
+        against other bytes than the candidate's, and a `diff` that is not the recorded map's bytes; it
+        stages the file the view names. A `diff` named for a reference that is new or unchanged is
+        refused: there is no image at the base it could be the difference from. The two composites of a view
         must be two files: one file under two names (a link, a name in another case) is refused. A file
         that is there and cannot be read is refused with its path.
         After the last copy stage writes its plan as the staging report (`hearth.reference-staging/1`)
@@ -350,7 +356,8 @@ def load_view(root, path, sha):
     """The view file the harness wrote (ReferenceStore.record or writeBaseView, through ReferenceView.write), checked.
 
     `sha` is the hash of the stored image the view must have been made from; None leaves that unchecked.
-    -> {"opaque": bool, "composites": [path, ...]}: no composites when opaque, else one file per BACKGROUNDS.
+    -> {"opaque": bool, "composites": [path, ...], "diff": ...}: no composites when opaque, else one file per
+    BACKGROUNDS; `diff` is what view_diff makes of the difference a base view records, None for a view without.
     Refused, with the reason, for anything else."""
     if path is None:
         raise Refused("no view file named (ReferenceStore in the harness writes one)")
@@ -369,16 +376,17 @@ def load_view(root, path, sha):
     opaque, listed = v.get("opaque"), v.get("composites")
     if not isinstance(opaque, bool) or not isinstance(listed, list):
         raise Refused("opaque is not true or false, or composites is not a list")
+    diff = view_diff(root, path, v.get("diff"))
     if opaque:
         if listed:
             raise Refused("says opaque and lists composites")
-        return {"opaque": True, "composites": []}
+        return {"opaque": True, "composites": [], "diff": diff}
     if [c.get("background") if isinstance(c, dict) else None for c in listed] != list(BACKGROUNDS):
         raise Refused("its composites are not over %s and %s, in that order" % BACKGROUNDS)
     files = []
     for c in listed:
         name = c.get("file")
-        rel = "/".join(p for p in (os.path.dirname(path), name) if p) if isinstance(name, str) else None
+        rel = beside(path, name)
         why = plain_relative(rel) or inside(root, rel, "", "file")
         if why:
             raise Refused("composite %s: %s" % (one_line(name), why))
@@ -392,7 +400,38 @@ def load_view(root, path, sha):
     if os.path.samefile(files[0], files[1]):
         names = dict.fromkeys(one_line(c["file"]) for c in listed)
         raise Refused("its two composites are one file (%s)" % " and ".join(names))
-    return {"opaque": False, "composites": files}
+    return {"opaque": False, "composites": files, "diff": diff}
+
+
+def beside(view_path, name):
+    """The path of the file a view names as `name`: it lies in the view's folder. None when `name` is no string."""
+    return "/".join(p for p in (os.path.dirname(view_path), name) if p) if isinstance(name, str) else None
+
+
+def view_diff(root, view_path, d):
+    """The difference a base view records (ReferenceStore.writeBaseDiff, HE-86), checked like a composite.
+
+    `d` is the view's `diff`: the map's file beside the view, that file's hash, and the hash of the stored file
+    of the candidate the map was measured against. With the view's `reference_sha256` that names both images
+    the map is the difference of; stage holds a changed reference's diff to it.
+    -> None when the view records none, else {"file": path, "name", "sha256", "candidate_sha256"}."""
+    if d is None:
+        return None
+    if not isinstance(d, dict):
+        raise Refused("diff is not an object")
+    name = d.get("file")
+    rel = beside(view_path, name)
+    why = plain_relative(rel) or inside(root, rel, "", "file")
+    if why:
+        raise Refused("diff %s: %s" % (one_line(name), why))
+    digest = sha256_file(os.path.join(root, rel))
+    if not same_hash(d.get("sha256"), digest):
+        raise Refused("diff %s: not the file the view was written with (sha256)" % one_line(name))
+    candidate = d.get("candidate_sha256")
+    if not isinstance(candidate, str) or not SHA256.fullmatch(candidate.strip().lower()):
+        raise Refused("diff %s: names no candidate (candidate_sha256)" % one_line(name))
+    return {"file": os.path.join(root, rel), "name": one_line(name), "sha256": digest,
+            "candidate_sha256": candidate.strip().lower()}
 
 
 def manifest_entries(manifest, ticket, root):
@@ -499,11 +538,25 @@ def stage(ticket, base, manifest, out_dir, root=ROOT):
             # D22 rule 1: the owner decides on a changed reference with its diff in front of them (HE-81).
             if "diff" not in e:
                 raise Refused("manifest entry %d: diff: a changed reference names no diff (D22 rule 1)" % k)
+            # And the diff is the difference of these two images (HE-86): the old view, bound above to the
+            # bytes at the base, records the map's hash and the hash of the candidate it was measured against.
+            # The bytes are held, not the name: what is staged is the file the view names.
+            recorded = old_view["diff"]
+            if recorded is None:
+                raise Refused("manifest entry %d: diff: the old view records no difference "
+                              "(ReferenceStore.writeBaseDiff in the harness writes one)" % k)
+            if recorded["candidate_sha256"] != e["sha256"]:
+                raise Refused("manifest entry %d: diff: made against another image (candidate_sha256)" % k)
+            if sha256_file(os.path.join(root, e["diff"])) != recorded["sha256"]:
+                raise Refused("manifest entry %d: diff: not the difference the old view records (%s)" % (k, recorded["name"]))
             put_view(old_view, OLD_VIEW_FIELDS, ("old", "old-light"), data=old)
+            put("diff_url", "diff", recorded["file"])
+        elif "diff" in e:
+            # New, or the same bytes as at the base: there is no old image, so no view binds a diff to one, and
+            # it would be the one diff that reaches the owner unchecked.
+            raise Refused("manifest entry %d: diff: named for a reference with no other image at the base" % k)
         if "render" in e:
             put("render_url", "render", os.path.join(root, e["render"]))
-        if "diff" in e:
-            put("diff_url", "diff", os.path.join(root, e["diff"]))
         plan.append({"id": e["id"], "path": e["path"], "sha256": e["sha256"], "changed": changed,
                      "uploads": uploads, "labels": labels})
     os.makedirs(out_dir, exist_ok=True)
@@ -1268,12 +1321,15 @@ def self_test():
         n_path, n_sha = image("E-TEX-3-new.png", b"new")
         os.makedirs(os.path.join(root, ".build"), exist_ok=True)
         render, _ = image("render.png", b"render", where=".build/gate/run")
-        diff, _ = image("diff.png", b"diff", where=".build/gate/run")
+        # The difference map of E-TEX-1-a from its image at the base, as the harness leaves it beside the old
+        # view, and what that view records of it (HE-86): its file, its hash and the candidate's hash.
+        diff, diff_sha = image("E-TEX-1-a.old.diff.png", b"diff", where=views)
+        recorded = {"file": os.path.basename(diff), "sha256": diff_sha, "candidate_sha256": p_sha}
         # E-TEX-1-a changed since the base and is partly transparent now: the harness left two composites of it.
         # At the base it was opaque. E-TEX-3-new is new and opaque, E-TEX-2-b unchanged and opaque.
         png = b"\x89PNG\r\n"
         changed_entry = dict(entry, render=render, diff=diff, view=view(p, "E-TEX-1-a", (b"over dark", b"over light")),
-                             old_view=view(None, "E-TEX-1-a.old", sha=h))
+                             old_view=view(None, "E-TEX-1-a.old", sha=h, diff=recorded))
         new_entry = dict(entry, path=n_path, catalogue_id="E-TEX-3", variant="new", view=view(n_path, "E-TEX-3-new"))
         manifest = [changed_entry, new_entry,
                     dict(entry, path=q, catalogue_id="E-TEX-2", variant="b", view=view(q, "E-TEX-2-b"))]
@@ -1344,12 +1400,15 @@ def self_test():
               changed.get("changed") is True and staged(changed, "old_reference_url") == old_bytes
               and changed["uploads"]["old_reference_url"] == os.path.join(out_dir, rid + ".old.png")
               and "old_reference_light_url" not in changed["uploads"])
-        check("stage: an unchanged image yields no old image; render and diff are copied when named",
+        check("stage: an unchanged image yields no old image; the render is copied when named",
               same.get("changed") is False and list(same["uploads"]) == ["reference_url"]
-              and staged(changed, "render_url") == png + b"render" and staged(changed, "diff_url") == png + b"diff"
+              and staged(changed, "render_url") == png + b"render"
               and sorted(changed["uploads"]) == ["diff_url", "old_reference_url", "reference_light_url", "reference_url", "render_url"])
+        check("E-GOLD-7 stage: a changed reference stages the diff its old view records",
+              staged(changed, "diff_url") == png + b"diff"
+              and changed["uploads"]["diff_url"] == os.path.join(out_dir, rid + ".diff.png"))
         both_dir = os.path.join(tmp, "staged-both")
-        old_composites = view(None, "E-TEX-1-a.old-edges", (b"old over dark", b"old over light"), sha=h)
+        old_composites = view(None, "E-TEX-1-a.old-edges", (b"old over dark", b"old over light"), sha=h, diff=recorded)
         both = stage(7, "main", [dict(changed_entry, old_view=old_composites)], both_dir, root)[0]
         check("E-GOLD-7 stage: an old image that was partly transparent is staged as its two composites too",
               staged(both, "old_reference_url") == png + b"old over dark"
@@ -1566,7 +1625,7 @@ def self_test():
               == unless_root("manifest entry 1: view: composite shut.over-1E232B.png: cannot be read (%s/shut.over-1E232B.png)" % views)
               and sealed_why(n_path, shut) == unless_root("manifest entry 0: path: cannot be read (%s)" % n_path)
               and sealed_why(render, shut) == unless_root("manifest entry 0: render: cannot be read (%s)" % render)
-              and sealed_why(diff, dict(shut, diff=diff)) == unless_root("manifest entry 0: diff: cannot be read (%s)" % diff)
+              and sealed_why(diff, changed_entry) == unless_root("manifest entry 0: diff: cannot be read (%s)" % diff)
               and stage_why(shut) == "STAGED")
         shut_manifest = os.path.join(tmp, "shut.json")
         with open(shut_manifest, "w", encoding="utf-8") as f:
@@ -1626,6 +1685,83 @@ def self_test():
               and stage_why(changed_entry) == "STAGED"
               and "diff" not in new_entry and stage_why(new_entry) == "STAGED"
               and "diff" not in manifest[2] and stage_why(manifest[2]) == "STAGED")
+
+        # HE-86: the diff is the difference of the two images, or nothing is staged. The old view names the
+        # image at the base (bound above), the map's hash and the candidate the map was measured against.
+        def old_with(d):
+            """changed_entry with an old view that records `d` as its difference."""
+            return dict(changed_entry, old_view=view(None, "E-TEX-1-a.old-odd", sha=h, diff=d))
+
+        diff_pre, dname = "manifest entry 0: diff: ", os.path.basename(diff)
+        unrecorded = diff_pre + "the old view records no difference (ReferenceStore.writeBaseDiff in the harness writes one)"
+        other_image = diff_pre + "made against another image (candidate_sha256)"
+        not_recorded = diff_pre + "not the difference the old view records (%s)" % dname
+        copy_of_diff, _ = image("copy.png", b"diff", where=".build/gate/run")
+        os.symlink(os.path.join(root, diff), os.path.join(root, views, "diff-link.png"))
+        check("E-GOLD-7 stage: a changed reference whose old view records no difference is refused",
+              stage_why(dict(changed_entry, old_view=view(None, "E-TEX-1-a.old-bare", sha=h))) == unrecorded
+              and stage_why(old_with(None)) == unrecorded
+              and stage_why(new_entry, dict(changed_entry, old_view=view(None, "E-TEX-1-a.old-bare", sha=h)))
+              == unrecorded.replace("entry 0", "entry 1")
+              and stage_why(old_with(recorded)) == "STAGED")
+        check("E-GOLD-7 stage: a diff measured against other bytes than the candidate's is refused",
+              stage_why(old_with(dict(recorded, candidate_sha256=n_sha))) == other_image
+              and stage_why(old_with(dict(recorded, candidate_sha256=h))) == other_image
+              and stage_why(old_with(dict(recorded, candidate_sha256=p_sha[:-1] + ("0" if p_sha[-1] != "0" else "1")))) == other_image
+              and stage_why(old_with(dict(recorded, candidate_sha256=p_sha.upper()))) == "STAGED")
+        check("E-GOLD-7 stage: a diff that is not the recorded map's bytes is refused; the same bytes elsewhere are staged",
+              stage_why(dict(changed_entry, diff=render)) == not_recorded
+              and stage_why(dict(changed_entry, diff=views + "/E-TEX-1-a.over-1E232B.png")) == not_recorded
+              and stage_why(dict(changed_entry, diff=p)) == not_recorded
+              and stage_why(dict(changed_entry, diff=copy_of_diff)) == "STAGED"
+              and stage_why(dict(changed_entry, diff=views + "/diff-link.png")) == "STAGED"
+              and stage(7, "main", [dict(changed_entry, diff=copy_of_diff)], os.path.join(tmp, "staged-copy"), root)[0]["uploads"]["diff_url"]
+              == os.path.join(tmp, "staged-copy", rid + ".diff.png"))
+        image(dname, b"diff, altered", where=views)
+        altered_diff = stage_why(changed_entry)
+        altered_copy = stage_why(dict(changed_entry, diff=copy_of_diff))
+        image(dname, b"diff", where=views)
+        no_candidate = old_pre + "diff %s: names no candidate (candidate_sha256)" % dname
+        not_written = old_pre + "diff %s: not the file the view was written with (sha256)" % dname
+        check("E-GOLD-7 stage: a recorded diff that is missing, altered or malformed is refused, and says which",
+              altered_diff == not_written and altered_copy == not_written and stage_why(changed_entry) == "STAGED"
+              and stage_why(old_with(dict(recorded, sha256=a_sha))) == not_written
+              and stage_why(old_with(dict(recorded, sha256=None))) == not_written
+              and stage_why(old_with(without(recorded, "sha256"))) == not_written
+              and stage_why(old_with(dict(recorded, sha256=diff_sha.upper()))) == "STAGED"
+              and stage_why(old_with("x")) == old_pre + "diff is not an object"
+              and stage_why(old_with([])) == old_pre + "diff is not an object"
+              and stage_why(old_with(dname)) == old_pre + "diff is not an object"
+              and stage_why(old_with({})) == old_pre + "diff None: no path"
+              and stage_why(old_with(dict(recorded, file=7))) == old_pre + "diff 7: no path"
+              and stage_why(old_with(dict(recorded, file="../x.png"))) == old_pre + "diff ../x.png: not a plain relative path"
+              and stage_why(old_with(dict(recorded, file="absent.diff.png")))
+              == old_pre + "diff absent.diff.png: no such file in this checkout"
+              and stage_why(old_with(dict(recorded, file="E-TEX-1-a.old.view.json")))
+              == old_pre + "diff E-TEX-1-a.old.view.json: not a .png"
+              and stage_why(old_with(dict(recorded, file="escape.over-F3F2EE.png")))
+              == old_pre + "diff escape.over-F3F2EE.png: leaves the repository"
+              and stage_why(old_with(without(recorded, "candidate_sha256"))) == no_candidate
+              and stage_why(old_with(dict(recorded, candidate_sha256=None))) == no_candidate
+              and stage_why(old_with(dict(recorded, candidate_sha256=7))) == no_candidate
+              and stage_why(old_with(dict(recorded, candidate_sha256=""))) == no_candidate
+              and stage_why(old_with(dict(recorded, candidate_sha256=p_sha[:-1]))) == no_candidate
+              and stage_why(old_with(dict(recorded, candidate_sha256=p_sha + "0"))) == no_candidate
+              and stage_why(old_with(dict(recorded, candidate_sha256="g" * 64))) == no_candidate
+              # The candidate's own view is read the same way: what it records is checked, though nothing uses it.
+              and stage_why(dict(new_entry, view=view(n_path, "new-odd", diff="x"))) == pre + "diff is not an object"
+              and stage_why(dict(new_entry, view=view(n_path, "new-odd", diff=recorded))) == "STAGED")
+        sealed_diff = sealed_why(diff, dict(changed_entry, diff=copy_of_diff))
+        check("E-GOLD-7 stage: a recorded diff that cannot be read is refused with its path",
+              sealed_diff == unless_root(old_pre + "diff %s: cannot be read (%s)" % (dname, diff)))
+        no_base = "manifest entry %d: diff: named for a reference with no other image at the base"
+        check("E-GOLD-7 stage: a diff named for a reference that is new or unchanged is refused",
+              stage_why(dict(new_entry, diff=diff)) == no_base % 0
+              and stage_why(dict(manifest[2], diff=diff)) == no_base % 0
+              and stage_why(dict(new_entry, diff=diff, old_view=changed_entry["old_view"])) == no_base % 0
+              and stage_why(dict(new_entry, diff=render, render=render)) == no_base % 0
+              and stage_why(changed_entry, dict(new_entry, diff=diff)) == no_base % 1
+              and stage_why(changed_entry, dict(new_entry, render=render)) == "STAGED")
         check("E-GOLD-7 stage: a refusal on the last entry copies nothing of the first",
               stage_why(new_entry, without(changed_entry, "old_view")) == "manifest entry 1: old_view: " + no_view
               and stage_why(new_entry, dict(changed_entry, variant="b", view=views + "/absent.view.json"))

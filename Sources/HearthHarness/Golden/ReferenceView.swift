@@ -89,6 +89,23 @@ public enum ReferenceView {
     public static func write(
         _ image: PixelImage, storedAs reference: some DataProtocol, name: String, to directory: URL
     ) throws(GoldenError) -> ReferenceViewFiles {
+        try write(image, storedAs: reference, name: name, to: directory, difference: nil)
+    }
+
+    /// The difference map a base view records (`ReferenceStore.writeBaseDiff`): the file it is written to beside
+    /// the view, its bytes, and the SHA-256 of the stored file of the candidate it was measured against.
+    struct Difference {
+        let file: String
+        let png: [UInt8]
+        let candidateHash: String
+    }
+
+    /// `write`, and with a `difference` also its file and the view's `diff` entry, which names that file, its
+    /// hash and the candidate's: the view then binds the map to the two images it is the difference of. The view
+    /// file is written last, so a view never names a file that is not there.
+    static func write(
+        _ image: PixelImage, storedAs reference: some DataProtocol, name: String, to directory: URL, difference: Difference?
+    ) throws(GoldenError) -> ReferenceViewFiles {
         let encoded = PNGEncoder.encode(image)
         guard reference.elementsEqual(encoded) else {
             throw .referenceMismatch(stored: sha256(reference), encoded: sha256(encoded))
@@ -100,7 +117,7 @@ public enum ReferenceView {
                 background: background, file: "\(stem).over-\(background.hex.dropFirst()).png",
                 png: PNGEncoder.encode(image.composited(over: background.color)))
         }
-        let text = viewText(referenceHash: sha256(reference), composites: composites)
+        let text = viewText(referenceHash: sha256(reference), composites: composites, difference: difference)
         let view = directory.appendingPathComponent("\(stem).view.json")
         var written = [URL]()
         do {
@@ -109,6 +126,9 @@ public enum ReferenceView {
                 let url = directory.appendingPathComponent(composite.file)
                 try Data(composite.png).write(to: url)
                 written.append(url)
+            }
+            if let difference {
+                try Data(difference.png).write(to: directory.appendingPathComponent(difference.file))
             }
             try Data(text.utf8).write(to: view)
         } catch {
@@ -124,14 +144,19 @@ public enum ReferenceView {
     }
 
     /// The view file: JSON with one spelling, keys sorted. Every value is ASCII without a quote or a backslash
-    /// (hex digits, a file stem, `#`), so nothing needs escaping.
-    static func viewText(referenceHash: String, composites: [Composite]) -> String {
+    /// (hex digits, a file stem, `#`), so nothing needs escaping. `diff` is there only for a base view written
+    /// with its difference; `scripts/references.py stage` holds a changed reference's diff to it.
+    static func viewText(referenceHash: String, composites: [Composite], difference: Difference? = nil) -> String {
         let entries = composites.map { composite in
             "    {\"background\": \"\(composite.background.hex)\", \"file\": \"\(composite.file)\", "
                 + "\"sha256\": \"\(sha256(composite.png))\"}"
         }
         let list = entries.isEmpty ? "[]" : "[\n" + entries.joined(separator: ",\n") + "\n  ]"
-        return "{\n  \"composites\": \(list),\n  \"opaque\": \(composites.isEmpty),\n"
+        let diff = difference.map { difference in
+            "  \"diff\": {\"candidate_sha256\": \"\(difference.candidateHash)\", \"file\": \"\(difference.file)\", "
+                + "\"sha256\": \"\(sha256(difference.png))\"},\n"
+        }
+        return "{\n  \"composites\": \(list),\n\(diff ?? "")  \"opaque\": \(composites.isEmpty),\n"
             + "  \"reference_sha256\": \"\(referenceHash)\",\n  \"schema\": \"\(schema)\"\n}\n"
     }
 

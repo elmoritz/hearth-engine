@@ -892,7 +892,7 @@ import Testing
             #expect(reference.code == 2 && reference.errorCode == "golden", "\(path): \(reference.message)")
         }
         // A reference is read the one way a reference is read: evidence of a comparison is not one, under any of its names.
-        for name in ["shot.actual.png", "shot.expected.png", "shot.over-1E232B.png", "shot.ACTUAL.png", "shot.at-base.png"] {
+        for name in ["shot.actual.png", "shot.expected.png", "shot.over-1E232B.png", "shot.ACTUAL.png", "shot.at-base.png", "shot.diff.png", "shot.flip.png"] {
             let evidence = try write(name, bytes)
             let ran = try await Self.run(["diff", "--actual", good.path, "--reference", evidence])
             #expect(ran.code == 2 && ran.errorCode == "golden", "\(name): \(ran.message)")

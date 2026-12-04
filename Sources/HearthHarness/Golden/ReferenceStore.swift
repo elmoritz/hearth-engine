@@ -11,15 +11,30 @@ public struct StoredReference: Sendable, Equatable {
     public let view: ReferenceViewFiles
 }
 
+/// What `ReferenceStore.writeBaseDiff` left for a reference that changed: what its gallery manifest entry names
+/// beside the candidate.
+public struct BaseDifference: Sendable, Equatable {
+    /// The view of the image at the base; `view.view` is what the manifest names as `old_view`.
+    public let view: ReferenceViewFiles
+    /// The difference map of the new image from the old one, `<stem>.at-base.diff.png` in the view folder: what
+    /// the manifest names as `diff`.
+    public let diff: URL
+    /// Whether the new image is within the tier of the old one. The map is written either way.
+    public let passed: Bool
+    /// The measured values, as a comparison on that tier reports them.
+    public let summary: String
+}
+
 /// Where stored reference images are written and read: the one way in and the one way out (E-GOLD-8).
 ///
 /// A stored reference is the premultiplied readback, encoded by `PNGEncoder` (HE-66, Owner decision). `record`
 /// writes that file and its view; `read` gives the image back; `writeBaseView` writes the view of the image a
-/// changed reference replaced. Recording approves nothing: the file is a candidate until the owner approves it
-/// in the gallery (D22 rule 1).
+/// changed reference replaced, and `writeBaseDiff` that view with the difference of the two images (HE-86).
+/// Recording approves nothing: the file is a candidate until the owner approves it in the gallery (D22 rule 1).
 ///
-/// The files a failed comparison leaves (`<stem>.actual.png`, `<stem>.expected.png`) are straight alpha and a
-/// composite (`<stem>.over-RRGGBB.png`) is opaque: neither is the image, and no function here takes or gives a
+/// The files a failed comparison leaves (`<stem>.actual.png`, `<stem>.expected.png`) are straight alpha, a
+/// composite (`<stem>.over-RRGGBB.png`) is opaque and a difference map (`<stem>.diff.png`, `<stem>.flip.png`) is
+/// a measurement: none is the image, and no function here takes or gives a
 /// name that ends like one of them. Nor one that ends `.at-base`, the stem of a base view: the views of `x` at
 /// the base and of a reference `x.at-base` would be the same files.
 public struct ReferenceStore: Sendable, Equatable {
@@ -50,7 +65,7 @@ public struct ReferenceStore: Sendable, Equatable {
     /// left is a build product, and never a reference under `Tests/` without its view.
     ///
     /// Throws `evidenceName`, writing nothing, for a name that ends like a comparison's or a view's file
-    /// (`isEvidenceName`: `.actual`, `.expected`, `.over-RRGGBB`, `.at-base`), and
+    /// (`isEvidenceName`: `.actual`, `.expected`, `.diff`, `.flip`, `.over-RRGGBB`, `.at-base`), and
     /// `artifactWriteFailed` when a folder cannot be written.
     public func record(_ image: PixelImage, name: String) throws(GoldenError) -> StoredReference {
         let stem = try Self.stem(name)
@@ -95,6 +110,38 @@ public struct ReferenceStore: Sendable, Equatable {
         return try ReferenceView.write(image, storedAs: stored, name: "\(stem).at-base", to: views)
     }
 
+    /// Writes what a gallery manifest names for a reference that changed: the view of the image at the base
+    /// (`writeBaseView`, the manifest's `old_view`) and the difference of `image`, the new reference as it was
+    /// recorded, from that image, as `<stem>.at-base.diff.png` beside it (the manifest's `diff`).
+    ///
+    /// The difference is the comparison's map on `tier`, the tier the reference's test compares on: the grey map
+    /// on the near-exact tier, the FLIP map on the FLIP tier. It is written whether the new image is within the
+    /// tier or not: a reference that changed in bytes and still passes is the case no failed comparison leaves a
+    /// map for, and the owner decides on a changed reference with its difference in front of them (D22 rule 1).
+    /// The map is opaque, so no viewer has an alpha to blend.
+    ///
+    /// The view file records the map: its file, its hash and the hash of the candidate's stored file
+    /// (`PNGEncoder.encode(image)`), beside the hash of the old file it already names. `scripts/references.py
+    /// stage` holds the manifest's `diff` to that record, so what is uploaded is the difference of these two
+    /// images. A candidate recorded again afterwards needs its difference written again.
+    ///
+    /// Everything is measured before anything is written. Throws what `writeBaseView` throws, `sizeMismatch` when
+    /// the two images are not of one size (there is no map of them) and `invalidPixelsPerDegree` for a FLIP tier
+    /// outside `FLIP.supportedPixelsPerDegree`.
+    public func writeBaseDiff(
+        of stored: some DataProtocol, against image: PixelImage, tier: GoldenTier, name: String
+    ) throws(GoldenError) -> BaseDifference {
+        let stem = try Self.stem(name)
+        let old = try Self.image(stored, file: "\(stem).png")
+        let measured = try GoldenCheck.measure(image, against: old, tier: tier)
+        let file = "\(stem).at-base.diff.png"
+        let difference = ReferenceView.Difference(
+            file: file, png: PNGEncoder.encode(measured.map), candidateHash: ReferenceView.sha256(PNGEncoder.encode(image)))
+        let view = try ReferenceView.write(old, storedAs: stored, name: "\(stem).at-base", to: views, difference: difference)
+        return BaseDifference(
+            view: view, diff: views.appendingPathComponent(file), passed: measured.passed, summary: measured.summary)
+    }
+
     /// The file stem of a reference named `name`, or `evidenceName`.
     static func stem(_ name: String) throws(GoldenError) -> String {
         let stem = GoldenCheck.fileStem(name)
@@ -103,7 +150,9 @@ public struct ReferenceStore: Sendable, Equatable {
     }
 
     /// Whether a file stem ends like something a comparison or a view leaves for a person: its last part, after
-    /// any `.png`, is `actual`, `expected`, `at-base` or `over-` and six hex digits. `<stem>.at-base` is the stem
+    /// any `.png`, is `actual`, `expected`, `diff`, `flip`, `at-base` or `over-` and six hex digits. `.diff` and
+    /// `.flip` are the difference maps of a failed comparison, and `.diff` the one `writeBaseDiff` writes: data
+    /// about two images, never one of them. `<stem>.at-base` is the stem
     /// `writeBaseView` gives the view of the image at the base: a reference of that name would have its view
     /// written over that one. Case is not held apart: the file system of the development host does not hold it
     /// apart either.
@@ -113,7 +162,7 @@ public struct ReferenceStore: Sendable, Equatable {
             parts.removeLast()
         }
         guard let last = parts.last else { return false }
-        if last == "actual" || last == "expected" || last == "at-base" {
+        if ["actual", "expected", "diff", "flip", "at-base"].contains(last) {
             return true
         }
         let digits = last.dropFirst(5)

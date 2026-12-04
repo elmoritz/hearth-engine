@@ -433,9 +433,16 @@ Inside `HearthHarness`:
   `.build/reference-views`). `record` writes `PNGEncoder.encode(image)` as `<stem>.png` and its view through
   `ReferenceView.write` (the view first, so a failure leaves no reference without one) and returns the file, its
   SHA-256 and the view; `read` gives the image back; `writeBaseView` writes, from the bytes a changed reference had
-  at the base, the view a manifest names as `old_view` (`<stem>.at-base.view.json`). All three refuse a name that
-  ends like evidence (`.actual`, `.expected`, `.over-RRGGBB`, with or without `.png`, in any case): the files a
-  comparison leaves are straight alpha and not the image. They refuse a name ending `.at-base` the same way: its
+  at the base, the view a manifest names as `old_view` (`<stem>.at-base.view.json`); `writeBaseDiff` (HE-86)
+  writes that view together with the difference of the new image from the old one, the manifest's `diff`
+  (`<stem>.at-base.diff.png` beside the view): the map of the comparison on the tier the caller names (`GoldenCheck.measure`:
+  the near-exact map or the FLIP map, opaque), written whether the new image is within the tier or not, since a
+  reference that changed in bytes and still passes is the case no failed comparison leaves a map for. The view
+  records the map under `diff` (its file, its hash and `candidate_sha256`, the hash of the new stored file), so
+  with `reference_sha256` it names both images, and `scripts/references.py stage` holds a changed reference's
+  diff to that record and refuses any other picture. Images of two sizes have no map (`sizeMismatch`). All four refuse a name that
+  ends like evidence (`.actual`, `.expected`, `.diff`, `.flip`, `.over-RRGGBB`, with or without `.png`, in any case): the files a
+  comparison leaves are straight alpha or a measurement and not the image. They refuse a name ending `.at-base` the same way: its
   view would be the files of another reference's base view. Recording approves nothing (D22 rule 1). `PNGDecoder` is
   the reader of what `PNGEncoder` writes and of nothing else: it inflates nothing, every refusal is a `PNGFault`,
   and it returns an image exactly when the bytes are that image's encoding, so whatever it reads
@@ -639,7 +646,8 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   `unreadableReference`, `undeclaredControl`); `NearExact` with `NearExactTolerance` and `NearExactResult`;
   `FLIP` with `FLIPThreshold` and `FLIPResult`, for viewing conditions of 1 to 1024 pixels per degree;
   `DeltaE2000` with its `Lab` and `Result`; `PNGEncoder`, `PNGDecoder` (`decode`) with `PNGFault`; `ReferenceStore`
-  (`record`, `read`, `writeBaseView`, `viewFolder`) with `StoredReference`, the entry point for a stored reference;
+  (`record`, `read`, `writeBaseView`, `writeBaseDiff`, `viewFolder`) with `StoredReference` and `BaseDifference`, the
+  entry point for a stored reference;
   `RGBA8.unpremultiplied()` and
   `PixelImage.unpremultiplied()`, the straight-alpha view of a readback; `ReferenceView` (`write`, `schema`) with
   `ReferenceViewFiles` and `ReviewBackground`, `RGBA8.composited(over:)`, `PixelImage.composited(over:)` and
