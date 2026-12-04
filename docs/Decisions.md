@@ -167,7 +167,8 @@ states per test which evidence it needs, and the PNG stays the only thing a huma
 1. Reference images are human-approved only. An agent proposes a candidate with a diff; the owner approves in the
    review gallery, which records the hash of the image the owner saw; `scripts/references.py decide` writes the
    approval record (`<image>.approval.json`, schema `hearth.reference-approval/1`) from that row and from nothing
-   else; a commit that changes a reference without a record whose hash matches the image fails.
+   else; a reference without a record whose hash matches the image is not approved: the approval check
+   (`hearth-harness verify --references`) fails for such a reference, and a ticket with one is not shipped.
 2. Skipped is not passed. Every run writes a receipt (commit, GPU, ids run, passed and skipped, image hashes); a
    ticket is done only with a receipt showing zero skips on a real GPU.
 3. Every golden test has a negative control: with the feature broken the test must fail.
@@ -182,7 +183,12 @@ gains the receipt rule; a new evidence kind for report-based tests.
 the owner approves and the writer of the record. The viewer has no review mode: since the owner's decision of
 2026-12-01 (HE-50) the owner approves in the review gallery, and `scripts/references.py decide` is the one writer
 of the record. Rule 1 is reworded to say so (HE-52), and E-PROOF-1's pass column with it; the harness reads the
-record and never writes it (HE-28).
+record and never writes it (HE-28). Reworded again on 2026-12-03 (HE-90, decided by the supervisor under the
+owner's grant of 2026-12-02): the rule's last clause said that a commit changing a reference without a matching
+record fails. Nothing fails a commit: the check that exists is `hearth-harness verify --references` over the tree,
+and the gate lists an unapproved reference as a warning and stays green, because a candidate lands before the
+owner decides. The clause now names that check and what it guards, that a ticket with such a reference is not
+shipped, and E-PROOF-1's pass column says the same.
 
 ### D24: which games the engine is for
 

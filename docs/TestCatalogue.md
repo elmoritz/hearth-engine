@@ -426,7 +426,7 @@ an id map (the topmost drawable per pixel) and a receipt.
 
 | Id | Requirement | Kind | Pass |
 |---|---|---|---|
-| E-PROOF-1 | Reference images are human-approved only | S | A commit that adds or changes a reference without an approval record (`<image>.approval.json`, schema `hearth.reference-approval/1`) whose `sha256` matches the image fails the check; only `scripts/references.py decide` writes the record, from a row the owner approved in the review gallery |
+| E-PROOF-1 | Reference images are human-approved only | S | The approval check (`hearth-harness verify --references`) fails for a reference without an approval record (`<image>.approval.json`, schema `hearth.reference-approval/1`) whose `sha256` matches the image, and a ticket with such a reference is not shipped; only `scripts/references.py decide` writes the record, from a row the owner approved in the review gallery |
 | E-PROOF-2 | Skipped is not passed | P | Every run writes a receipt (commit, GPU, ids run, passed and skipped, image hashes); a receipt with any skip is marked incomplete and the done-check rejects it |
 | E-PROOF-3 | Every golden test has a negative control | S+G | Each G test declares how its feature is broken; the control run must fail, as E-QUAL-7 does for dither |
 | E-PROOF-4 | Scenes carry their intent as checkable statements | P+R | In-front-of, visible, region colour and draw-count statements evaluate against the frame report; a false statement fails and quotes itself |
