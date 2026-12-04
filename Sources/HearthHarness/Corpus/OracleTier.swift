@@ -236,11 +236,28 @@ public enum OracleTier {
         KTX2File(colorSpace: .sRGB, alpha: .straight, levels: [image]).encode()
     }
 
-    /// A reference laid out from `pages` (straight alpha, by container file): each part's covered pixels copied
-    /// to its place and premultiplied as the engine holds a colour (`RGBA8.premultiplied()`), the rest clear. A
-    /// pixel is covered where its alpha is not 0. Nothing is composited: a pixel two parts both cover is
-    /// `overlap`, while parts whose rectangles overlap and whose covered pixels do not lay out.
+    /// A reference laid out from `pages` (straight alpha, by container file) and premultiplied as the engine
+    /// holds a colour (`RGBA8.premultiplied()`): `layout` in the form a readback has.
     public static func reference(
+        _ reference: OracleSources.Reference, pages: [String: PixelImage]
+    ) throws(HarnessError) -> PixelImage {
+        var image = try layout(reference, pages: pages)
+        for y in 0..<image.height {
+            for x in 0..<image.width {
+                if let pixel = image[x, y] {
+                    image.set(x: x, y: y, to: pixel.premultiplied())
+                }
+            }
+        }
+        return image
+    }
+
+    /// The layout of a reference in straight alpha, as the export holds its pixels: each part's covered pixels
+    /// copied to its place, the rest clear. A pixel is covered where its alpha is not 0. Nothing is composited:
+    /// a pixel two parts both cover is `overlap`, while parts whose rectangles overlap and whose covered pixels
+    /// do not lay out. How a straight pixel is premultiplied is the compositing space's rule (D1), so the
+    /// comparison that measures another space (E-COL-5) starts from here and not from `reference`.
+    static func layout(
         _ reference: OracleSources.Reference, pages: [String: PixelImage]
     ) throws(HarnessError) -> PixelImage {
         let sides = 1...PixelImage.maximumDimension
@@ -264,8 +281,7 @@ public enum OracleTier {
                     guard bytes[to + 3] == 0 else {
                         throw .oracle(.overlap(reference: reference.name, x: part.x + x, y: part.y + y))
                     }
-                    let pixel = RGBA8(page.bytes[from], page.bytes[from + 1], page.bytes[from + 2], page.bytes[from + 3]).premultiplied()
-                    bytes.replaceSubrange(to..<(to + 4), with: [pixel.r, pixel.g, pixel.b, pixel.a])
+                    bytes.replaceSubrange(to..<(to + 4), with: page.bytes[from..<(from + 4)])
                 }
             }
         }

@@ -478,6 +478,11 @@ import Testing
         #expect(left[2, 0] == RGBA8(9, 9, 9, 0) && alone[2, 0] == .clear && alone[3, 1] == .clear)
         #expect(alone[0, 1] == RGBA8(255, 255, 255, 1).premultiplied() && alone[0, 1]?.a == 1)
         #expect(alone[0, 0] == RGBA8(200, 100, 50, 255))
+        // The layout is the same pixels before they are premultiplied: straight, as the pages hold them, and a
+        // clear texel's colour is not copied there either.
+        let straight = try OracleTier.layout(reference([("left", 0, 0)], width: 4, height: 2), pages: pages)
+        #expect(straight[0, 1] == RGBA8(255, 255, 255, 1) && straight[0, 0] == RGBA8(200, 100, 50, 255) && straight[2, 0] == .clear && straight[3, 1] == .clear)
+        #expect(straight != alone)
     }
 
     @Test func `E-CORPUS-3 a reference of seeded parts is the pixels painted one by one`() throws {
@@ -505,6 +510,7 @@ import Testing
             }
             // Painted here: the first covered pixel that lands on a covered one is the refusal.
             var expected = try PixelImage(width: width, height: height, filledWith: .clear)
+            var straight = expected
             var overlap: HarnessError?
             paint: for part in parts {
                 guard let page = pages[part.container] else { continue }
@@ -516,6 +522,7 @@ import Testing
                             break paint
                         }
                         expected.set(x: part.x + x, y: part.y + y, to: texel.premultiplied())
+                        straight.set(x: part.x + x, y: part.y + y, to: texel)
                     }
                 }
             }
@@ -523,9 +530,12 @@ import Testing
             if let overlap {
                 refused += 1
                 #expect(throws: overlap, "case \(index)") { try OracleTier.reference(reference, pages: pages) }
+                #expect(throws: overlap, "case \(index)") { try OracleTier.layout(reference, pages: pages) }
             } else {
                 laidOut += 1
                 #expect(try OracleTier.reference(reference, pages: pages) == expected, "case \(index)")
+                // The layout is those pixels straight, as the pages hold them.
+                #expect(try OracleTier.layout(reference, pages: pages) == straight, "case \(index)")
                 // Without an overlap the order of the parts is nothing.
                 let reversed = OracleSources.Reference(name: "seeded", width: width, height: height, parts: parts.reversed())
                 #expect(try OracleTier.reference(reversed, pages: pages) == expected, "case \(index), reversed")
