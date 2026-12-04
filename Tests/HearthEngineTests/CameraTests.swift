@@ -65,7 +65,8 @@ import Testing
         // The same camera as a fit, a zoom and a pan; the display scale is 1 unless it is said.
         #expect(try Camera(fitScale: 0.5, fitPosition: ViewPoint(x: 4, y: 26), zoom: 4, pan: ViewPoint(x: 6, y: -6), pixelsPerPoint: 3) == camera)
         let unscaled = try Camera(fitScale: 0.5, fitPosition: ViewPoint(x: 4, y: 26), zoom: 4, pan: ViewPoint(x: 6, y: -6))
-        #expect(unscaled.pixelsPerPoint == 1 && unscaled == (try Camera(scale: 2, translation: ViewPoint(x: 10, y: 20))))
+        #expect(unscaled.pixelsPerPoint == 1)
+        #expect(try unscaled == Camera(scale: 2, translation: ViewPoint(x: 10, y: 20)))
         #expect(unscaled.pixel(of: WorldPoint(x: 3, y: 4)).x == 16 && unscaled.pixel(of: WorldPoint(x: 3, y: 4)).y == 28)
         // The identity.
         let identity = try Camera()
