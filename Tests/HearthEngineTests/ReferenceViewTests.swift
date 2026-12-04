@@ -137,13 +137,15 @@ import Testing
     @Test(.requiresGPU) func `E-GOLD-7 the composite is the engine's render of the image over that clear colour`() async throws {
         let image = try Self.ramp()
         let oneLevel = NearExactTolerance(typicalDelta: 1, typicalPerMille: 1000, maximumDelta: 1)
-        for restrictions in [GPURestrictions.none, .floor] {
-            let renderer = try await HarnessGPU.makeRenderer(restrictions: restrictions)
+        for layout in bothPassLayouts {
+            let renderer = try await HarnessGPU.makeRenderer(restrictions: layout.restrictions)
             try renderer.setTexture("reference", image: image)
             for background in ReviewBackground.declared {
                 let rendered = try renderer.render(Self.frame(over: background.color), target: RenderTarget(width: 16, height: 16))
+                // The single pass and the forced two-pass render, each seen to be the one it is named (E-PASS-2).
+                #expect(renderer.counters.renderPasses == layout.passes, "\(background.label)")
                 let result = try NearExact.compare(image.composited(over: background.color), rendered, tolerance: oneLevel)
-                #expect(result.passed, "\(background.label) \(restrictions): largest difference \(result.maximumDelta)")
+                #expect(result.passed, "\(background.label) in \(layout.passes): largest difference \(result.maximumDelta)")
                 #expect(rendered.isOpaque)
             }
         }
@@ -378,13 +380,21 @@ import Testing
     @Test(.requiresGPU) func `E-GOLD-7 control the composite of encoded values is not the engine's render`() async throws {
         let image = try Self.ramp()
         let oneLevel = NearExactTolerance(typicalDelta: 1, typicalPerMille: 1000, maximumDelta: 1)
-        let renderer = try await HarnessGPU.makeRenderer()
-        try renderer.setTexture("reference", image: image)
-        for background in ReviewBackground.declared {
-            let rendered = try renderer.render(Self.frame(over: background.color), target: RenderTarget(width: 16, height: 16))
-            // The control differs in the space of the blend alone; the happy comparison is made beside it.
-            #expect(try !NearExact.compare(try Self.overEncoded(image, background.color), rendered, tolerance: oneLevel).passed)
-            #expect(try NearExact.compare(image.composited(over: background.color), rendered, tolerance: oneLevel).passed)
+        // On the single pass and against the forced two-pass render (D22 rule 3): the positive comparison is made
+        // on both, so the broken blend is held against both (HE-82).
+        for layout in bothPassLayouts {
+            let renderer = try await HarnessGPU.makeRenderer(restrictions: layout.restrictions)
+            try renderer.setTexture("reference", image: image)
+            for background in ReviewBackground.declared {
+                let rendered = try renderer.render(Self.frame(over: background.color), target: RenderTarget(width: 16, height: 16))
+                #expect(renderer.counters.renderPasses == layout.passes, "\(background.label)")
+                // The control differs in the space of the blend alone; the happy comparison is made beside it.
+                let control = try GoldenCheck.control(
+                    try Self.overEncoded(image, background.color), against: rendered, tier: .nearExact(oneLevel),
+                    breaking: "premultiplied over on the encoded bytes")
+                #expect(control.passed, "\(background.label) in \(layout.passes): \(control.summary)")
+                #expect(try NearExact.compare(image.composited(over: background.color), rendered, tolerance: oneLevel).passed)
+            }
         }
     }
 }

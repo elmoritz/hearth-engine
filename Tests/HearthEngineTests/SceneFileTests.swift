@@ -1439,9 +1439,6 @@ import Testing
     static let halfRed = RGBA8(128, 0, 0, 128)
     static let thinGreen = RGBA8(0, 64, 0, 128)
 
-    /// The single pass and the two-pass fallback.
-    static let passLayouts: [GPURestrictions] = [.none, .floor]
-
     /// E-SER-4's pass column: within 1/255 on every channel of every pixel.
     static let blendTolerance = NearExactTolerance(typicalDelta: 1, typicalPerMille: 1000, maximumDelta: 1)
 
@@ -1561,12 +1558,14 @@ import Testing
     @Test(.requiresGPU) func `E-SER-4 the version 1 blend fixture renders its linear-light composite`() async throws {
         let scene = try Self.decode(try Self.blendFixture())
         #expect(scene.views.count == 2)
-        for restrictions in Self.passLayouts {
-            let renderer = try await HarnessGPU.makeRenderer(restrictions: restrictions)
+        for layout in bothPassLayouts {
+            let renderer = try await HarnessGPU.makeRenderer(restrictions: layout.restrictions)
             for view in scene.views {
                 let image = try renderer.render(view.frame, target: view.target)
+                // The layout this iteration is named for is the one the frame ran on (E-PASS-2).
+                #expect(renderer.counters.renderPasses == layout.passes, "\(view.name)")
                 let result = try NearExact.compare(image, try Self.expected(view, in: .linearLight), tolerance: Self.blendTolerance)
-                #expect(result.passed, "\(view.name) \(restrictions): \(result)")
+                #expect(result.passed, "\(view.name) in \(layout.passes): \(result)")
             }
             let opaque = try #require(scene.view(named: "over-opaque"))
             let image = try renderer.render(opaque.frame, target: opaque.target)
@@ -1584,43 +1583,128 @@ import Testing
         let first = try Self.decode(text)
         let second = try Self.decode(text.replacingOccurrences(of: "\"version\": 1,", with: "\"version\": 2,"))
         #expect(second == first && second == Self.blendFixtureScene)
-        for restrictions in Self.passLayouts {
-            let renderer = try await HarnessGPU.makeRenderer(restrictions: restrictions)
+        for layout in bothPassLayouts {
+            let renderer = try await HarnessGPU.makeRenderer(restrictions: layout.restrictions)
             for (one, two) in zip(first.views, second.views) {
                 let image = try renderer.render(two.frame, target: two.target)
+                #expect(renderer.counters.renderPasses == layout.passes, "\(two.name)")
                 #expect(try matchesExactly(image, try renderer.render(one.frame, target: one.target)))
+                #expect(renderer.counters.renderPasses == layout.passes, "\(one.name)")
                 #expect(try NearExact.compare(image, try Self.expected(two, in: .linearLight), tolerance: Self.blendTolerance).passed)
             }
         }
     }
 
+    /// The blend fixture respelled as version 2, and the same with the blended quad of its first view one level
+    /// redder: `[128, 0, 0, 128]` as `[129, 0, 0, 128]`, a file one byte off.
+    static func blendFixtureAsVersion2() throws -> (same: SceneFile, oneByteOff: SceneFile) {
+        let text = String(decoding: try blendFixture(), as: UTF8.self).replacingOccurrences(of: "\"version\": 1,", with: "\"version\": 2,")
+        let spelled = "\"color\": [128, 0, 0, 128]"
+        let first = try #require(text.range(of: spelled))
+        return (try decode(text), try decode(text.replacingCharacters(in: first, with: "\"color\": [129, 0, 0, 128]")))
+    }
+
+    @Test func `E-SER-4 the expected composite of a file one byte off is inside the tolerance and not identical`() throws {
+        let files = try Self.blendFixtureAsVersion2()
+        #expect(files.same == Self.blendFixtureScene && files.oneByteOff != Self.blendFixtureScene)
+        // One byte of one view: the second view spells the same colour and keeps it.
+        #expect(files.oneByteOff.views[0].frame.quads[1].fill == .color(RGBA8(129, 0, 0, 128)))
+        #expect(files.oneByteOff.views[1] == files.same.views[1])
+        let same = try Self.expected(files.same.views[0], in: .linearLight)
+        let off = try Self.expected(files.oneByteOff.views[0], in: .linearLight)
+        for y in 0..<4 {
+            for x in 0..<4 {
+                let inside = (1...2).contains(x) && (1...2).contains(y)
+                #expect(off[x, y] == (inside ? RGBA8(129, 0, 187, 255) : .blue), "\(x) \(y)")
+                #expect((off[x, y] == same[x, y]) == !inside, "\(x) \(y)")
+            }
+        }
+        // What the version-2 replay test has to tell apart: the tolerance of the other controls lets it through.
+        let near = try NearExact.compare(off, same, tolerance: Self.blendTolerance)
+        #expect(near.passed && near.maximumDelta == 1)
+        #expect(try !matchesExactly(off, same))
+        #expect(try matchesExactly(same, same))
+    }
+
+    @Test(.requiresGPU) func `E-SER-4 control a version 2 replay one colour byte off fails the byte-identical comparison`() async throws {
+        let files = try Self.blendFixtureAsVersion2()
+        let first = try #require(try Self.decode(try Self.blendFixture()).views.first)
+        let same = try #require(files.same.views.first)
+        let off = try #require(files.oneByteOff.views.first)
+        for layout in bothPassLayouts {
+            let renderer = try await HarnessGPU.makeRenderer(restrictions: layout.restrictions)
+            let reference = try renderer.render(first.frame, target: first.target)
+            #expect(renderer.counters.renderPasses == layout.passes)
+            let broken = try renderer.render(off.frame, target: off.target)
+            #expect(renderer.counters.renderPasses == layout.passes)
+            let control = try GoldenCheck.control(
+                broken, against: reference, tier: .nearExact(.exact), breaking: "one colour byte of the version 2 file changed by one")
+            #expect(control.passed, "\(layout.passes): \(control.summary)")
+            // One level on one channel: inside the tolerance the other two controls compare with, so only the
+            // byte-identical comparison of the replay test sees it.
+            let near = try NearExact.compare(broken, reference, tolerance: Self.blendTolerance)
+            #expect(near.passed && near.maximumDelta == 1, "\(layout.passes): \(near)")
+            // The control differs from the happy case in that byte alone.
+            #expect(try matchesExactly(try renderer.render(same.frame, target: same.target), reference))
+        }
+    }
+
+    @Test(.requiresGPU) func `E-SER-4 control with the framebuffer fetch off the single-pass iteration is seen to take two passes`() async throws {
+        // What a device whose framebuffer-fetch probe fails gives under `.none`: the fallback, with nothing else changed.
+        let renderer = try await HarnessGPU.makeRenderer(restrictions: GPURestrictions(disabled: .readsRenderTargetInPass))
+        let single = try #require(bothPassLayouts.first)
+        let scene = try Self.decode(try Self.blendFixture())
+        for view in scene.views {
+            let image = try renderer.render(view.frame, target: view.target)
+            // The pixels pass, which is why the happy test cannot rest on them.
+            #expect(try NearExact.compare(image, try Self.expected(view, in: .linearLight), tolerance: Self.blendTolerance).passed, "\(view.name)")
+            #expect(renderer.counters.renderPasses != single.passes && renderer.counters.renderPasses == 2, "\(view.name)")
+        }
+    }
+
+    @Test func `E-SER-4 both pass layouts are the single pass and the fallback`() {
+        #expect(bothPassLayouts.map(\.passes) == [1, 2])
+        #expect(bothPassLayouts.map(\.restrictions) == [.none, .floor])
+        #expect(bothPassLayouts.map(\.passes) == [PassLayout.singlePass, .twoPass].map(\.passes.count))
+        // The second entry is the forced fallback on any device; the first leaves the choice to the probe.
+        #expect(GPURestrictions.floor.disabled.contains(.readsRenderTargetInPass) && GPURestrictions.none.disabled.isEmpty)
+        let everything = GPUCapabilities(features: .all, maxTextureSide: 16384)
+        #expect(bothPassLayouts.map { everything.restricted(by: $0.restrictions).passLayout } == [.singlePass, .twoPass])
+        // A device without the feature takes the fallback under both: the case the pass count catches.
+        let without = GPUCapabilities(features: [], maxTextureSide: 16384)
+        #expect(bothPassLayouts.map { without.restricted(by: $0.restrictions).passLayout } == [.twoPass, .twoPass])
+    }
+
     @Test(.requiresGPU) func `E-SER-4 negative control the pre-HE-3 composite on encoded bytes fails the comparison`() async throws {
         let scene = try Self.decode(try Self.blendFixture())
-        for restrictions in Self.passLayouts {
-            let renderer = try await HarnessGPU.makeRenderer(restrictions: restrictions)
+        for layout in bothPassLayouts {
+            let renderer = try await HarnessGPU.makeRenderer(restrictions: layout.restrictions)
             for view in scene.views {
                 let before = try Self.expected(view, in: .encodedBytes)
                 let today = try Self.expected(view, in: .linearLight)
                 #expect(try !NearExact.compare(before, today, tolerance: Self.blendTolerance).passed)
                 let image = try renderer.render(view.frame, target: view.target)
+                #expect(renderer.counters.renderPasses == layout.passes, "\(view.name)")
                 // The pixels of before HE-3 are not what the file renders (D18 amendment); the same render is the happy case.
-                #expect(try !NearExact.compare(image, before, tolerance: Self.blendTolerance).passed, "\(view.name) \(restrictions)")
-                #expect(try NearExact.compare(image, today, tolerance: Self.blendTolerance).passed, "\(view.name) \(restrictions)")
+                #expect(try !NearExact.compare(image, before, tolerance: Self.blendTolerance).passed, "\(view.name) in \(layout.passes)")
+                #expect(try NearExact.compare(image, today, tolerance: Self.blendTolerance).passed, "\(view.name) in \(layout.passes)")
             }
         }
     }
 
     @Test(.requiresGPU) func `E-SER-4 negative control without the output encode the fixture fails the comparison`() async throws {
         let scene = try Self.decode(try Self.blendFixture())
-        for restrictions in Self.passLayouts {
-            let renderer = try await HarnessGPU.makeRenderer(restrictions: restrictions)
+        for layout in bothPassLayouts {
+            let renderer = try await HarnessGPU.makeRenderer(restrictions: layout.restrictions)
             for view in scene.views {
                 let today = try Self.expected(view, in: .linearLight)
                 let broken = try renderer.render(view.frame, target: view.target, options: Self.options(encode: false))
-                #expect(try !NearExact.compare(broken, today, tolerance: Self.blendTolerance).passed, "\(view.name) \(restrictions)")
+                #expect(renderer.counters.renderPasses == layout.passes, "\(view.name)")
+                #expect(try !NearExact.compare(broken, today, tolerance: Self.blendTolerance).passed, "\(view.name) in \(layout.passes)")
                 // The control differs from the happy case in the encode alone.
                 let whole = try renderer.render(view.frame, target: view.target, options: Self.options(encode: true))
-                #expect(try NearExact.compare(whole, today, tolerance: Self.blendTolerance).passed, "\(view.name) \(restrictions)")
+                #expect(renderer.counters.renderPasses == layout.passes, "\(view.name)")
+                #expect(try NearExact.compare(whole, today, tolerance: Self.blendTolerance).passed, "\(view.name) in \(layout.passes)")
             }
         }
     }

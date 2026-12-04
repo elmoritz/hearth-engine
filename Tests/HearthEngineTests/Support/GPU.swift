@@ -17,6 +17,12 @@ func matchesExactly(_ actual: PixelImage, _ expected: PixelImage) throws -> Bool
     try NearExact.compare(actual, expected, tolerance: .exact).passed
 }
 
+/// The two pass layouts a golden comparison is made on, each with the render passes a frame must take on it
+/// (E-PASS-2: 1 on the reference path, 2 on the fallback). A test that iterates this asserts
+/// `renderer.counters.renderPasses == layout.passes` after its renders (HE-82): without restrictions a device whose
+/// framebuffer-fetch probe fails takes the fallback too, and the pixels of the two layouts do not tell them apart.
+let bothPassLayouts: [(restrictions: GPURestrictions, passes: Int)] = [(.none, 1), (.floor, 2)]
+
 /// An image built pixel by pixel in the test: the analytic expectation.
 func expectedImage(width: Int, height: Int, clear: RGBA8 = .clear, _ pixel: (Int, Int) -> RGBA8?) throws -> PixelImage {
     var image = try PixelImage(width: width, height: height, filledWith: clear)
