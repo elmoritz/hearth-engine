@@ -44,6 +44,9 @@ public enum HarnessError: Error, Sendable, Equatable {
     /// A stored reference that no approval record carries the hash of, where approval was required (E-PROOF-1).
     /// The text names each file and why.
     case referenceNotApproved(String)
+    /// The conversion of an art export into the oracle tier was refused (E-CORPUS-3): the export is not the one
+    /// the tier is pinned to, or the tier's listing asks for something the export does not vouch for.
+    case oracle(OracleFault)
 
     public var code: String {
         switch self {
@@ -66,6 +69,7 @@ public enum HarnessError: Error, Sendable, Equatable {
         case .invalidReceipt: "invalidReceipt"
         case .receiptIncomplete: "receiptIncomplete"
         case .referenceNotApproved: "referenceNotApproved"
+        case .oracle: "oracle"
         }
     }
 
@@ -74,7 +78,7 @@ public enum HarnessError: Error, Sendable, Equatable {
         case .noGPU:
             3
         case .usage, .readFailed, .writeFailed, .unsafeTextureName, .invalidReport, .unsupportedReportVersion, .png,
-            .invalidReceipt:
+            .invalidReceipt, .oracle:
             2
         case .engine(.invalidSceneFile), .engine(.unsupportedSceneVersion):
             2
@@ -108,6 +112,7 @@ public enum HarnessError: Error, Sendable, Equatable {
         case .invalidReceipt(let path, let reason): "invalid receipt at \(path): \(reason)"
         case .receiptIncomplete(let why): "the receipt is rejected: \(why)"
         case .referenceNotApproved(let which): "not approved: \(which)"
+        case .oracle(let fault): "the oracle tier is not vendored: \(fault.message)"
         }
     }
 

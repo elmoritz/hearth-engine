@@ -9,6 +9,7 @@ struct ToolArguments: Sendable, Equatable {
         case probe
         case diff
         case verify
+        case vendor
 
         /// The flags that say which scene: a file's view, or a catalogue scene at a time.
         static let sceneFlags: Set<String> = ["scene", "view", "catalogue", "time", "textures"]
@@ -23,6 +24,7 @@ struct ToolArguments: Sendable, Equatable {
             case .probe: Command.sceneFlags.union(["image", "at", "region"])
             case .diff: ["actual", "reference", "tier", "mean", "p99"]
             case .verify: ["from", "results", "receipt", "commit", "references", "ids"]
+            case .vendor: ["export", "tier", "views"]
             }
         }
 
@@ -32,7 +34,7 @@ struct ToolArguments: Sendable, Equatable {
             case .report: ["summary", "approved"]
             case .verify: ["intended-only"]
             case .diff: ["approved"]
-            case .render, .pick, .probe: []
+            case .render, .pick, .probe, .vendor: []
             }
         }
     }

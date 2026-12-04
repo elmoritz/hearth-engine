@@ -28,6 +28,9 @@ public struct HarnessResult: Sendable, Equatable {
 ///   (E-PROOF-2). `--references DIR`: every stored reference under DIR has an approval record of its hash
 ///   (E-PROOF-1).
 /// - `diff` and `report --reference` say whether the reference is approved; `--approved` refuses one that is not.
+/// - `vendor`: `--export DIR --tier DIR --views DIR` converts a pinned art export into the oracle tier
+///   (`OracleTier.vendor`, E-CORPUS-3): the containers and references the tier's listing names, into the tier,
+///   and the references' views into `--views`. It refuses an export the tier is not pinned to.
 ///
 /// A scene is `--scene FILE [--view NAME]`, rendered as written, with its textures from `--textures DIR`
 /// (`<name>.ktx2`) and then from the synthetic corpus by name; or `--catalogue NAME [--time SECONDS]`. The tool
@@ -95,7 +98,26 @@ public enum HarnessTool {
             } else {
                 try verify(arguments)
             }
+        case .vendor: try vendor(arguments)
         }
+    }
+
+    /// `vendor --export DIR --tier DIR --views DIR`: the conversion of E-CORPUS-3, `OracleTier.vendor`. The
+    /// outputs are the containers and the references it wrote into the tier; the result names the stamp and,
+    /// per reference, the view file a gallery manifest names.
+    static func vendor(_ arguments: ToolArguments) throws(HarnessError) -> Outcome {
+        func folder(_ flag: String) throws(HarnessError) -> URL {
+            URL(fileURLWithPath: try arguments.required(flag), isDirectory: true)
+        }
+        let done = try OracleTier.vendor(export: try folder("export"), tier: try folder("tier"), views: try folder("views"))
+        let references = done.references.map { ObservedReport.File(file: $0.file.lastPathComponent, sha256: $0.sha256) }
+        return Outcome(
+            outputs: done.containers + references,
+            result: [
+                "kit": .string(done.stamp),
+                "containers": .int(done.containers.count),
+                "views": .array(done.references.map { .string($0.view.view.lastPathComponent) }),
+            ])
     }
 
     // MARK: Scenes

@@ -138,7 +138,8 @@ import Testing
             #expect(Set(ran.json.keys) == ["command", "ok", "error", "outputs", "result"])
         }
         #expect(([render] + others).map(\.command) == ["render", "report", "pick", "probe", "diff", "verify"])
-        #expect(ToolArguments.Command.allCases.map(\.rawValue) == ["render", "report", "pick", "probe", "diff", "verify"])
+        // `vendor` is the seventh (HE-35); it draws nothing, and its own rows are in `OracleTierTests`.
+        #expect(ToolArguments.Command.allCases.map(\.rawValue) == ["render", "report", "pick", "probe", "diff", "verify", "vendor"])
         // What each answered.
         #expect(Ran.int(render.result["drawables"]) == 7 && Ran.int(render.result["sceneDraws"]) == 1 && (Ran.int(render.result["visible"]) ?? 0) >= 6)
         #expect(others[0].result["observed"] == .bool(true) && Ran.object(others[0].result["report"])["format"] == .string("hearth.frame-report"))
@@ -404,8 +405,8 @@ import Testing
         let two = try Self.sceneFile(FrameDescription(), views: ["day", "night"], in: "usage-two")
         let (_, report, _) = try Self.rendered(Self.stack, in: "usage-report")
         let cases: [([String], String)] = [
-            ([], "usage: no command; one of render, report, pick, probe, diff, verify"),
-            (["paint"], "usage: unknown command 'paint'; one of render, report, pick, probe, diff, verify"),
+            ([], "usage: no command; one of render, report, pick, probe, diff, verify, vendor"),
+            (["paint"], "usage: unknown command 'paint'; one of render, report, pick, probe, diff, verify, vendor"),
             (["report", "--colour", "red"], "usage: report takes no --colour"),
             (["verify", "--summary"], "usage: verify takes no --summary"),
             (["report", "depth"], "usage: 'depth' is not a flag"),
@@ -640,7 +641,7 @@ import Testing
             .unknownID("quad:1"), .usage("why"), .noGPU, .readFailed("f"), .writeFailed("d"), .unsafeTextureName("../x"),
             .differenceOverTolerance("v"), .verificationFailed(["schema", "hashes"]), .engine(.noDevice),
             .golden(.evidenceName("x.actual")), .png("x.png", .signature), .invalidReceipt(path: "ids", reason: "missing"),
-            .receiptIncomplete("1 test(s) skipped"), .referenceNotApproved("a.png: no approval record"),
+            .receiptIncomplete("1 test(s) skipped"), .referenceNotApproved("a.png: no approval record"), .oracle(.dirtyExport),
         ]
         var codes = [String]()
         for error in all {
@@ -648,7 +649,7 @@ import Testing
             switch error {
             case .invalidReport, .unsupportedReportVersion, .sizeMismatch, .unknownMapID, .outsideTarget, .unknownID, .usage, .noGPU,
                 .readFailed, .writeFailed, .unsafeTextureName, .differenceOverTolerance, .verificationFailed, .engine, .golden, .png,
-                .invalidReceipt, .receiptIncomplete, .referenceNotApproved:
+                .invalidReceipt, .receiptIncomplete, .referenceNotApproved, .oracle:
                 codes.append(error.code)
             }
             #expect(!error.message.isEmpty && [1, 2, 3].contains(error.exitCode))
@@ -656,10 +657,10 @@ import Testing
         #expect(codes == [
             "invalidReport", "unsupportedReportVersion", "sizeMismatch", "unknownMapID", "outsideTarget", "unknownID", "usage", "noGPU",
             "readFailed", "writeFailed", "unsafeTextureName", "differenceOverTolerance", "verificationFailed", "engine", "golden", "png",
-            "invalidReceipt", "receiptIncomplete", "referenceNotApproved",
+            "invalidReceipt", "receiptIncomplete", "referenceNotApproved", "oracle",
         ])
         #expect(Set(codes).count == all.count)
-        #expect(all.map(\.exitCode) == [2, 2, 1, 1, 1, 1, 2, 3, 2, 2, 2, 1, 1, 1, 2, 2, 2, 1, 1])
+        #expect(all.map(\.exitCode) == [2, 2, 1, 1, 1, 1, 2, 3, 2, 2, 2, 1, 1, 1, 2, 2, 2, 1, 1, 2])
         #expect(all.map(\.message) == [
             "invalid frame report at a: b", "unsupported frame report version 2", "1x2 where the target is 3x4",
             "the id map holds id 5, which the report has no drawable for", "pixel (1, 2) is outside the target",
@@ -668,6 +669,7 @@ import Testing
             "the difference is over the tolerance: v", "failed checks: schema, hashes", "no Metal device",
             "\(GoldenError.evidenceName("x.actual"))", "x.png is not a PNG the harness wrote: signature",
             "invalid receipt at ids: missing", "the receipt is rejected: 1 test(s) skipped", "not approved: a.png: no approval record",
+            "the oracle tier is not vendored: the export was built from a tree with uncommitted changes",
         ])
         // Which of the engine's and the comparison's refusals are unreadable input, and which a failure of what was asked.
         #expect(HarnessError.engine(.invalidSceneFile(path: "p", reason: "r")).exitCode == 2 && HarnessError.engine(.unsupportedSceneVersion(9)).exitCode == 2)
