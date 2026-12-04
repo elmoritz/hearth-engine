@@ -1,0 +1,104 @@
+{
+  "format": "hearth-scene",
+  "layers": [],
+  "version": 6,
+  "views": [
+    {
+      "frame": {
+        "clearColor": [0, 0, 0, 0],
+        "projection": {
+          "i": [48, 28],
+          "j": [-48, 28],
+          "k": [0, -28],
+          "origin": [96, 0],
+          "outline": [
+            [0, 0],
+            [1, 0],
+            [1, 1],
+            [0, 1]
+          ]
+        },
+        "quads": [],
+        "sprites": [
+          {
+            "alpha": 1,
+            "canvas": null,
+            "grid": {"h": 0, "i": 0, "j": 0},
+            "inserts": [],
+            "mirrorAxis": null,
+            "mode": {
+              "plain": {}
+            },
+            "order": null,
+            "rect": {"height": 56, "width": 96, "x": -48, "y": 0},
+            "stack": [
+              {
+                "layer": {
+                  "fill": {"texture": "grass"},
+                  "intensity": 1,
+                  "kind": "surface",
+                  "pose": {
+                    "rest": {}
+                  }
+                }
+              }
+            ],
+            "tint": [255, 255, 255, 255]
+          },
+          {
+            "alpha": 1,
+            "canvas": null,
+            "grid": {"h": 0, "i": 1, "j": 0},
+            "inserts": [],
+            "mirrorAxis": null,
+            "mode": {
+              "plain": {}
+            },
+            "order": null,
+            "rect": {"height": 56, "width": 96, "x": -48, "y": 0},
+            "stack": [
+              {
+                "layer": {
+                  "fill": {"texture": "plot-locked"},
+                  "intensity": 1,
+                  "kind": "surface",
+                  "pose": {
+                    "rest": {}
+                  }
+                }
+              }
+            ],
+            "tint": [255, 255, 255, 255]
+          },
+          {
+            "alpha": 1,
+            "canvas": null,
+            "grid": {"h": 0, "i": 0, "j": 1},
+            "inserts": [],
+            "mirrorAxis": null,
+            "mode": {
+              "plain": {}
+            },
+            "order": null,
+            "rect": {"height": 56, "width": 96, "x": -48, "y": 0},
+            "stack": [
+              {
+                "layer": {
+                  "fill": {"texture": "plot-available"},
+                  "intensity": 1,
+                  "kind": "surface",
+                  "pose": {
+                    "rest": {}
+                  }
+                }
+              }
+            ],
+            "tint": [255, 255, 255, 255]
+          }
+        ]
+      },
+      "name": "main",
+      "target": {"format": "rgba8Unorm", "height": 84, "width": 192}
+    }
+  ]
+}

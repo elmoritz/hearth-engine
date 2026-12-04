@@ -6,6 +6,9 @@ enum Repo {
     static let root: URL = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 
+    /// The vendored oracle tier (D21 amendment, E-CORPUS-3): the one folder that holds binary assets.
+    static let oracleFolder = "Tests/HearthEngineTests/Oracle"
+
     static func read(_ path: String) throws -> String {
         try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8)
     }

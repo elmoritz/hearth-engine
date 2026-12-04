@@ -1,0 +1,28 @@
+{
+  "format": "hearth-scene",
+  "layers": [],
+  "version": 6,
+  "views": [
+    {
+      "frame": {
+        "clearColor": [0, 0, 0, 0],
+        "projection": null,
+        "quads": [
+          {
+            "blend": "premultipliedOver",
+            "fill": {"texture": "windmill"},
+            "rect": {"height": 1024, "width": 512, "x": 0, "y": 0}
+          },
+          {
+            "blend": "premultipliedOver",
+            "fill": {"texture": "bakery"},
+            "rect": {"height": 1024, "width": 512, "x": 512, "y": 0}
+          }
+        ],
+        "sprites": []
+      },
+      "name": "main",
+      "target": {"format": "rgba8Unorm", "height": 1024, "width": 1024}
+    }
+  ]
+}

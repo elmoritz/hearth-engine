@@ -1,0 +1,63 @@
+{
+  "format": "hearth-scene",
+  "layers": [],
+  "version": 6,
+  "views": [
+    {
+      "frame": {
+        "clearColor": [0, 0, 0, 0],
+        "projection": null,
+        "quads": [],
+        "sprites": [
+          {
+            "alpha": 1,
+            "canvas": null,
+            "grid": null,
+            "inserts": [],
+            "mirrorAxis": null,
+            "mode": {
+              "plain": {}
+            },
+            "order": null,
+            "rect": {"height": 1024, "width": 512, "x": 0, "y": 0},
+            "stack": [
+              {
+                "layer": {
+                  "fill": {"texture": "bakery-base"},
+                  "intensity": 1,
+                  "kind": "surface",
+                  "pose": {
+                    "rest": {}
+                  }
+                }
+              },
+              {
+                "layer": {
+                  "fill": {"texture": "bakery-glow"},
+                  "intensity": 1,
+                  "kind": "glow",
+                  "pose": {
+                    "rest": {}
+                  }
+                }
+              },
+              {
+                "layer": {
+                  "fill": {"texture": "bakery-smoke"},
+                  "intensity": 1,
+                  "kind": "surface",
+                  "pose": {
+                    "rest": {}
+                  }
+                }
+              }
+            ],
+            "tint": [255, 255, 255, 255]
+          }
+        ]
+      },
+      "name": "main",
+      "target": {"format": "rgba8Unorm", "height": 1024, "width": 512}
+    }
+  ]
+}

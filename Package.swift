@@ -23,7 +23,7 @@ let package = Package(
         .executableTarget(name: "hearth-harness", dependencies: ["HearthHarness"], swiftSettings: strict),
         .testTarget(
             name: "HearthEngineTests", dependencies: ["HearthEngine", "HearthHarness", "hearth-harness"],
-            // E-SER-2: a scene file of every version this build reads.
-            resources: [.copy("Fixtures")], swiftSettings: strict),
+            // E-SER-2: a scene file of every version this build reads. E-CORPUS-3: the vendored oracle tier.
+            resources: [.copy("Fixtures"), .copy("Oracle")], swiftSettings: strict),
     ]
 )

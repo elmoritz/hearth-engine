@@ -1,0 +1,43 @@
+{
+  "containers": [
+    {"file": "bakery-base.ktx2", "sha256": "622102e532b4689deea77715fed2c5cfde68ef132d9c1fa492353ae528bac60c", "source": "bakery/default/layer_base.png"},
+    {"file": "bakery-glow.ktx2", "sha256": "dfc606847f7987daac6ed275c36f8b54b656ecccbeb64977000dab250bf9e225", "source": "bakery/default/layer_glow.png"},
+    {"file": "bakery-smoke.ktx2", "sha256": "bf6cc5be5caaa1f04ec1ce75e216ad0ba02cfb36ba0884d4e135e00c2f3c76dc", "source": "bakery/default/layer_smoke.png"},
+    {"file": "bakery.ktx2", "sha256": "a30d4acb77e1fe5cc0669481c5318af5b640b3a4cda4191c5f66ffd09614f609", "source": "bakery/default/sprite.png"},
+    {"file": "windmill.ktx2", "sha256": "51453461ea74465158fd712d2e477268f6ea4821b9ab59bdc141168fbec1e783", "source": "windmill/default/sprite.png"},
+    {"file": "grass.ktx2", "sha256": "e86c6e1cfe53854481dca429c5ebd8022b1b1d022e648fcef0b59e69d7ff9dc4", "source": "grass/default/sprite.png"},
+    {"file": "plot-locked.ktx2", "sha256": "f40a563070d8a8b9e9b33cf38254d72a4a9ada48477fc5b1536718923b325e08", "source": "plots/locked/sprite.png"},
+    {"file": "plot-available.ktx2", "sha256": "9b2679207eafcc7efb88289de43f4d2735345d7e5e772ad3cfe82c5eb51ee68c", "source": "plots/available/sprite.png"}
+  ],
+  "format": "hearth.oracle-sources",
+  "references": [
+    {
+      "height": 1024,
+      "name": "oracle-glow",
+      "parts": [
+        {"container": "bakery.ktx2", "x": 0, "y": 0}
+      ],
+      "width": 512
+    },
+    {
+      "height": 1024,
+      "name": "oracle-buildings",
+      "parts": [
+        {"container": "windmill.ktx2", "x": 0, "y": 0},
+        {"container": "bakery.ktx2", "x": 512, "y": 0}
+      ],
+      "width": 1024
+    },
+    {
+      "height": 84,
+      "name": "oracle-tiles",
+      "parts": [
+        {"container": "grass.ktx2", "x": 48, "y": 0},
+        {"container": "plot-locked.ktx2", "x": 96, "y": 28},
+        {"container": "plot-available.ktx2", "x": 0, "y": 28}
+      ],
+      "width": 192
+    }
+  ],
+  "version": 1
+}

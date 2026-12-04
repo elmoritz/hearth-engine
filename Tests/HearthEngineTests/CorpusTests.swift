@@ -50,7 +50,13 @@ import Testing
         let files = Repo.sourceFiles()
         #expect(files.contains("Sources/HearthHarness/Corpus/SyntheticCorpus.swift"))
         #expect(files.contains("Tests/HearthEngineTests/CorpusTests.swift"))
-        #expect(Repo.binaryAssets(in: files) == [])
+        // The art tier's oracle part is vendored (D21 amendment, HE-35): its containers and references are the
+        // binary assets there are, all in one folder, and E-CORPUS-3 says what may lie in it. Nothing else.
+        #expect(Repo.binaryAssets(in: files).filter { !$0.hasPrefix(Repo.oracleFolder + "/") } == [])
+        #expect(Repo.binaryAssets(in: files).allSatisfy { $0.hasSuffix(".ktx2") || $0.hasSuffix(".png") })
+        // A binary asset beside the folder, or in one whose name only starts like it, is still one.
+        let strays = [Repo.oracleFolder + ".png", Repo.oracleFolder + "2/a.ktx2", "Tests/HearthEngineTests/a.png", Repo.oracleFolder + "/a.png"]
+        #expect(Repo.binaryAssets(in: strays).filter { !$0.hasPrefix(Repo.oracleFolder + "/") } == Array(strays.dropLast()))
     }
 
     @Test func `E-CORPUS-1 the binary-asset check flags an image file`() {
