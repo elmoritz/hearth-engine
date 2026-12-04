@@ -117,11 +117,12 @@ golden tests (C-COMP-1) are judged on the Mac path through replay. Two passes ev
 bandwidth cost on device. Catalogue: E-PASS-2 gains a Simulator carve-out; a single-pass against two-pass
 equivalence test; Simulator smoke tests; a serialisation round trip; texture pages at most 8192 px.
 
-**D18 amendment (2026-12-02): scene files written before HE-3.** Scene file versions 1 and 2 keep decoding
-(E-SER-2), and their colour bytes mean what they mean today: a premultiplied colour composited in the engine's one
-compositing space (D1, provisional linear light). Pixels rendered from such a file before HE-3 are not reproduced.
-No consumer had stored a scene file when HE-3 changed the compositing. A golden test pins one version-1 file's
-current rendering, with a negative control. If D1 changes after HE-49, this amendment is revisited with it.
+**D18 amendment (supervisor under the owner's grant of 2026-12-02, 2026-12-02): scene files written before HE-3.**
+Scene file versions 1 and 2 keep decoding (E-SER-2), and their colour bytes mean what they mean today: a
+premultiplied colour composited in the engine's one compositing space (D1, provisional linear light). Pixels
+rendered from such a file before HE-3 are not reproduced. No consumer had stored a scene file when HE-3 changed the
+compositing. A golden test pins one version-1 file's current rendering, with a negative control. If D1 changes after
+HE-49, this amendment is revisited with it.
 
 **D19. The primary viewing surface is a native macOS viewer in this repo, controllable by agents and tests.**
 macOS is a development host only, not a product platform. It needs an AppKit host view and a display-link adapter
