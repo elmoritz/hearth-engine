@@ -62,6 +62,26 @@ import Testing
             let distances = [(point.i - i) * acrossI, (i + 1 - point.i) * acrossI, (point.j - j) * acrossJ, (j + 1 - point.j) * acrossJ]
             return distances.allSatisfy { $0 >= TileGPUTests.margin } ? (Int(i), Int(j)) : nil
         }
+
+        /// The tiles a pixel centre may belong to by the rasteriser's fill rule: every tile whose outline, widened
+        /// by the margin, holds it. One for a centre inside a tile, the two across an edge, up to four around a
+        /// vertex. `clear` when what lies outside the map, widened the same way, holds it too.
+        func candidates(x: Int, y: Int) -> (tiles: [(i: Int, j: Int)], clear: Bool) {
+            let point = point(x: x, y: y)
+            let reachI = TileGPUTests.margin / acrossI, reachJ = TileGPUTests.margin / acrossJ
+            var tiles = [(i: Int, j: Int)]()
+            var clear = false
+            for j in Int((point.j - reachJ).rounded(.down))...Int((point.j + reachJ).rounded(.down)) {
+                for i in Int((point.i - reachI).rounded(.down))...Int((point.i + reachI).rounded(.down)) {
+                    if i >= 0, j >= 0, i < width, j < height {
+                        tiles.append((i, j))
+                    } else {
+                        clear = true
+                    }
+                }
+            }
+            return (tiles, clear)
+        }
     }
 
     // MARK: E-TILE-1
@@ -246,33 +266,72 @@ import Testing
         var magenta = 0
         /// Pixels outside it that are not the clear colour.
         var stray = 0
+        /// Tiles with a judged pixel inside their own outline; counted only when asked for.
+        var reached = 0
     }
 
-    /// 32x32 grey tiles from lattice `base` over a magenta clear, at a zoom and an offset in pixels, counted.
+    /// Where a frame's window looks: the point of the map `i` and `j` tiles from its first corner lies at pixel
+    /// (`x`, `y`) of the target, before the frame's offset. A frame judges the pixels of its window and no others.
+    struct View {
+        var i: Double
+        var j: Double
+        var x: Double
+        var y: Double
+    }
+
+    /// The map's first corner near the top of the window, and what lies inside the map from there.
+    static func first(_ kind: CorpusProjection) -> View {
+        kind == .orthogonal ? View(i: 0, j: 0, x: 8, y: 8) : View(i: 0, j: 0, x: 96, y: 8)
+    }
+
+    /// Seven lattice lines of a 32x32 map along each axis: both ends, the middle and two between on either side.
+    static let stopLines: [Double] = [0, 5, 11, 16, 21, 27, 32]
+
+    /// The window of the `index`th step of a sweep: its centre on one of the 49 points where the stop lines
+    /// cross (the map's four corners, the middles of its edges and its centre among them), taken in turn. 49 and
+    /// the hundred offsets share no factor, so a stop meets a different offset every time it comes round.
+    static func stop(_ index: Int) -> View {
+        View(i: stopLines[index % 7], j: stopLines[index / 7 % 7], x: Double(seamTarget.width / 2), y: Double(seamTarget.height / 2))
+    }
+
+    /// Whether the window of a stop shows the map's own outline: the stop lies on it.
+    static func onOutline(_ view: View) -> Bool {
+        view.i == 0 || view.i == 32 || view.j == 0 || view.j == 32
+    }
+
+    /// 32x32 grey tiles from lattice `base` over a magenta clear, at a zoom and an offset in pixels, counted
+    /// over the window of `view` (the map's first corner without one).
     static func seams(
         _ renderer: OffscreenRenderer, _ kind: CorpusProjection, zoom: Double, x: Double, y: Double, options: RenderOptions = RenderOptions(),
-        side: Int = 32, base: Int = 0
+        side: Int = 32, base: Int = 0, view: View? = nil, target: RenderTarget = seamTarget, countingTiles: Bool = false,
+        hole: (i: Int, j: Int)? = nil
     ) throws -> Seams {
-        // The window shows the map's first corner and what lies inside it from there.
-        let corner = kind == .orthogonal ? WorldPoint(x: 8 + x, y: 8 + y) : WorldPoint(x: 96 + x, y: 8 + y)
-        // A map that starts at lattice `base` has its origin that many tiles back, so the corner stays in the window.
+        let view = view ?? first(kind)
         let unit = try Self.projection(kind, zoom: zoom, origin: .zero)
+        // Where the map's first corner is, for the point the view names to lie where it says.
+        let seen = unit.worldPoint(of: GridPoint(i: view.i, j: view.j, h: 0))
+        let corner = WorldPoint(x: view.x + x - seen.x, y: view.y + y - seen.y)
+        // A map that starts at lattice `base` has its origin that many tiles back, so the corner stays where it is.
         let shift = unit.worldPoint(of: LatticePoint(i: base, j: base))
         let projection = try Self.projection(kind, zoom: zoom, origin: WorldPoint(x: corner.x - shift.x, y: corner.y - shift.y))
+        // `hole` (the controls') leaves one tile of the map out: the clear colour shows there and nowhere else.
         let tiles = map(side, side) { i, j in Tile(at: LatticePoint(i: base + i, j: base + j), fill: .color(grey)) }
-        let image = try renderer.render(FrameDescription(clearColor: .magenta, projection: projection, tiles: tiles), target: seamTarget, options: options)
+            .filter { tile in hole.map { tile.at != LatticePoint(i: base + $0.i, j: base + $0.j) } ?? true }
+        let image = try renderer.render(FrameDescription(clearColor: .magenta, projection: projection, tiles: tiles), target: target, options: options)
         // The same map seen from lattice (0, 0), for the test's own arithmetic.
         let lattice = Lattice(try Self.projection(kind, zoom: zoom, origin: corner), width: side, height: side)
         var seams = Seams()
+        var reached = [Bool](repeating: false, count: countingTiles ? side * side : 0)
         image.bytes.withUnsafeBufferPointer { pixels in
-            for y in 0..<seamTarget.height {
-                for x in 0..<seamTarget.width {
-                    let at = (y * seamTarget.width + x) * 4
+            for y in 0..<target.height {
+                for x in 0..<target.width {
+                    let at = (y * target.width + x) * 4
                     let r = Int(pixels[at]), g = Int(pixels[at + 1]), b = Int(pixels[at + 2]), a = Int(pixels[at + 3])
                     switch lattice.side(x: x, y: y) {
                     case 1:
                         seams.inside += 1
                         if abs(r - 128) > 1 || abs(g - 128) > 1 || abs(b - 128) > 1 || a != 255 { seams.magenta += 1 }
+                        if countingTiles, let tile = lattice.tile(x: x, y: y) { reached[tile.j * side + tile.i] = true }
                     case -1:
                         seams.outside += 1
                         if r != 255 || g != 0 || b != 255 || a != 255 { seams.stray += 1 }
@@ -282,6 +341,7 @@ import Testing
                 }
             }
         }
+        seams.reached = reached.filter { $0 }.count
         return seams
     }
 
@@ -295,14 +355,26 @@ import Testing
         #expect(Self.zooms.count == 193 && abs(Self.zooms[192] - 2.996) < 1e-9 && Self.zooms[0] == 0.5)
         #expect(Set((0..<193).map { "\(Self.offset($0))" }).count == 100)
         #expect(Self.offset(37).x == 0.7 && Self.offset(37).y == 0.3 && Self.offset(192).x == 0.2 && Self.offset(192).y == 0.9)
+        // The window moves over the whole map: 49 stops, its corners, the middles of its edges and its centre among them.
+        let stops = (0..<193).map { Self.stop($0) }
+        #expect(Set(stops.map { "\($0.i) \($0.j)" }).count == 49 && stops.allSatisfy { $0.x == 96 && $0.y == 64 })
+        for point in [(0.0, 0.0), (32, 0), (0, 32), (32, 32), (16, 16), (16, 0), (0, 16), (32, 16), (16, 32)] {
+            #expect(stops.contains { $0.i == point.0 && $0.j == point.1 }, "\(point)")
+        }
+        #expect(Self.stop(0).i == 0 && Self.stop(0).j == 0 && Self.stop(6).i == 32 && Self.stop(6).j == 0 && Self.stop(45).i == 16 && Self.stop(45).j == 32)
+        #expect(Self.stop(49).i == 0 && Self.stop(49).j == 0 && Self.stop(100).i == 11 && Self.stop(100).j == 0 && Self.stop(192).i == 16 && Self.stop(192).j == 32)
+        #expect(Self.onOutline(Self.stop(0)) && Self.onOutline(Self.stop(6)) && Self.onOutline(Self.stop(45)) && Self.onOutline(Self.stop(7)) && !Self.onOutline(Self.stop(8)))
+        #expect(stops.filter(Self.onOutline).count > 90 && stops.filter { !Self.onOutline($0) }.count > 90)
         for kind in CorpusProjection.allCases {
             var inside = 0
             for (index, zoom) in Self.zooms.enumerated() {
                 let offset = Self.offset(index)
-                let seams = try Self.seams(renderer, kind, zoom: zoom, x: offset.x, y: offset.y)
-                #expect(seams.magenta == 0, "\(kind) zoom \(zoom) offset \(offset): \(seams.magenta) pixels show magenta")
-                #expect(seams.stray == 0, "\(kind) zoom \(zoom) offset \(offset)")
-                #expect(seams.inside > 4000 && seams.outside > 500, "\(kind) zoom \(zoom)")
+                let seams = try Self.seams(renderer, kind, zoom: zoom, x: offset.x, y: offset.y, view: stops[index])
+                #expect(seams.magenta == 0, "\(kind) zoom \(zoom) offset \(offset) stop \(stops[index]): \(seams.magenta) pixels show magenta")
+                #expect(seams.stray == 0, "\(kind) zoom \(zoom) offset \(offset) stop \(stops[index])")
+                #expect(seams.inside > 4000, "\(kind) zoom \(zoom) stop \(stops[index])")
+                // On the map's outline the window shows the clear colour beside the map, and it is judged too.
+                #expect(seams.outside > 500 || !Self.onOutline(stops[index]), "\(kind) zoom \(zoom) stop \(stops[index])")
                 inside += seams.inside
             }
             #expect(inside > 193 * 4000)
@@ -317,11 +389,70 @@ import Testing
         for (kind, zoom) in zip(CorpusProjection.allCases + CorpusProjection.allCases, [1, 1, 1, 0.5, 2.996, 1.007]) {
             for index in 0..<100 {
                 let offset = Self.offset(index)
-                let seams = try Self.seams(renderer, kind, zoom: zoom, x: offset.x, y: offset.y)
-                #expect(seams.magenta == 0 && seams.stray == 0, "\(kind) zoom \(zoom) offset \(offset)")
+                // The window moves here too: every stop at two offsets or three.
+                let seams = try Self.seams(renderer, kind, zoom: zoom, x: offset.x, y: offset.y, view: Self.stop(index))
+                #expect(seams.magenta == 0 && seams.stray == 0, "\(kind) zoom \(zoom) offset \(offset) stop \(Self.stop(index))")
                 #expect(seams.inside > 4000)
             }
         }
+    }
+
+    /// A target made for a whole 32x32 map at a zoom, and the view that puts the map in it: the box of the
+    /// map's four corners, 8 px inside the target.
+    static func whole(_ kind: CorpusProjection, zoom: Double) throws -> (view: View, target: RenderTarget) {
+        let unit = try Self.projection(kind, zoom: zoom, origin: .zero)
+        let corners = [(0, 0), (32, 0), (32, 32), (0, 32)].map { unit.worldPoint(of: LatticePoint(i: $0.0, j: $0.1)) }
+        let left = try #require(corners.map(\.x).min()), right = try #require(corners.map(\.x).max())
+        let top = try #require(corners.map(\.y).min()), bottom = try #require(corners.map(\.y).max())
+        let target = RenderTarget(width: Int((right - left).rounded(.up)) + 17, height: Int((bottom - top).rounded(.up)) + 17)
+        return (View(i: 0, j: 0, x: 8 - left, y: 8 - top), target)
+    }
+
+    @Test(.requiresGPU) func `E-TILE-2 control a tile left out far from the first corner shows where the window goes`() async throws {
+        let renderer = try await HarnessGPU.makeRenderer()
+        for kind in CorpusProjection.allCases {
+            // The last tile of the map, at its far corner: stop 48. The window at the first corner cannot see it.
+            #expect(Self.stop(48).i == 32 && Self.stop(48).j == 32)
+            let there = try Self.seams(renderer, kind, zoom: 1.3, x: 0.4, y: 0.7, view: Self.stop(48), hole: (31, 31))
+            #expect(there.magenta > 500 && there.stray == 0, "\(kind): \(there.magenta)")
+            #expect(try Self.seams(renderer, kind, zoom: 1.3, x: 0.4, y: 0.7, hole: (31, 31)).magenta == 0, "\(kind)")
+            // The control differs from the happy case in the one tile alone.
+            #expect(try Self.seams(renderer, kind, zoom: 1.3, x: 0.4, y: 0.7, view: Self.stop(48)).magenta == 0, "\(kind)")
+            #expect(renderer.counters.instances == 1024)
+            // A tile in the middle of the map, which no corner's window reaches at this zoom, shows at the centre stop.
+            let middle = try Self.seams(renderer, kind, zoom: 2.2, x: 0.1, y: 0.2, view: Self.stop(24), hole: (16, 16))
+            #expect(Self.stop(24).i == 16 && Self.stop(24).j == 16 && middle.magenta > 500, "\(kind): \(middle.magenta)")
+            #expect(renderer.counters.instances == 1023)
+            for corner in [0, 6, 42, 48] {
+                #expect(try Self.seams(renderer, kind, zoom: 2.2, x: 0.1, y: 0.2, view: Self.stop(corner), hole: (16, 16)).magenta == 0, "\(kind) stop \(corner)")
+            }
+        }
+        // The frame of the whole map sees a tile left out anywhere: a 16 px cell at zoom 0.5 is 256 pixels.
+        let (view, target) = try Self.whole(.orthogonal, zoom: 0.5)
+        for hole in [(0, 0), (16, 16), (31, 0), (9, 30)] {
+            let seams = try Self.seams(renderer, .orthogonal, zoom: 0.5, x: 0.3, y: 0.6, view: view, target: target, hole: hole)
+            #expect(seams.magenta == 256 && seams.stray == 0, "\(hole): \(seams.magenta)")
+        }
+    }
+
+    @Test(.requiresGPU) func `E-TILE-2 the whole map in one frame reaches every tile`() async throws {
+        let renderer = try await HarnessGPU.makeRenderer()
+        for kind in CorpusProjection.allCases {
+            for (zoom, x, y) in [(0.5, 0.3, 0.6), (0.613, 0.7, 0.1)] {
+                let (whole, target) = try Self.whole(kind, zoom: zoom)
+                #expect(target.width > 500 && target.height > 450, "\(kind) zoom \(zoom)")
+                let seams = try Self.seams(renderer, kind, zoom: zoom, x: x, y: y, view: whole, target: target, countingTiles: true)
+                #expect(seams.magenta == 0 && seams.stray == 0, "\(kind) zoom \(zoom): \(seams.magenta) pixels show magenta, \(seams.stray) stray")
+                // Every one of the 1,024 tiles has pixels of its own that were judged, and together they are the map's area.
+                #expect(seams.reached == 1024, "\(kind) zoom \(zoom): \(seams.reached) tiles")
+                let area = Double(32 * 32 * kind.tileWidth * kind.tileHeight) * zoom * zoom * (kind == .orthogonal ? 1 : 0.5)
+                #expect(Double(seams.inside) > area * 0.98 && Double(seams.inside) < area * 1.01, "\(kind) zoom \(zoom): \(seams.inside) of \(area)")
+                #expect(seams.outside > 4000 && seams.inside + seams.outside > target.width * target.height * 98 / 100, "\(kind) zoom \(zoom)")
+            }
+        }
+        // Without the count no tile is reported: the sweeps do not pay for it.
+        #expect(try Self.seams(renderer, .orthogonal, zoom: 1, x: 0, y: 0).reached == 0)
+        #expect(renderer.counters.instances == 1024)
     }
 
     @Test(.requiresGPU) func `E-TILE-2 the two-pass layout shows no magenta either`() async throws {
@@ -329,8 +460,8 @@ import Testing
         for kind in CorpusProjection.allCases {
             for (index, zoom) in Self.zooms.enumerated() where index % 8 == 0 {
                 let offset = Self.offset(index * 7)
-                let seams = try Self.seams(renderer, kind, zoom: zoom, x: offset.x, y: offset.y)
-                #expect(seams.magenta == 0 && seams.stray == 0 && seams.inside > 4000, "\(kind) zoom \(zoom)")
+                let seams = try Self.seams(renderer, kind, zoom: zoom, x: offset.x, y: offset.y, view: Self.stop(index))
+                #expect(seams.magenta == 0 && seams.stray == 0 && seams.inside > 4000, "\(kind) zoom \(zoom) stop \(Self.stop(index))")
             }
         }
         #expect(renderer.counters.renderPasses == 2)
@@ -361,7 +492,7 @@ import Testing
             var magenta = 0
             for (index, zoom) in Self.zooms.enumerated() where magenta == 0 {
                 let offset = Self.offset(index)
-                magenta = try Self.seams(renderer, kind, zoom: zoom, x: offset.x, y: offset.y, options: broken).magenta
+                magenta = try Self.seams(renderer, kind, zoom: zoom, x: offset.x, y: offset.y, options: broken, view: Self.stop(index)).magenta
             }
             #expect(magenta > 0, "\(kind)")
             // The control differs from the happy case in the vertices alone.
@@ -385,11 +516,20 @@ import Testing
         SyntheticCorpus.saturated[(i + 2 * j) % 6]
     }
 
+    /// The largest difference of any channel of two colours.
+    static func distance(_ a: RGBA8, _ b: RGBA8) -> Int {
+        max(abs(Int(a.r) - Int(b.r)), abs(Int(a.g) - Int(b.g)), abs(Int(a.b) - Int(b.b)), abs(Int(a.a) - Int(b.a)))
+    }
+
     /// A 6x6 map of flat tiles at a zoom and an offset, and how many pixels inside a tile do not show it.
+    /// A pixel centre within the margin of an edge is the rasteriser's to give to either side, so it is held to
+    /// the tiles that meet there (`Lattice.candidates`), and to the clear colour only beside the map: `edge`
+    /// counts the centres between two tiles or more, `strayed` those of every pixel not inside one tile that show
+    /// anything else.
     static func bleed(
         _ renderer: OffscreenRenderer, _ kind: CorpusProjection, zoom: Double, x: Double, y: Double, options: RenderOptions = RenderOptions(),
         tolerance: Int = 0, reversed: Bool = false, fill: (Int, Int) -> Quad.Fill = { .color(flat($0, $1)) }
-    ) throws -> (judged: Int, foreign: Int, taken: Int) {
+    ) throws -> (judged: Int, foreign: Int, taken: Int, edge: Int, strayed: Int) {
         let start = kind == .orthogonal ? WorldPoint(x: 8 + x, y: 6 + y) : WorldPoint(x: 104 + x, y: 6 + y)
         let projection = try Self.projection(kind, zoom: zoom, origin: start)
         // Tiles that cover the plane once draw the same picture in any order; `reversed` submits them last first.
@@ -398,18 +538,53 @@ import Testing
         let image = try renderer.render(FrameDescription(clearColor: .black, projection: projection, tiles: tiles), target: target, options: options)
         let lattice = Lattice(projection, width: 6, height: 6)
         // `foreign`: not the tile's own colour. `taken`: exactly another tile's colour.
-        var judged = 0, foreign = 0, taken = 0
+        var judged = 0, foreign = 0, taken = 0, edge = 0, strayed = 0
         for y in 0..<target.height {
             for x in 0..<target.width {
-                guard let tile = lattice.tile(x: x, y: y), let pixel = image[x, y] else { continue }
+                let pixel = try #require(image[x, y])
+                guard let tile = lattice.tile(x: x, y: y) else {
+                    let near = lattice.candidates(x: x, y: y)
+                    if near.tiles.count > 1 { edge += 1 }
+                    let allowed = near.tiles.contains { distance(pixel, flat($0.i, $0.j)) <= tolerance } || (near.clear && pixel == .black)
+                    if !allowed { strayed += 1 }
+                    continue
+                }
                 judged += 1
                 let own = flat(tile.i, tile.j)
-                let delta = max(abs(Int(pixel.r) - Int(own.r)), abs(Int(pixel.g) - Int(own.g)), abs(Int(pixel.b) - Int(own.b)), abs(Int(pixel.a) - Int(own.a)))
-                if delta > tolerance { foreign += 1 }
+                if distance(pixel, own) > tolerance { foreign += 1 }
                 if pixel != own && SyntheticCorpus.saturated.contains(pixel) { taken += 1 }
             }
         }
-        return (judged, foreign, taken)
+        return (judged, foreign, taken, edge, strayed)
+    }
+
+    @Test func `E-TILE-3 a pixel centre on an edge may show the tiles that meet there and no other`() throws {
+        // A 6x6 map of 32 px cells from (8.5, 6.5): its lattice lines run through pixel centres.
+        let lattice = Lattice(try Self.projection(.orthogonal, origin: WorldPoint(x: 8.5, y: 6.5)), width: 6, height: 6)
+        func names(x: Int, y: Int) -> [String] {
+            let near = lattice.candidates(x: x, y: y)
+            return near.tiles.map { "\($0.i),\($0.j)" } + (near.clear ? ["clear"] : [])
+        }
+        // Inside a tile: that tile, and `tile` says the same.
+        #expect(names(x: 20, y: 20) == ["0,0"] && lattice.tile(x: 20, y: 20).map { [$0.i, $0.j] } == [0, 0])
+        // On an edge along j, along i, and on a vertex: two, two and four, and `tile` names none.
+        #expect(names(x: 40, y: 10) == ["0,0", "1,0"] && names(x: 20, y: 38) == ["0,0", "0,1"])
+        #expect(names(x: 40, y: 38) == ["0,0", "1,0", "0,1", "1,1"] && lattice.tile(x: 40, y: 38) == nil && lattice.tile(x: 40, y: 10) == nil)
+        // On the map's own outline: the tile inside it or the clear colour; at its corners one tile, and outside it none.
+        #expect(names(x: 8, y: 10) == ["0,0", "clear"] && names(x: 20, y: 6) == ["0,0", "clear"] && names(x: 8, y: 6) == ["0,0", "clear"])
+        #expect(names(x: 200, y: 198) == ["5,5", "clear"] && names(x: 200, y: 100) == ["5,2", "clear"])
+        #expect(names(x: 0, y: 0) == ["clear"] && names(x: 300, y: 20) == ["clear"] && names(x: 20, y: 300) == ["clear"])
+        // The margin is an eighth of a pixel: a line 0.1 px from a centre is an edge there, one 0.2 px from it is not.
+        let near = Lattice(try Self.projection(.orthogonal, origin: WorldPoint(x: 8.6, y: 6.5)), width: 6, height: 6)
+        let far = Lattice(try Self.projection(.orthogonal, origin: WorldPoint(x: 8.7, y: 6.5)), width: 6, height: 6)
+        #expect(near.candidates(x: 40, y: 20).tiles.count == 2 && far.candidates(x: 40, y: 20).tiles.count == 1)
+        #expect(near.candidates(x: 40, y: 20).tiles.map(\.i) == [0, 1] && far.candidates(x: 40, y: 20).tiles.map(\.i) == [0])
+        // On a diamond the reach is measured across the edge, in pixels.
+        let diamond = Lattice(try Self.projection(.diamond2to1, origin: WorldPoint(x: 104.5, y: 6.5)), width: 6, height: 6)
+        #expect(diamond.candidates(x: 104, y: 38).tiles.count == 4 && diamond.candidates(x: 104, y: 22).tiles.count == 1)
+        #expect(diamond.candidates(x: 104, y: 6).tiles.count == 1 && diamond.candidates(x: 104, y: 6).clear)
+        #expect(Self.distance(RGBA8(10, 20, 30, 40), RGBA8(12, 15, 30, 41)) == 5 && Self.distance(.black, .black) == 0)
+        #expect(Self.distance(RGBA8(0, 0, 0, 0), RGBA8(0, 0, 9, 0)) == 9 && Self.distance(RGBA8(0, 0, 0, 255), RGBA8(0, 0, 0, 240)) == 15 && Self.distance(RGBA8(7, 0, 0), .black) == 7)
     }
 
     @Test(.requiresGPU) func `E-TILE-3 distinct flat-colour tiles keep their colour at any zoom`() async throws {
@@ -423,17 +598,34 @@ import Testing
         for layout in bothPassLayouts {
             let renderer = try await HarnessGPU.makeRenderer(restrictions: layout.restrictions)
             for kind in CorpusProjection.allCases {
-                var judged = 0
+                var judged = 0, edge = 0
                 for (index, zoom) in Self.zooms.enumerated() where index % 8 == 0 {
                     let offset = Self.offset(index * 3)
                     // Every other frame with its tiles submitted last first: no tile lies over another.
                     let result = try Self.bleed(renderer, kind, zoom: zoom, x: offset.x, y: offset.y, reversed: index % 16 == 0)
                     #expect(result.foreign == 0, "\(kind) zoom \(zoom) offset \(offset) \(layout.restrictions)")
+                    // A centre on an edge shows one of the tiles that meet there, and beside the map nothing is drawn.
+                    #expect(result.strayed == 0, "\(kind) zoom \(zoom) offset \(offset) \(layout.restrictions): \(result.strayed)")
                     judged += result.judged
+                    edge += result.edge
                 }
-                #expect(judged > 25 * 3000, "\(kind)")
+                #expect(judged > 25 * 3000 && edge > 500, "\(kind): \(judged) inside, \(edge) on edges")
             }
             #expect(renderer.counters.renderPasses == layout.passes)
+        }
+    }
+
+    @Test(.requiresGPU) func `E-TILE-3 control tiles in their neighbours' colours are caught inside and on the edges`() async throws {
+        let renderer = try await HarnessGPU.makeRenderer()
+        for kind in CorpusProjection.allCases {
+            // At zoom 1 and half a pixel the lattice lines of every test projection run through pixel centres.
+            let clean = try Self.bleed(renderer, kind, zoom: 1, x: 0.5, y: 0.5)
+            #expect(clean.foreign == 0 && clean.strayed == 0 && clean.edge > 50 && clean.judged > 3000, "\(kind): \(clean)")
+            // Every tile in the colour of the tile three further along i, which is no neighbour's across an edge:
+            // inside a tile it is foreign, and on an edge it is the colour of neither tile that meets there.
+            let shifted = try Self.bleed(renderer, kind, zoom: 1, x: 0.5, y: 0.5) { i, j in .color(Self.flat(i + 3, j)) }
+            #expect(shifted.foreign == shifted.judged && shifted.judged == clean.judged && shifted.edge == clean.edge, "\(kind)")
+            #expect(shifted.strayed > shifted.edge / 2, "\(kind): \(shifted.strayed) of \(shifted.edge)")
         }
     }
 
@@ -466,7 +658,7 @@ import Testing
                 for (index, zoom) in Self.zooms.enumerated() where index % 8 == 0 {
                     let offset = Self.offset(index * 3)
                     let result = try Self.bleed(renderer, kind, zoom: zoom, x: offset.x, y: offset.y, tolerance: 1, fill: Self.region(kind))
-                    #expect(result.foreign == 0, "\(kind) zoom \(zoom) offset \(offset) \(layout.restrictions)")
+                    #expect(result.foreign == 0 && result.strayed == 0, "\(kind) zoom \(zoom) offset \(offset) \(layout.restrictions)")
                     judged += result.judged
                 }
                 #expect(judged > 25 * 3000, "\(kind)")
