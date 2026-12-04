@@ -133,6 +133,51 @@ import Testing
         }
     }
 
+    @Test func `E-CORPUS-3 each vendored container matches the hash vendor recorded`() throws {
+        let listing = try Self.listing.get()
+        // Every container in the folder, whether a listing or a test names it or not.
+        let found = try Self.files().filter { $0.hasSuffix(".ktx2") }
+        #expect(found == Self.containers)
+        for name in found {
+            #expect(listing.holds(try Self.data(name), as: name), "\(name) is not the bytes vendor recorded")
+        }
+        // The section names the containers and nothing else, each once, in the order they are listed.
+        #expect(listing.vendored.map(\.file) == listing.containers.map(\.file))
+        #expect(listing.vendored.count == Self.containers.count)
+        // Eight images, eight containers: no hash twice, and none is a source's.
+        #expect(Set(listing.vendored.map(\.sha256) + listing.containers.map(\.sha256)).count == 2 * Self.containers.count)
+        // The listing is the file `vendor` writes, byte for byte: its one spelling.
+        #expect(try Self.data(OracleTier.listingFile) == listing.encoded())
+    }
+
+    @Test func `E-CORPUS-3 control one texel of bakery-glow changed is not the container vendor recorded`() throws {
+        let listing = try Self.listing.get()
+        let name = "bakery-glow.ktx2"
+        let stored = try Self.data(name)
+        #expect(listing.holds(stored, as: name))
+
+        // One channel of the first texel, by one step.
+        let texels = try TextureContainer(data: stored).levels[0]
+        var changed = stored
+        changed[texels.lowerBound] ^= 1
+        #expect(changed.count == stored.count && zip(changed, stored).filter { $0 != $1 }.count == 1)
+        // What the tier was held to before sees nothing: it is a container the engine reads, of the form the
+        // conversion writes, and the harness's writer over its own pixels.
+        let container = try TextureContainer(data: changed)
+        #expect(container.encoding == .rgba8 && container.colorSpace == .sRGB && container.alpha == .straight && container.levelCount == 1)
+        let image = try PixelImage(width: container.width, height: container.height, bytes: [UInt8](container.data[container.levels[0]]))
+        #expect(changed == OracleTier.container(image))
+        #expect(image != (try #require(try Self.pages.get()[name])))
+        // The recorded hash does.
+        #expect(!listing.holds(changed, as: name), "a changed texel went unnoticed")
+
+        // And the last texel, and a container under the name of another.
+        var last = stored
+        last[texels.upperBound - 1] ^= 0x80
+        #expect(!listing.holds(last, as: name))
+        #expect(!listing.holds(stored, as: "bakery-base.ktx2") && !listing.holds(stored, as: "bakery-glow") && !listing.holds(stored, as: "unlisted.ktx2"))
+    }
+
     @Test func `E-CORPUS-3 each reference is the layout of the vendored containers premultiplied`() throws {
         let listing = try Self.listing.get()
         let pages = try Self.pages.get()

@@ -44,10 +44,12 @@ public enum OracleFault: Error, Sendable, Equatable {
 
 /// The listing of the oracle tier, `sources.json`: which file of the export each container was converted from,
 /// with that file's SHA-256 as the export's index gives it, and how each reference is laid out from the
-/// containers. Written by hand; `OracleTier.vendor` holds it to the export.
+/// containers. Those two lists are written by hand, and `OracleTier.vendor` holds them to the export. The third,
+/// `vendored`, is the conversion's: the SHA-256 of each container it wrote (HE-113).
 public struct OracleSources: Sendable, Equatable {
     public static let format = "hearth.oracle-sources"
-    public static let version = 1
+    /// Version 2 added `vendored`. Version 1 is not read: the one listing there is was rewritten with it.
+    public static let version = 2
 
     /// A container (`file`, a plain `<name>.ktx2`) and the export's file it holds the pixels of.
     public struct Container: Sendable, Equatable {
@@ -94,21 +96,74 @@ public struct OracleSources: Sendable, Equatable {
 
     public var containers: [Container]
     public var references: [Reference]
+    /// What the last conversion wrote: per container file the SHA-256 of its bytes. Empty in a listing nothing
+    /// was converted from yet. `OracleTier.vendor` reads none of it and replaces it whole.
+    public var vendored: [ObservedReport.File]
 
-    public init(containers: [Container], references: [Reference]) {
+    public init(containers: [Container], references: [Reference], vendored: [ObservedReport.File] = []) {
         self.containers = containers
         self.references = references
+        self.vendored = vendored
+    }
+
+    /// Whether `bytes` are the container the conversion recorded as `file`: their SHA-256 is the one `vendored`
+    /// gives that name. A file the section does not name is not held, whatever its bytes.
+    public func holds(_ bytes: Data, as file: String) -> Bool {
+        let hash = ReferenceView.sha256(bytes)
+        return vendored.contains { $0.file == file && $0.sha256 == hash }
+    }
+
+    /// The listing as its file: the canonical JSON of the scene file's writer, so one listing is one sequence
+    /// of bytes and the reader takes whatever this wrote from a listing it read.
+    func encoded() -> Data {
+        let json = SceneJSON.object([
+            "format": .string(Self.format), "version": .int(Self.version),
+            "containers": .array(containers.map {
+                .object(["file": .string($0.file), "source": .string($0.source), "sha256": .string($0.sha256)])
+            }),
+            "references": .array(references.map { reference in
+                .object([
+                    "name": .string(reference.name), "width": .int(reference.width), "height": .int(reference.height),
+                    "parts": .array(reference.parts.map {
+                        .object(["container": .string($0.container), "x": .int($0.x), "y": .int($0.y)])
+                    }),
+                ])
+            }),
+            "vendored": .array(vendored.map { .object(["file": .string($0.file), "sha256": .string($0.sha256)]) }),
+        ])
+        return Data(json.written())
+    }
+
+    /// The name of a container file at `value`: a plain `<name>.ktx2` that `listed` does not hold yet.
+    private static func containerFile(_ value: SceneValue, listed: [String]) throws(EngineError) -> String {
+        let name = try value.string()
+        guard name.hasSuffix(".ktx2"), Self.isStem(String(name.dropLast(5))) else {
+            throw value.failure("a container is <name>.ktx2, its name of letters, digits, '-', '_' and '.'")
+        }
+        guard !listed.contains(name) else { throw value.failure("\(name) is listed twice") }
+        return name
+    }
+
+    /// The SHA-256 at `value`, as the harness writes one.
+    private static func digest(_ value: SceneValue) throws(EngineError) -> String {
+        let digits = try value.string()
+        guard digits.count == 64, digits.allSatisfy({ "0123456789abcdef".contains($0) }) else {
+            throw value.failure("expected 64 lowercase hex digits")
+        }
+        return digits
     }
 
     /// Reads a listing: the format, then the version, then the body. Unknown, missing and duplicate keys and
     /// wrong types are refused with their path, and so is a name that could leave its folder or be taken for
     /// something else: a container that is not a plain `<name>.ktx2`, a source that is not a relative path to a
     /// `.png`, a hash that is not 64 lowercase hex digits, a reference whose name is not a file stem or ends
-    /// like evidence, and a container or a reference listed twice.
+    /// like evidence, and a container, a reference or a vendored file listed twice. A vendored file is held to
+    /// its shape and not to the list of containers: the section is what the last conversion left, and a listing
+    /// edited since must still read for the next one to replace it.
     public init(data: Data) throws(HarnessError) {
         self = try OracleTier.reading(OracleTier.listingFile) { () throws(EngineError) -> OracleSources in
             let root = SceneValue(json: try SceneJSON.parse([UInt8](data)), path: "")
-            let members = try root.members(exactly: ["format", "version", "containers", "references"])
+            let members = try root.members(exactly: ["format", "version", "containers", "references", "vendored"])
             let format = try members.value("format")
             guard try format.string() == Self.format else { throw format.failure("expected \"\(Self.format)\"") }
             let version = try members.value("version")
@@ -117,24 +172,21 @@ public struct OracleSources: Sendable, Equatable {
             var containers = [Container]()
             for element in try members.value("containers").elements() {
                 let entry = try element.members(exactly: ["file", "source", "sha256"])
-                let file = try entry.value("file")
-                let name = try file.string()
-                guard name.hasSuffix(".ktx2"), Self.isStem(String(name.dropLast(5))) else {
-                    throw file.failure("a container is <name>.ktx2, its name of letters, digits, '-', '_' and '.'")
-                }
-                guard !containers.contains(where: { $0.file == name }) else { throw file.failure("\(name) is listed twice") }
+                let name = try Self.containerFile(try entry.value("file"), listed: containers.map(\.file))
                 let source = try entry.value("source")
                 let path = try source.string()
                 let parts = path.split(separator: "/", omittingEmptySubsequences: false)
                 guard path.hasSuffix(".png"), !parts.contains(""), !parts.contains("."), !parts.contains("..") else {
                     throw source.failure("a source is a relative path to a .png inside the export")
                 }
-                let hash = try entry.value("sha256")
-                let digits = try hash.string()
-                guard digits.count == 64, digits.allSatisfy({ "0123456789abcdef".contains($0) }) else {
-                    throw hash.failure("expected 64 lowercase hex digits")
-                }
-                containers.append(Container(file: name, source: path, sha256: digits))
+                containers.append(Container(file: name, source: path, sha256: try Self.digest(try entry.value("sha256"))))
+            }
+
+            var vendored = [ObservedReport.File]()
+            for element in try members.value("vendored").elements() {
+                let entry = try element.members(exactly: ["file", "sha256"])
+                let name = try Self.containerFile(try entry.value("file"), listed: vendored.map(\.file))
+                vendored.append(ObservedReport.File(file: name, sha256: try Self.digest(try entry.value("sha256"))))
             }
 
             var references = [Reference]()
@@ -156,7 +208,7 @@ public struct OracleSources: Sendable, Equatable {
                 references.append(Reference(
                     name: name, width: try entry.value("width").int(), height: try entry.value("height").int(), parts: parts))
             }
-            return OracleSources(containers: containers, references: references)
+            return OracleSources(containers: containers, references: references, vendored: vendored)
         }
     }
 
@@ -195,6 +247,8 @@ public enum OracleTier {
         public let stamp: String
         /// The containers, by file name, with the SHA-256 of each.
         public let containers: [ObservedReport.File]
+        /// The listing as it was written, with those containers as its `vendored` section, and its SHA-256.
+        public let listing: ObservedReport.File
         /// The references as `ReferenceStore.record` left them: candidates, each with its view.
         public let references: [StoredReference]
     }
@@ -294,7 +348,9 @@ public enum OracleTier {
 
     /// Converts the export at `export` into the tier at `tier`, which holds its pin (`KIT_VERSION`) and its
     /// listing (`sources.json`): one container per listed source, and every listed reference recorded through
-    /// `ReferenceStore` with its view in `views`. Recording approves nothing (D22 rule 1).
+    /// `ReferenceStore` with its view in `views`. Recording approves nothing (D22 rule 1). The listing is written
+    /// back in its canonical spelling with the SHA-256 of each container as its `vendored` section, so the tier
+    /// says which bytes the conversion wrote and a test holds every container to them (`OracleSources.holds`).
     ///
     /// The tier's pin must be the export's stamp and the export clean; every source must be listed by the
     /// export's index with the hash the listing gives it, and the file's bytes must have that hash. Everything
@@ -331,7 +387,12 @@ public enum OracleTier {
             images.append(try Self.reference(reference, pages: pages))
         }
 
-        let containers = try HarnessTool.write(files, to: tier)
+        // The listing goes out with the containers it records, all or none: the section an earlier conversion
+        // left is not read, and no hash is ever recorded of a file that is not beside the listing.
+        var listing = sources
+        listing.vendored = files.map { ObservedReport.File(file: $0.name, sha256: ReferenceView.sha256($0.bytes)) }
+        let encoded = listing.encoded()
+        _ = try HarnessTool.write(files + [(name: listingFile, bytes: encoded)], to: tier)
         let store = ReferenceStore(references: tier, views: views)
         var references = [StoredReference]()
         for (reference, image) in zip(sources.references, images) {
@@ -341,6 +402,8 @@ public enum OracleTier {
                 throw .golden(error)
             }
         }
-        return Vendored(stamp: index.stamp, containers: containers, references: references)
+        return Vendored(
+            stamp: index.stamp, containers: listing.vendored,
+            listing: ObservedReport.File(file: listingFile, sha256: ReferenceView.sha256(encoded)), references: references)
     }
 }

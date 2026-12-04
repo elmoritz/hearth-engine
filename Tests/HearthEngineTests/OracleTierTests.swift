@@ -47,6 +47,11 @@ import Testing
             try Data(listing.written()).write(to: tier.appendingPathComponent(OracleTier.listingFile))
         }
 
+        /// The listing's bytes as they lie in the tier.
+        func listed() throws -> Data {
+            try Data(contentsOf: tier.appendingPathComponent(OracleTier.listingFile))
+        }
+
         func write(index: SceneJSON) throws {
             try Data(index.written()).write(to: export.appendingPathComponent(OracleTier.indexFile))
         }
@@ -80,10 +85,12 @@ import Testing
     }
 
     /// The listing: two containers, `pair` (both pages at the origin) and `wide` (the second page in the last
-    /// columns and rows of a 9x3 canvas).
-    static func listing(_ hashes: [String]) -> SceneJSON {
+    /// columns and rows of a 9x3 canvas). `vendored` is the section the conversion writes, as file and hash:
+    /// empty in a listing nothing was converted from yet.
+    static func listing(_ hashes: [String], vendored: [(String, String)] = []) -> SceneJSON {
         .object([
-            "format": .string("hearth.oracle-sources"), "version": .int(1),
+            "format": .string("hearth.oracle-sources"), "version": .int(2),
+            "vendored": .array(vendored.map { .object(["file": .string($0.0), "sha256": .string($0.1)]) }),
             "containers": .array([
                 .object(["file": .string("left.ktx2"), "source": .string(sources[0]), "sha256": .string(hashes[0])]),
                 .object(["file": .string("right.ktx2"), "source": .string(sources[1]), "sha256": .string(hashes[1])]),
@@ -176,11 +183,44 @@ import Testing
         #expect(try fixture.tierFiles() == names)
     }
 
+    @Test func `E-CORPUS-3 vendor records the hash of each container it wrote`() throws {
+        let fixture = try Self.fixture("recorded")
+        let before = try OracleSources(data: try fixture.listed())
+        #expect(before.vendored.isEmpty && before.containers.count == 2 && before.references.count == 2)
+        let done = try fixture.vendor()
+
+        // The listing names each container with the hash of the file beside it, and holds those bytes.
+        let bytes = try fixture.listed()
+        let after = try OracleSources(data: bytes)
+        #expect(after.vendored == done.containers && after.vendored.map(\.file) == ["left.ktx2", "right.ktx2"])
+        for entry in after.vendored {
+            let file = try Data(contentsOf: fixture.tier.appendingPathComponent(entry.file))
+            #expect(entry.sha256 == ReferenceView.sha256(file), "\(entry.file)")
+            #expect(after.holds(file, as: entry.file), "\(entry.file)")
+        }
+        #expect(!after.holds(try Data(contentsOf: fixture.tier.appendingPathComponent("left.ktx2")), as: "right.ktx2"))
+        // What was written by hand is as it was, and the file is in the listing's one spelling.
+        #expect(after.containers == before.containers && after.references == before.references)
+        #expect(bytes == after.encoded() && bytes != Data(Self.listing(fixture.hashes).written()))
+        #expect(bytes == Data(Self.listing(fixture.hashes, vendored: done.containers.map { ($0.file, $0.sha256) }).written()))
+        #expect(done.listing == ObservedReport.File(file: "sources.json", sha256: ReferenceView.sha256(bytes)))
+
+        // A section an earlier conversion left is replaced whole: a hash of other bytes, a file no longer listed.
+        let other = String(repeating: "ab", count: 32)
+        let stale = try Self.fixture("stale")
+        try stale.write(listing: Self.listing(stale.hashes, vendored: [("right.ktx2", other), ("gone.ktx2", other), ("left.ktx2", other)]))
+        #expect(try stale.vendor().containers == done.containers)
+        #expect(try stale.listed() == bytes)
+        // And written again it is the same file.
+        #expect(try stale.vendor().listing == done.listing)
+        #expect(try stale.listed() == bytes)
+    }
+
     @Test func `E-CORPUS-3 the vendor command prints what it wrote`() async throws {
         let fixture = try Self.fixture("command")
         let ran = try await ReportToolTests.run(["vendor", "--export", fixture.export.path, "--tier", fixture.tier.path, "--views", fixture.views.path])
         #expect(ran.code == 0 && ran.ok && ran.command == "vendor")
-        #expect(ran.outputs.map(\.file) == ["left.ktx2", "right.ktx2", "pair.png", "wide.png"])
+        #expect(ran.outputs.map(\.file) == ["left.ktx2", "right.ktx2", "sources.json", "pair.png", "wide.png"])
         for output in ran.outputs {
             #expect(output.sha256 == ReferenceView.sha256(try Data(contentsOf: fixture.tier.appendingPathComponent(output.file))), "\(output.file)")
         }
@@ -246,6 +286,7 @@ import Testing
         try fixture.edit("containers/1/source") { _ in .string("art/two/other.png") }
         #expect(throws: HarnessError.oracle(.notInExport("art/two/other.png"))) { try fixture.vendor() }
         #expect(try fixture.tierFiles() == Self.untouched)
+        #expect(try OracleSources(data: try fixture.listed()).vendored.isEmpty)
 
         // A hash in the listing that is not the index's.
         fixture = try Self.fixture("listed-hash")
@@ -318,8 +359,11 @@ import Testing
 
     @Test func `E-CORPUS-3 the listing is refused with its path`() throws {
         let hashes = [String(repeating: "1", count: 64), String(repeating: "f", count: 64)]
-        let listing = Data(Self.listing(hashes).written())
+        let listing = Data(Self.listing(hashes, vendored: [("left.ktx2", hashes[1]), ("right.ktx2", hashes[0])]).written())
         let read = try OracleSources(data: listing)
+        #expect(read.vendored == [
+            ObservedReport.File(file: "left.ktx2", sha256: hashes[1]), ObservedReport.File(file: "right.ktx2", sha256: hashes[0]),
+        ])
         #expect(read.containers == [
             OracleSources.Container(file: "left.ktx2", source: Self.sources[0], sha256: hashes[0]),
             OracleSources.Container(file: "right.ktx2", source: Self.sources[1], sha256: hashes[1]),
@@ -332,7 +376,11 @@ import Testing
                 OracleSources.Part(container: "left.ktx2", x: 0, y: 0), OracleSources.Part(container: "right.ktx2", x: 5, y: 1),
             ]),
         ])
-        #expect(read == OracleSources(containers: read.containers, references: read.references))
+        #expect(read == OracleSources(containers: read.containers, references: read.references, vendored: read.vendored))
+        // A listing nothing was converted from yet has the section, empty; without an argument that is the value.
+        let unconverted = try OracleSources(data: Data(Self.listing(hashes).written()))
+        #expect(unconverted == OracleSources(containers: read.containers, references: read.references) && unconverted.vendored.isEmpty)
+        #expect(OracleSources.format == "hearth.oracle-sources" && OracleSources.version == 2)
 
         let container = "a container is <name>.ktx2, its name of letters, digits, '-', '_' and '.'"
         let source = "a source is a relative path to a .png inside the export"
@@ -341,8 +389,28 @@ import Testing
         let refusals: [(String, SceneJSON?, String, String)] = [
             ("format", .string("hearth.oracle"), "format", "expected \"hearth.oracle-sources\""),
             ("format", .int(1), "format", "expected a string"),
-            ("version", .int(2), "version", "expected 1"),
-            ("version", .int(0), "version", "expected 1"),
+            // Version 1 had no `vendored` section and is not read: the one listing there is was rewritten (HE-113).
+            ("version", .int(1), "version", "expected 2"),
+            ("version", .int(3), "version", "expected 2"),
+            ("version", .int(0), "version", "expected 2"),
+            ("vendored", nil, "vendored", "missing"),
+            ("vendored", .object([:]), "vendored", "expected an array"),
+            ("vendored/0", .string("left.ktx2"), "vendored[0]", "expected an object"),
+            ("vendored/0/extra", .null, "vendored[0].extra", "unknown key"),
+            ("vendored/0/source", .string("art/one/left.png"), "vendored[0].source", "unknown key"),
+            ("vendored/0/file", nil, "vendored[0].file", "missing"),
+            ("vendored/0/file", .int(1), "vendored[0].file", "expected a string"),
+            ("vendored/0/file", .string("left.png"), "vendored[0].file", container),
+            ("vendored/0/file", .string("a/left.ktx2"), "vendored[0].file", container),
+            ("vendored/0/file", .string(".ktx2"), "vendored[0].file", container),
+            ("vendored/0/file", .string("left.KTX2"), "vendored[0].file", container),
+            ("vendored/1/file", .string("left.ktx2"), "vendored[1].file", "left.ktx2 is listed twice"),
+            ("vendored/1/sha256", nil, "vendored[1].sha256", "missing"),
+            ("vendored/1/sha256", .string(String(repeating: "1", count: 63)), "vendored[1].sha256", digits),
+            ("vendored/1/sha256", .string(String(repeating: "1", count: 65)), "vendored[1].sha256", digits),
+            ("vendored/1/sha256", .string(String(repeating: "1", count: 63) + "A"), "vendored[1].sha256", digits),
+            ("vendored/1/sha256", .string(String(repeating: "1", count: 63) + "g"), "vendored[1].sha256", digits),
+            ("vendored/1/sha256", .string(""), "vendored[1].sha256", digits),
             ("extra", .null, "extra", "unknown key"),
             ("format", nil, "format", "missing"),
             ("version", nil, "version", "missing"),
@@ -406,8 +474,19 @@ import Testing
         fine = try ReportFixtures.edited(fine, "references/0/name") { _ in .string("E-COL-5.glow_2") }
         let taken = try OracleSources(data: fine)
         #expect(taken.containers[0].file == "A-b_c.1.ktx2" && taken.containers[0].source == "top.png" && taken.references[0].name == "E-COL-5.glow_2")
-        // No container and no reference is a listing too.
-        let empty = try ReportFixtures.edited(try ReportFixtures.edited(listing, "containers") { _ in .array([]) }, "references") { _ in .array([]) }
+        // The section is what the last conversion left, and the next replaces it: an entry for a file that is no
+        // longer a listed container reads, and so do two files with one hash.
+        var left = try ReportFixtures.edited(listing, "vendored/0/file") { _ in .string("gone-1.ktx2") }
+        left = try ReportFixtures.edited(left, "vendored/1/sha256") { _ in .string(hashes[1]) }
+        #expect(try OracleSources(data: left).vendored == [
+            ObservedReport.File(file: "gone-1.ktx2", sha256: hashes[1]), ObservedReport.File(file: "right.ktx2", sha256: hashes[1]),
+        ])
+        // A container and a vendored entry of one name are not "listed twice": the two lists are apart.
+        #expect(try OracleSources(data: listing).vendored[0].file == read.containers[0].file)
+        // No container, no reference and no entry is a listing too.
+        var empty = try ReportFixtures.edited(try ReportFixtures.edited(listing, "containers") { _ in .array([]) }, "references") { _ in .array([]) }
+        #expect(try OracleSources(data: empty) == OracleSources(containers: [], references: [], vendored: read.vendored))
+        empty = try ReportFixtures.edited(empty, "vendored") { _ in .array([]) }
         #expect(try OracleSources(data: empty) == OracleSources(containers: [], references: []))
 
         // Through the conversion, a listing that is refused leaves the tier as it was.
@@ -549,9 +628,12 @@ import Testing
         // out by then, and none of it is written.
         let fixture = try Self.fixture("late")
         try fixture.edit("references/1/parts/1/x") { _ in .int(6) }
+        let listed = try fixture.listed()
         #expect(throws: HarnessError.oracle(.outside(reference: "wide", container: "right.ktx2"))) { try fixture.vendor() }
         #expect(try fixture.tierFiles() == Self.untouched)
         #expect(!FileManager.default.fileExists(atPath: fixture.views.path))
+        // The listing is written with the containers or not at all: no hash is recorded of a file that is not there.
+        #expect(try fixture.listed() == listed && OracleSources(data: listed).vendored.isEmpty)
         try fixture.edit("references/1/parts/1/x") { _ in .int(0) }
         try fixture.edit("references/1/parts/1/y") { _ in .int(0) }
         try fixture.edit("references/1/parts/0/container") { _ in .string("right.ktx2") }
@@ -575,6 +657,78 @@ import Testing
             }
         }
         #expect(try blocked.tierFiles().filter { $0.hasSuffix(".png") } == [])
+        // The containers were written by then, and the listing with them: what it records lies beside it.
+        let left = try OracleSources(data: try blocked.listed())
+        #expect(left.vendored.map(\.file) == ["left.ktx2", "right.ktx2"])
+        for entry in left.vendored {
+            #expect(left.holds(try Data(contentsOf: blocked.tier.appendingPathComponent(entry.file)), as: entry.file), "\(entry.file)")
+        }
+    }
+
+    @Test func `E-CORPUS-3 a listing is written as it reads`() throws {
+        let hashes = [String(repeating: "1", count: 64), String(repeating: "f", count: 64)]
+        let sections: [[(String, String)]] = [[], [("left.ktx2", hashes[1])], [("right.ktx2", hashes[0]), ("left.ktx2", hashes[1])]]
+        for vendored in sections {
+            let written = Data(Self.listing(hashes, vendored: vendored).written())
+            let read = try OracleSources(data: written)
+            // The bytes are the canonical JSON of the scene file's writer, made here member by member.
+            #expect(read.encoded() == written, "\(vendored.count) entries")
+            #expect(try OracleSources(data: read.encoded()) == read, "\(vendored.count) entries")
+            // The order of the entries is the listing's, not the writer's.
+            #expect(read.vendored.map(\.file) == vendored.map(\.0))
+        }
+        let empty = OracleSources(containers: [], references: [])
+        let text = """
+            {
+              "containers": [],
+              "format": "hearth.oracle-sources",
+              "references": [],
+              "vendored": [],
+              "version": 2
+            }
+
+            """
+        #expect(String(decoding: empty.encoded(), as: UTF8.self) == text)
+        #expect(try OracleSources(data: empty.encoded()) == empty)
+        // A reference without parts is written and read.
+        let bare = OracleSources(
+            containers: [], references: [OracleSources.Reference(name: "bare", width: 1, height: 2, parts: [])],
+            vendored: [ObservedReport.File(file: "a.ktx2", sha256: hashes[0])])
+        #expect(try OracleSources(data: bare.encoded()) == bare)
+    }
+
+    @Test func `E-CORPUS-3 a listing holds exactly the bytes it recorded`() throws {
+        var random = SplitMix64(seed: 0x0113_C0DE)
+        let nothing = OracleSources(containers: [], references: [])
+        for index in 0..<1000 {
+            let bytes = Data((0..<Int.random(in: 1...64, using: &random)).map { _ in UInt8.random(in: 0...255, using: &random) })
+            let longer = bytes + [UInt8.random(in: 0...255, using: &random)]
+            let listing = OracleSources(containers: [], references: [], vendored: [
+                ObservedReport.File(file: "longer.ktx2", sha256: ReferenceView.sha256(longer)),
+                ObservedReport.File(file: "page.ktx2", sha256: ReferenceView.sha256(bytes)),
+            ])
+            #expect(listing.holds(bytes, as: "page.ktx2") && listing.holds(longer, as: "longer.ktx2"), "case \(index)")
+            // Bytes recorded under one name are not held under another, listed or not.
+            #expect(!listing.holds(bytes, as: "longer.ktx2") && !listing.holds(longer, as: "page.ktx2"), "case \(index)")
+            #expect(!listing.holds(bytes, as: "page") && !listing.holds(bytes, as: "PAGE.ktx2") && !listing.holds(bytes, as: ""), "case \(index)")
+            // One bit, one byte more or one less: other bytes.
+            var flipped = bytes
+            flipped[Int.random(in: 0..<bytes.count, using: &random)] ^= UInt8(1) << UInt8.random(in: 0...7, using: &random)
+            #expect(!listing.holds(flipped, as: "page.ktx2") && !listing.holds(flipped, as: "longer.ktx2"), "case \(index)")
+            #expect(!listing.holds(bytes.dropLast(), as: "page.ktx2") && !listing.holds(longer.dropLast(2), as: "longer.ktx2"), "case \(index)")
+            // A listing that recorded nothing holds nothing.
+            #expect(!nothing.holds(bytes, as: "page.ktx2"), "case \(index)")
+        }
+        // No bytes are held only where the hash of no bytes is recorded.
+        let none = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        #expect(ReferenceView.sha256(Data()) == none)
+        #expect(OracleSources(containers: [], references: [], vendored: [ObservedReport.File(file: "page.ktx2", sha256: none)]).holds(Data(), as: "page.ktx2"))
+        #expect(!nothing.holds(Data(), as: "page.ktx2"))
+        // A file recorded twice by hand, with two hashes: either is held. The reader refuses such a listing.
+        let twice = OracleSources(containers: [], references: [], vendored: [
+            ObservedReport.File(file: "page.ktx2", sha256: none), ObservedReport.File(file: "page.ktx2", sha256: String(repeating: "0", count: 64)),
+        ])
+        #expect(twice.holds(Data(), as: "page.ktx2") && !twice.holds(Data([0]), as: "page.ktx2"))
     }
 
     @Test func `E-CORPUS-3 every refusal of the conversion says what it refused`() {

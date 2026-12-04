@@ -471,15 +471,22 @@ Inside `HearthHarness`:
   is read by `PNGDecoder` only.
 - **`Corpus/OracleTier`** (HE-35, D21 amendment, E-CORPUS-3): the oracle tier of the art corpus, until the
   consumer's adapter exports it. The tier is the folder `Tests/HearthEngineTests/Oracle`: `KIT_VERSION` (the
-  export's version and commit), `sources.json` (`OracleSources`, `hearth.oracle-sources` version 1: per container
+  export's version and commit), `sources.json` (`OracleSources`, `hearth.oracle-sources` version 2: per container
   the export's file it was converted from and that file's SHA-256, per reference its size and the containers it
-  is laid out from, each at a pixel), the containers, three scene files written by hand (`oracle-glow`,
+  is laid out from, each at a pixel, both written by hand; and `vendored`, per container file the SHA-256 of the
+  bytes the conversion wrote, HE-113), the containers, three scene files written by hand (`oracle-glow`,
   `oracle-buildings`, `oracle-tiles`, version 6, canonical) and their references. `OracleTier.vendor(export:tier:views:)`
   is the conversion and the one entry point: it holds the pin to the stamp of the export's index (`corpus.json`),
   refuses a dirty export, a source the index does not list and a hash that is not the index's or not the file's,
   converts each source through `ForeignPNG` and `container(_:)` (`KTX2File`: RGBA8, sRGB, straight alpha, one
   level, the PNG's bytes unchanged) and records each reference through `ReferenceStore`. Everything is converted
-  and laid out before anything is written. `layout(_:pages:)` (internal, HE-49) lays a reference out from the
+  and laid out before anything is written. The listing is written back with the containers, all or none
+  (`OracleSources.encoded()`, the scene file's canonical JSON), its `vendored` section replaced whole by the
+  hashes of the containers just written: the section it read is ignored, and the reader holds an entry to its
+  shape only, so a listing edited by hand still converts. `OracleSources.holds(_:as:)` says whether bytes are the
+  container recorded under a name; the vendored tier's test asks it of every `.ktx2` in the folder, so a container
+  changed without a conversion fails the gate and a conversion by a build that writes other bytes shows in the
+  listing's diff. Version 1 of the listing is not read. `layout(_:pages:)` (internal, HE-49) lays a reference out from the
   containers' pixels in straight alpha and composites nothing: a pixel two parts both cover is
   `OracleFault.overlap`, because how two renders look on top of each other is what the oracle is asked.
   `reference(_:pages:)` is that layout premultiplied by `RGBA8.premultiplied()`, the form of a readback; how a
