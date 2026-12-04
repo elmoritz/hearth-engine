@@ -1,9 +1,10 @@
 # Retro engine-01
 
 Report only (first written by `/ticket:auto --unattended` on 2026-12-02; numbers and evidence refreshed by the
-same on 2026-12-04, findings F1 to F5 kept under their numbers and still undecided). The milestone is not finished:
-23 tickets shipped, HE-35 is landed and waits for the owner on three reference images, and HE-113 is parked on a
-permission denial. The metrics cover the span 2026-11-25 to 2026-12-04: 26 sessions, 175 agents, 29 of them known
+same on 2026-12-04, last at 10:52Z after HE-116 and HE-113 shipped; findings F1 to F5 kept under their numbers and
+still undecided). The milestone is not finished: 25 tickets shipped and HE-35 is landed and waits for the owner on
+three reference images; nothing else is open. The metrics cover the span 2026-11-25 to 2026-12-04: 27 sessions,
+183 agents, 29 of them known
 only from the hook's record (their transcripts are gone), no ticket shipped without a record. No lead was sent to
 a transcript-reading agent: every finding rests on the metrics, `run.log` and the tickets, and F4's cause is
 therefore open. Run `/milestone:retro engine-01` to discuss and apply.
@@ -15,9 +16,9 @@ reading limits). The right-hand column is this report as it stood on 2026-12-02.
 
 | | engine-01, 2026-12-04 | on 2026-12-02 |
 |---|---|---|
-| Tickets worked | 25: 23 shipped, 1 landed and waiting for the owner (HE-35), 1 parked (HE-113) | 13: 9 shipped |
-| Review rounds to approval | 1 round: 10 tickets. 2 rounds: 12. 3 rounds: 2 (HE-50, HE-54) | 3, 5 and 1 |
-| Cost of the span, `tok_eq` | 155.1 M: agents 140.1 M (90%), orchestrator 8.2 M (5%), overhead 6.6 M (4%), attended 0.1 M | 37.4 M |
+| Tickets worked | 26: 25 shipped, 1 landed and waiting for the owner (HE-35), none parked | 13: 9 shipped |
+| Review rounds to approval | 1 round: 11 tickets. 2 rounds: 13. 3 rounds: 2 (HE-50, HE-54) | 3, 5 and 1 |
+| Cost of the span, `tok_eq` | 160.2 M: agents 144.2 M (90%), orchestrator 9.1 M (6%), overhead 6.7 M (4%), attended 0.1 M | 37.4 M |
 | Agent cost on this milestone's tickets | 68.2 M of the 140.1 M; 65.9 M went to tickets outside its list (HE-27 17.9 M, HE-6 9.3 M, HE-28 8.9 M, HE-22 7.7 M, HE-5 6.2 M, HE-4 5.1 M, eight smaller), 6.0 M to agents with no ticket (auditors, filers) | 33.2 M |
 | Agent cost per shipped or landed ticket | 2.8 M mean over 24; HE-3 9.6 M, HE-2 8.3 M, HE-35 7.6 M and HE-49 6.4 M are 47% | 3.7 M mean |
 | Implementers (span) | 73, 117.9 M; median 0.73 M; largest on this milestone 8.7 M (HE-3, peak context 392 k, 3 turns) and 7.0 M (HE-35, peak 408 k, 1 turn, 88 min) | 25, 26.3 M; median 0.46 M |
@@ -40,6 +41,10 @@ Reading limits:
   tickets.
 - The 2026-12-04 refresh re-ran the extractor and re-read the metrics, `run.log` and the outliers list. It did not
   re-investigate F1 to F5 from scratch; what changed since 2026-12-02 is added to each under "Since".
+- The last refresh of 2026-12-04 (10:52Z, after HE-116 and HE-113) updated only the first three rows of the table
+  and the header from the new metrics (span totals now: 76 implementers 121.2 M, 64 reviewers 14.8 M, 7 auditor
+  runs 3.2 M, 27 filers 3.1 M). The other rows, among them the per-ticket sums and the gate times, stand as they
+  were at the refresh before it.
 
 ## Last retro's actions
 
@@ -199,6 +204,12 @@ is still paid for. On 2026-12-04:
 - One `loop-log` line of the loop session was refused, a `parked` line with parentheses in its detail, so
   `run.log` has HE-113's `denied` line and no `parked` line. The one-sentence diff above would have prevented it.
 
+Later on 2026-12-04: HE-116 shipped the wrapper (`python3 -I scripts/harness.py`, two review rounds; round 1's
+major was that the build record did not cover the resource bundles beside the binary), and HE-113 was resumed on
+its rebased branch, ran `vendor` through the wrapper and shipped in one round. No call was denied in that run. The
+agents' texts still do not name the wrapper's form (filed as HE-129), and the auditor, still without a Write tool,
+again returned its report and one draft through the loop session.
+
 ## Below the bar
 
 - A one-line catalogue change (HE-55) paid two full gate runs, 872 s red on the perf probe
@@ -230,6 +241,13 @@ Added on 2026-12-04:
 - A ticket that waits on one landed and awaiting the owner (HE-113 on HE-35) is listed as `waiting` by
   `scripts/tickets queue`; the loop's own `landed` set made it eligible. It worked, by a rule that lives only in
   `auto.md`.
+- A full gate run on `main` now takes about 18 minutes (validation 388 s, tsan 302 s, perf 214 s on the baseline
+  of the 10:52Z run), so one `scripts/gate --wait` call of 600 s is always cut off and moved to the background by
+  the harness. The loop session and the HE-113 implementer each waited a second time and lost nothing; the
+  implementer bridged with an `until test -f` loop its own definition forbids and the launch paragraph allows.
+- HE-116's implementer chose a staleness rule the ticket did not offer (a content record instead of mtime or an
+  embedded commit). Reviewer and implementer recorded it on the ticket as open to the supervisor's overruling;
+  second sighting of F1's family, at no cost this time.
 
 ## Decisions
 
