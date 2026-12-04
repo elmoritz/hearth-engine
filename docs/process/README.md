@@ -169,7 +169,13 @@ The URLs file is bound to the staging its uploads came from (HE-87): the report 
 is `{"staging_run": "<the report's>", "<row id>": {"<row field>": "<URL>"}}`. Whoever uploads copies the run from
 the report into the URLs file. `rows` refuses a file without it or with another run's (after a second `stage` the
 first one's URLs show another image), a key that is no row or no URL field, and a URL of the candidate
-(`reference_url`, `reference_light_url`, `render_url`) that is also the URL of an old image. The
+(`reference_url`, `reference_light_url`, `render_url`) that is also the URL of an old image.
+A URL takes one of two forms (HE-125): `https://` without whitespace, or the gallery's own asset URL, `/_blob/`
+followed by exactly 32 lowercase hex digits. The second is what the asset store returns for an upload, and it is
+relative to the artifact, so it is written into the row as returned: an absolute URL made up from the artifact's
+origin would be a guess. These are the two forms the page renders (its `safeUrl`), so `rows` lets through nothing
+the page would not show, and refuses every other relative path, `/_blob/` with anything else after it, and every
+other scheme (`http:`, `javascript:`, `data:`, `file:`). The
 ticket waits in review and the
 loop goes on. A new round replaces the row, with `round` one higher. A headless run has no gallery tools: it leaves
 the staged files and a note in `.build/auto-loop/gallery-outbox/`, and the supervisor uploads and writes the rows
