@@ -1,0 +1,10 @@
+{
+  "approved_at": "2026-12-04T09:10:09.130Z",
+  "approved_by": "u_0WmmRsF8EowPqT9IYp8D2w",
+  "gallery": "https://claude.ai/artifact/Gss5RAMXWrayBQTPHJQHiY",
+  "gallery_row": "HE-35-E-COL-5-tiles",
+  "image": "Tests/HearthEngineTests/Oracle/oracle-tiles.png",
+  "round": 1,
+  "schema": "hearth.reference-approval/1",
+  "sha256": "0f6d27346abfe537d19208daa314ac8f4cb3b0471f3ccc5b5428148b72e1fe9a"
+}
