@@ -422,7 +422,7 @@ import Testing
             (["report", "--catalogue", "depth", "--time", "nan"], "usage: --time takes 1 finite numbers separated by commas, not 'nan'"),
             (["report", "--catalogue", "depth", "--time", "inf"], "usage: --time takes 1 finite numbers separated by commas, not 'inf'"),
             (["report", "--catalogue", "depth", "--time", "1,2"], "usage: --time takes 1 finite numbers separated by commas, not '1,2'"),
-            (["report", "--catalogue", "nowhere"], "usage: no catalogue scene 'nowhere'; one of postcard, bars, overlay, parts, depth"),
+            (["report", "--catalogue", "nowhere"], "usage: no catalogue scene 'nowhere'; one of postcard, bars, overlay, parts, depth, grid-diamond48x28, grid-diamond2to1, grid-orthogonal"),
             (["report", "--catalogue", "depth", "--view", "main"], "usage: --view belongs to --scene"),
             (["report", "--catalogue", "depth", "--textures", "x"], "usage: --textures belongs to --scene"),
             (["report", "--scene", scene.path, "--view", "night"], "usage: no view 'night'; the file has main"),

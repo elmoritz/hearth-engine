@@ -605,7 +605,11 @@ import Testing
             "culledReason", "layers",
         ]
         var drawn = 0
+        var onGrid = 0, inWorld = 0
         for scene in try HarnessScene.catalogue() {
+            // The grid scenes (#106) stand every sprite on a grid point; no other catalogue scene has one.
+            let standsOnGrid = scene.name.hasPrefix("grid-")
+            #expect((scene.frame(EngineTime(seconds: 0.5)).projection != nil) == standsOnGrid, "\(scene.name)")
             let bytes = try await ReportFixtures.catalogue(scene.name, time: 0.5).report.encoded()
             guard case .object(let root) = try SceneJSON.parse([UInt8](bytes)), case .object(let intended)? = root["intended"],
                 case .array(let drawables)? = intended["drawables"], root["observed"] == .null
@@ -615,8 +619,16 @@ import Testing
             }
             for case .object(let drawable) in drawables {
                 #expect(Set(drawable.keys) == drawableKeys)
-                // No catalogue scene stands on a grid, and the engine has no sort box yet: the report says both.
-                #expect(drawable["grid"] == .null && drawable["sortBox"] == .null)
+                // The engine has no sort box yet, and the report says so; a grid point is three numbers by key
+                // for a drawable of a grid scene and null for every other.
+                #expect(drawable["sortBox"] == .null)
+                if standsOnGrid, case .object(let point)? = drawable["grid"] {
+                    #expect(Set(point.keys) == ["h", "i", "j"] && point["h"] == .int(0) && point["j"] != .null, "\(scene.name)")
+                    onGrid += 1
+                } else {
+                    #expect(drawable["grid"] == .null && !standsOnGrid, "\(scene.name)")
+                    inWorld += 1
+                }
                 guard case .array(let layers)? = drawable["layers"] else { continue }
                 for case .object(let layer) in layers {
                     #expect(Set(layer.keys) == ["kind", "intensity", "fill", "pose", "state", "reason", "substitute", "draw"])
@@ -628,6 +640,94 @@ import Testing
             }
         }
         #expect(drawn > 40)
+        // Seven drawables on each of the three grid scenes, and every drawable of the five flat ones.
+        #expect(onGrid == 21 && inWorld > 40)
+    }
+
+    @Test func `E-RPT-3 with a nil device a grid scene lists its boxes by the projection's depth`() async throws {
+        // The sprites by their place in the frame: the marker, then the boxes nearest first. Drawn rear first:
+        // the hut behind the wall, the wall, the hut in front of it, the hut behind the 2x2, the marker (at
+        // time 0 just behind the 2x2 on a diamond, and level with that hut on the orthogonal grid, where the
+        // greater id is on top), the 2x2 and the hut in front of it.
+        let order = ["sprite:6", "sprite:5", "sprite:4", "sprite:3", "sprite:0", "sprite:2", "sprite:1"]
+        let points: [GridPoint?] = [
+            GridPoint(i: 0, j: 0), GridPoint(i: 1, j: 0), GridPoint(i: 2, j: 1), GridPoint(i: 2, j: 2), GridPoint(i: 3, j: 2),
+            GridPoint(i: 3, j: 3), GridPoint(i: 5, j: 5),
+        ]
+        // Where the unit box behind the wall lands: its image's box about the projected origin.
+        let rear: [(rect: PixelRect, bounds: IntendedReport.Bounds)] = [
+            (PixelRect(x: -24, y: -14, width: 48, height: 42), IntendedReport.Bounds(minX: 40, minY: 16, maxX: 88, maxY: 58)),
+            (PixelRect(x: -32, y: -16, width: 64, height: 48), IntendedReport.Bounds(minX: 48, minY: 16, maxX: 112, maxY: 64)),
+            (PixelRect(x: 0, y: -16, width: 32, height: 48), IntendedReport.Bounds(minX: 16, minY: 32, maxX: 48, maxY: 80)),
+        ]
+        for (index, projection) in CorpusProjection.allCases.enumerated() {
+            let frame = try await ReportFixtures.catalogue("grid-\(projection.rawValue)", time: 0)
+            #expect(frame.image == nil && frame.idImage == nil && frame.report.observed == nil)
+            let drawables = frame.report.intended.drawables
+            #expect(drawables.map(\.id) == order, "\(projection)")
+            #expect(drawables.map(\.mapId) == Array(1...7))
+            #expect(drawables.map(\.grid) == points, "\(projection)")
+            // The keys are the description's: an id each, and the depth left to the grid.
+            #expect(drawables.map { $0.order?.id } == [1, 2, 3, 4, 7, 5, 6] && drawables.allSatisfy { $0.order?.depth == nil && $0.order?.band == 0 })
+            #expect(drawables.allSatisfy { !$0.culled && $0.layers.count == 1 })
+            // The rectangle is relative to the grid point; the bounds are where the box is drawn.
+            #expect(drawables[0].rect == rear[index].rect && drawables[0].bounds == rear[index].bounds, "\(projection)")
+            #expect(drawables[4].rect == PixelRect(x: -4, y: -8, width: 8, height: 8) && drawables[4].layers[0].draw?.texture == nil)
+            let draws = drawables.flatMap { $0.layers.compactMap(\.draw) }
+            #expect(draws.map(\.index) == Array(0..<7) && draws.allSatisfy { $0.batch == 0 })
+            // One batch of the three boxes' pages, in the order first drawn.
+            let name = "grid/\(projection.rawValue)/"
+            #expect(frame.report.intended.batches == [IntendedReport.Batch(
+                first: 0, count: 7, blend: .premultipliedOver, textured: true, textures: [name + "1x1x1", name + "1x3x2", name + "2x2x1"])])
+        }
+    }
+
+    @Test func `E-RPT-3 a grid scene without its projection has no report`() async throws {
+        for projection in CorpusProjection.allCases {
+            let scene = try HarnessScene.grid(projection)
+            let library = TextureLibrary.described()
+            for entry in scene.textures {
+                try library.install(entry.textureID, image: entry.image)
+            }
+            let frame = scene.frame(.zero)
+            #expect(throws: Never.self) { try ReportFixtures.report(frame, target: scene.target, library) }
+            // Without the projection the first sprite's key has no grid to take its depth from.
+            var bare = frame
+            bare.projection = nil
+            #expect(throws: EngineError.invalidSprite(index: 0, .depthWithoutGrid)) { try ReportFixtures.report(bare, target: scene.target, library) }
+            // With the projection and one box taken off the grid, that box's key has none.
+            var lifted = frame
+            lifted.sprites[3].grid = nil
+            #expect(throws: EngineError.invalidSprite(index: 3, .depthWithoutGrid)) { try ReportFixtures.report(lifted, target: scene.target, library) }
+            // Without its key it is a sprite in world points again, and reports no grid point.
+            lifted.sprites[3].order = nil
+            let report = try ReportFixtures.report(lifted, target: scene.target, library)
+            #expect(report.intended.drawables.first?.id == "sprite:3" && report.intended.drawables.first?.grid == nil)
+            #expect(report.intended.drawables.dropFirst().allSatisfy { $0.grid != nil })
+        }
+    }
+
+    @Test func `E-RPT-3 a grid scene's marker reports the fractional point of its time`() async throws {
+        let times: [(seconds: Double, i: Double)] = [(0, 3), (0.5, 3.25), (1, 3.5), (3, 4.5), (4, 3), (2_592_001, 3.5)]
+        for projection in CorpusProjection.allCases {
+            for (seconds, i) in times {
+                let report = try await ReportFixtures.catalogue("grid-\(projection.rawValue)", time: seconds).report
+                let marker = try #require(report.entry(id: "sprite:0"))
+                #expect(marker.grid == GridPoint(i: i, j: 2), "\(projection) at \(seconds)")
+                #expect(report.intended.drawables.filter { $0.id != "sprite:0" }.compactMap(\.grid) == HarnessScene.gridBoxes.reversed().map(\.at))
+            }
+            // Just before the walk starts again: the far end of the row, less a step.
+            let late = try await ReportFixtures.catalogue("grid-\(projection.rawValue)", time: 3.999).report
+            let point = try #require(late.entry(id: "sprite:0")?.grid)
+            #expect(point.i > 4.999 && point.i < 5 && point.j == 2 && point.h == 0)
+        }
+        // A time without a phase is the walk's start, as for every scene.
+        for seconds in [Double.nan, .infinity, -.infinity] {
+            #expect(HarnessScene.gridMarker(at: EngineTime(seconds: seconds)) == GridPoint(i: 3, j: 2))
+        }
+        #expect(HarnessScene.gridMarker(at: EngineTime(seconds: 2)) == GridPoint(i: 4, j: 2))
+        // A second before time 0 is three seconds into the walk.
+        #expect(HarnessScene.gridMarker(at: EngineTime(seconds: -1)) == GridPoint(i: 4.5, j: 2))
     }
 
     @Test func `E-RPT-3 a grid sprite's entry holds its grid point without a device`() async throws {

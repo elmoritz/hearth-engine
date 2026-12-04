@@ -58,7 +58,7 @@ One package (`Package.swift`: Swift 6 language mode and warnings as errors on ev
 | `HearthEngine` | `Sources/HearthEngine` | The engine: values, errors, the frame plan, the GPU boundary, shaders, the frame loop | Metal, QuartzCore, Foundation, os |
 | `HearthHarness` | `Sources/HearthHarness` | What tests, the D22 harness tool and later the viewer and the benchmark app are built on: device probe, receipts, golden comparison, synthetic corpus, scene catalogue, the frame report and the tool's commands | `HearthEngine`, Metal, Foundation, CryptoKit |
 | `hearth-harness` | `Sources/hearth-harness` | The D22 harness as a command: `HarnessCommand` hands the process's arguments to `HarnessTool.run`, prints what it returns and exits with its code. No logic of its own; the test target depends on it so that the entry is compiled and reached by a test | `HearthHarness`, Foundation |
-| `HearthEngineTests` | `Tests/HearthEngineTests` | The E and B suites that run on the Mac; `Fixtures/` holds a scene file of every version the engine reads (E-SER-2) and the version-1 file whose rendering is pinned (E-SER-4); `Oracle/` is the vendored oracle tier of the art corpus (HE-35, E-CORPUS-3), the one folder with binary assets | both |
+| `HearthEngineTests` | `Tests/HearthEngineTests` | The E and B suites that run on the Mac; `Fixtures/` holds a scene file of every version the engine reads (E-SER-2) and the version-1 file whose rendering is pinned (E-SER-4); `Oracle/` is the vendored oracle tier of the art corpus (HE-35, E-CORPUS-3), the one folder with binary assets; `References/<family>/` holds the engine's own stored references, one folder per GPU family (HE-106, E-GOLD-10): renders of synthetic scenes, PNGs `ReferenceStore` wrote, excluded from the target and read in the checkout | both |
 
 The engine imports nothing of the harness. Inside `HearthEngine`:
 
@@ -484,7 +484,15 @@ Inside `HearthHarness`:
   view would be the files of another reference's base view. Recording approves nothing (D22 rule 1). `PNGDecoder` is
   the reader of what `PNGEncoder` writes and of nothing else: it inflates nothing, every refusal is a `PNGFault`,
   and it returns an image exactly when the bytes are that image's encoding, so whatever it reads
-  `ReferenceView.write` accepts.
+  `ReferenceView.write` accepts. `GPUFamily` (HE-106, E-GOLD-10) is where an engine reference lies: the family
+  is the chip generation read from the device's name (`Apple M1 Pro` is `apple-m1`; finer than Metal's
+  families, and no family is asked of the device), `ReferenceStore(repository:family:)` is the store of
+  `ReferenceStore.engineFolder/<family>`, and a device that is no Apple chip generation (the Simulator, a
+  paravirtual device) has no family (`unknownGPUFamily`), so it has no folder and is never a source of
+  references (E-SIM-2). A family without its folder is `referenceFolderMissing`: a run on a GPU nobody recorded
+  on fails, it does not skip, and the folder is made by hand. The harness has no command that records an
+  engine render: a golden test records a missing reference as a candidate through `record` and fails that run
+  (the test target's `EngineReference.resolve`).
 - **`Corpus/SyntheticCorpus`**: the synthetic tier of D21, generated with integer arithmetic; no binary asset. It
   also holds the swatch chart (`swatches`, `swatchChart`), outside `generate()`. `CorpusProjection` names the
   three test projections and gives each its three integer vectors (`axisI`, `axisJ`, `axisK`: half a tile height
@@ -542,7 +550,13 @@ Inside `HearthHarness`:
   flipbook mirrored, each pose `PartMotion` (`partsSpin`, `partsSway`, `partsFlipbook`) at the injected time;
   `depth` (HE-6) holds what is ordered, every sprite keyed and submitted nearest first: a rear building whose
   glow a front one hides, a third at the front one's depth, a fence in two slices of one page with an animal
-  between them, and a rig of two sheets. A scene carries its `budget` (`HarnessScene.Budget`: draws, texture
+  between them, and a rig of two sheets; `grid(_:)` (HE-106) is what stands on a grid, one scene per test
+  projection (`grid-diamond48x28`, `grid-diamond2to1`, `grid-orthogonal`): the corpus boxes at the same grid
+  points on each (`gridBoxes`: a 1x3 wall with a hut behind and in front, a 2x2 with a hut on both diagonals),
+  every sprite on its grid point with a key that leaves its depth to the projection, submitted nearest first,
+  and a marker walking a free row (`gridMarker(at:)`), a sprite at a fractional point. The points are chosen so
+  that the depth of a box's ground corner orders every overlapping pair; the box sort (#24) takes that over.
+  Their renders at time 0 are the engine's first stored references (E-GOLD-9). A scene carries its `budget` (`HarnessScene.Budget`: draws, texture
   binds, pipeline binds; `holds(_:)` checks a frame's `GPUCounters`), which is what the scene costs today
   (E-BATCH-2), and its `intent` (HE-28): the `IntentStatement`s that hold at every time. `depth` says which
   building is in front of which, what stays visible and that it is one draw; `bars` says the colour of two bars
@@ -694,11 +708,12 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   `GoldenCheck.control(_:against:tier:breaking:)`.
 - Golden comparison: `GoldenCheck` with `GoldenTier`, `GoldenOutcome` and `GoldenError` (`sizeMismatch`,
   `artifactWriteFailed`, `invalidPixelsPerDegree`, `referenceMismatch`, `evidenceName`, `referenceReadFailed`,
-  `unreadableReference`, `undeclaredControl`); `NearExact` with `NearExactTolerance` and `NearExactResult`;
+  `unreadableReference`, `undeclaredControl`, `unknownGPUFamily`, `referenceFolderMissing`); `NearExact` with `NearExactTolerance` and `NearExactResult`;
   `FLIP` with `FLIPThreshold` and `FLIPResult`, for viewing conditions of 1 to 1024 pixels per degree;
   `DeltaE2000` with its `Lab` and `Result`; `PNGEncoder`, `PNGDecoder` (`decode`) with `PNGFault`; `ReferenceStore`
   (`record`, `read`, `writeBaseView`, `writeBaseDiff`, `viewFolder`) with `StoredReference` and `BaseDifference`, the
-  entry point for a stored reference;
+  entry point for a stored reference; `GPUFamily` (`init(deviceName:)`, `name`) with
+  `ReferenceStore(repository:family:)` and `ReferenceStore.engineFolder`, where an engine reference lies;
   `RGBA8.unpremultiplied()` and
   `PixelImage.unpremultiplied()`, the straight-alpha view of a readback; `ReferenceView` (`write`, `schema`) with
   `ReferenceViewFiles` and `ReviewBackground`, `RGBA8.composited(over:)`, `PixelImage.composited(over:)` and
@@ -708,8 +723,9 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   `ObservedReport` (`measure`, `files`, `probe`, `region`), `IDMap`, `PixelBox`, `QuadGeometry`, `ImageDifference`
   with `DifferenceTier`, `ReportSummary`, `ReportSchema` (`data()`, `validate(_:as:)`), `HarnessError`.
 - The harness tool: `HarnessTool.run(_:gpu:)` and `HarnessResult`; `HarnessGPU.makeCapturingRenderer`.
-- `SyntheticCorpus`, `CorpusProjection`, `CorpusEntry`, `CorpusBox`, `HarnessScene`, `SplitMix64`,
-  `PixelImage.sha256`.
+- `SyntheticCorpus`, `CorpusProjection`, `CorpusEntry`, `CorpusBox`, `HarnessScene` (`catalogue()`, the scenes,
+  and for the grid scenes `grid(_:)`, `GridBox`, `gridBoxes`, `gridMarker(at:)`, `gridMarkerID`,
+  `gridMarkerColor`, `gridGround`), `SplitMix64`, `PixelImage.sha256`.
 - `KTX2File`, `ASTCBlock`, `MipChain`, `TextureFixtures`, `Footprint`.
 - The oracle tier (HE-35): `OracleTier` (`vendor(export:tier:views:)`, `container(_:)`, `reference(_:pages:)`,
   `stampFile`, `listingFile`, `indexFile`) with `Vendored`; `OracleSources` (`init(data:)`) with `Container`,
@@ -752,7 +768,8 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   the blended ones. An outline that is not four vertices needs a draw of its own (a fan per tile), not this
   instance. The camera (#8) hands a frame its projection, scaled and moved; E-TILE-2's sweep is then also the
   camera's to run. No scene of the scene catalogue holds tiles yet: the postcard still draws its numbered tiles
-  as quads, and the grid scene is #106's.
+  as quads, and the grid scenes (HE-106) stand their boxes on the clear colour. Ground under them is a change
+  of their stored references (E-GOLD-9).
 - **The grid** (HE-22): whatever needs the lattice reads `GridProjection` and nothing else. Elevation (#23) is
   the `k` vector and `GridPadding.maxHeight`; the box sort (#24) reads `Sprite.grid` and `depth(of:)` inside
   `SpriteOrder.drawOrder`, which already takes the projection; tile layers (#25) draw `tileOutline` over
@@ -775,9 +792,23 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   when they are blended (blended quads come last, and tests add opaque quads to the postcard). `overlay` holds
   three sprites since HE-4. Moving parts are a scene of their own, `parts` (HE-5), and not in `overlay`: that
   scene's sprites are held to a CPU composite that knows no turn (E-BLEND-1), and a part that turns is checked
-  against `TurnedReference` in its own tests. Ordered sprites are `depth` (HE-6). A new scene states its
+  against `TurnedReference` in its own tests. Ordered sprites are `depth` (HE-6). What stands on a grid is
+  `grid(_:)` (HE-106), the same points on each test projection: elevation (#23) raises its boxes through
+  `GridPoint.h`, the box sort (#24) takes over its order and adds E-SORT-3's cases that the ground corner's
+  depth cannot order, and each changes the stored references with it. A catalogue scene is a function of time
+  (E-HAR-2 renders every one at two times), so a scene of things that stand still carries something that
+  moves, as the grid scenes' marker. A new scene states its
   `Budget`; a scene that comes to cost more changes the number in the same diff. It also states its `intent`:
   what it shows at every time, in statements `verify` and E-PROOF-4's test hold every rendered report to.
+- **Engine references** (HE-106): a golden test whose expectation cannot be computed (grade, particles, fog)
+  holds its render to `ReferenceStore(repository:family:).read(name: "<id> <scene>")`, through the test
+  target's `EngineReference` (`Support/EngineReferences.swift`): `store(deviceName:)` of the renderer's
+  `deviceName`, and `resolve`, which records a missing reference as a candidate from the single-pass render,
+  writes the view of a stored one again and never replaces a file. Where the expectation can be computed, the
+  test computes it as well (test rule 4), as E-GOLD-9 does. A changed reference is deleted and recorded again
+  by the next gate run, which fails; its difference from the base is `writeBaseDiff`. A second GPU family is
+  a folder made by hand beside `apple-m1` and the candidates the first run on that GPU records. Whether two
+  generations may share references is a measurement nobody has made: a table in `GPUFamily` would say so.
 - **The final stage**: grade and dither (#11) are fields of `FinalStage` and lines of `final_color`, set from the
   frame plan; both pass layouts get them at once.
 - **The compositing space**: `ColorPipeline` and `TexturePolicy.sampling`. D1 is decided (linear light, 2026-12-04), and

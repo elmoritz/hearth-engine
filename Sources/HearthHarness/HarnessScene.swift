@@ -58,7 +58,101 @@ public struct HarnessScene: Sendable {
 
     /// Every scene, registered once.
     public static func catalogue() throws(EngineError) -> [HarnessScene] {
-        [try postcard(), bars, try overlay(), try parts(), try depth()]
+        var scenes = [try postcard(), bars, try overlay(), try parts(), try depth()]
+        for projection in CorpusProjection.allCases {
+            scenes.append(try grid(projection))
+        }
+        return scenes
+    }
+
+    /// A box of the grid scenes: its footprint and height (one of `SyntheticCorpus.boxes`), the grid point its
+    /// ground corner stands on and the id of its order key.
+    public struct GridBox: Sendable, Equatable {
+        public let i: Int
+        public let j: Int
+        public let height: Int
+        public let at: GridPoint
+        public let id: Int
+    }
+
+    /// The boxes of every grid scene, as they are submitted: nearest first. A 2x2 with a 1x1 on both diagonals
+    /// and a 1x3 wall with a 1x1 in front of it and behind it (E-SORT-3's named cases that need no box sort).
+    public static let gridBoxes = [
+        GridBox(i: 1, j: 1, height: 1, at: GridPoint(i: 5, j: 5), id: 6),
+        GridBox(i: 2, j: 2, height: 1, at: GridPoint(i: 3, j: 3), id: 5),
+        GridBox(i: 1, j: 1, height: 1, at: GridPoint(i: 2, j: 2), id: 4),
+        GridBox(i: 1, j: 1, height: 1, at: GridPoint(i: 2, j: 1), id: 3),
+        GridBox(i: 1, j: 3, height: 2, at: GridPoint(i: 1, j: 0), id: 2),
+        GridBox(i: 1, j: 1, height: 1, at: GridPoint(i: 0, j: 0), id: 1),
+    ]
+
+    /// The id of the grid scenes' marker: above every box's, so that it is on top of a box at its own depth.
+    public static let gridMarkerID = 7
+    /// The colour of the grid scenes' marker: no face of a box and not the ground.
+    public static let gridMarkerColor = RGBA8(255, 220, 60)
+    /// The ground of the grid scenes: their clear colour.
+    public static let gridGround = RGBA8(24, 32, 56)
+
+    /// Where the grid scenes' marker stands at `time`: it walks the free row `j = 2` from `i = 3` to `i = 5`
+    /// once every four seconds.
+    public static func gridMarker(at time: EngineTime) -> GridPoint {
+        GridPoint(i: 3 + 2 * time.phase(period: 4), j: 2)
+    }
+
+    /// What stands on a grid: the corpus boxes at grid points of `projection`, and a marker walking a free row.
+    /// The same points on each of the three test projections, so the projection is all that differs between the
+    /// three scenes.
+    ///
+    /// Every sprite stands on its grid point (`Sprite.grid`, its rectangle relative to it) and has a key without
+    /// a depth, so the order is the projection's (`GridProjection.depth(of:)`, E-GRID-5); they are submitted
+    /// nearest first, so the keys, not the list, say what is on top. The points are chosen so that the depth of
+    /// a box's ground corner orders every pair that overlaps on screen; the box sort (#24) is what orders boxes
+    /// in general. Everything is blended, three pages: one draw.
+    public static func grid(_ projection: CorpusProjection) throws(EngineError) -> HarnessScene {
+        // The origin puts the boxes 16 pixels inside the target's left and top edge.
+        let (origin, target): (WorldPoint, RenderTarget) =
+            switch projection {
+            case .diamond48x28: (WorldPoint(x: 64, y: 30), RenderTarget(width: 160, height: 216))
+            case .diamond2to1: (WorldPoint(x: 80, y: 32), RenderTarget(width: 200, height: 240))
+            case .orthogonal: (WorldPoint(x: 16, y: 48), RenderTarget(width: 224, height: 256))
+            }
+        let lattice = try projection.grid(origin: origin)
+        var textures = [CorpusEntry]()
+        var boxes = [Sprite]()
+        for box in gridBoxes {
+            // The corpus box under the scene's own name, as every scene names its pages.
+            let name = "grid/\(projection.rawValue)/\(box.i)x\(box.j)x\(box.height)"
+            let drawn = try SyntheticCorpus.box(footprint: (box.i, box.j), height: box.height, projection: projection)
+            if !textures.contains(where: { $0.name == name }) {
+                textures.append(CorpusEntry(name: name, image: drawn.image))
+            }
+            // The image's ground corner on the grid point: the rectangle is relative to it.
+            let rect = PixelRect(
+                x: Float(-drawn.anchorX), y: Float(-drawn.anchorY), width: Float(drawn.image.width), height: Float(drawn.image.height))
+            boxes.append(
+                Sprite(rect: rect, layers: [SpriteLayer(fill: .texture(TextureID(name)))], order: SpriteOrder(id: box.id), grid: box.at))
+        }
+        // By place in the frame: the marker is sprite 0 and the boxes follow as `gridBoxes` lists them.
+        var intent: [IntentStatement] = [.inFront("sprite:3", of: "sprite:4")]
+        if projection != .orthogonal {
+            // On a diamond the wall hides part of the hut behind it and the 2x2 part of the hut on its far
+            // diagonal; seen from the front, as on the orthogonal grid, those stand side by side.
+            intent += [
+                .inFront("sprite:1", of: "sprite:2"), .inFront("sprite:2", of: "sprite:3"), .inFront("sprite:4", of: "sprite:5"),
+                .inFront("sprite:5", of: "sprite:6"),
+            ]
+        }
+        intent += (0...gridBoxes.count).map { IntentStatement.visible("sprite:\($0)") }
+        intent.append(.draws(atMost: 1))
+        let budget = Budget(draws: 2, textureBinds: 3, pipelineBinds: 2)
+        return HarnessScene(
+            name: "grid-\(projection.rawValue)", target: target, textures: textures, budget: budget, intent: intent
+        ) { [boxes] time in
+            let marker = Sprite(
+                rect: PixelRect(x: -4, y: -8, width: 8, height: 8), layers: [SpriteLayer(fill: .color(gridMarkerColor))],
+                order: SpriteOrder(id: gridMarkerID), grid: gridMarker(at: time))
+            return FrameDescription(clearColor: gridGround, sprites: [marker] + boxes, projection: lattice)
+        }
     }
 
     /// The flipbook of `depth`'s rig: the four columns of its sheets, once a second.

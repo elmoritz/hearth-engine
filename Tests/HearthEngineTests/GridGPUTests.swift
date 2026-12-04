@@ -141,8 +141,11 @@ import Testing
 
     @Test(.requiresGPU) func `E-GRID-6 catalogue scenes render byte-identically with a projection attached`() async throws {
         let projections = try CorpusProjection.allCases.map { try $0.grid(origin: Self.origin) }
+        // The flat scenes: the grid scenes (#106) stand on a projection and are not what this row is about.
+        let flat = try HarnessScene.catalogue().filter { $0.frame(.zero).projection == nil }
+        #expect(flat.map(\.name) == ["postcard", "bars", "overlay", "parts", "depth"])
         for restrictions in Self.layouts {
-            for scene in try HarnessScene.catalogue() {
+            for scene in flat {
                 let renderer = try await HarnessGPU.makeRenderer(restrictions: restrictions)
                 try scene.load(into: renderer)
                 for seconds in [0, 0.6, 2.3] {
