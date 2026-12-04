@@ -1,6 +1,9 @@
 import HearthEngine
 
-/// Why `PNGDecoder` refused a file: it is not, byte for byte, something `PNGEncoder` writes.
+/// Why `PNGDecoder` refused a file: it is not, byte for byte, something `PNGEncoder` writes. `ForeignPNG`, which
+/// reads an 8-bit RGBA file of any writer, refuses with the same faults where they apply to it: for it
+/// `chunkLayout` is a critical chunk other than one IHDR first, IDAT and an empty IEND last, `zlibHeader` a
+/// stream that is not deflate, and `deflate` data that does not inflate; a filter type is refused from 5 up.
 public enum PNGFault: Error, Sendable, Equatable {
     /// Shorter than the eight signature bytes, or other bytes there.
     case signature
