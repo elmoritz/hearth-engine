@@ -1,3 +1,4 @@
+import Foundation
 import HearthEngine
 import Testing
 
@@ -52,7 +53,11 @@ import Testing
         #expect(files.contains("Tests/HearthEngineTests/CorpusTests.swift"))
         // The art tier's oracle part is vendored (D21 amendment, HE-35): its containers and references are the
         // binary assets there are, all in one folder, and E-CORPUS-3 says what may lie in it. Nothing else.
-        #expect(Repo.binaryAssets(in: files).filter { !$0.hasPrefix(Repo.oracleFolder + "/") } == [])
+        // A stored reference of the engine (HE-106) is a render of a synthetic scene, not an asset of the tier:
+        // a PNG the reference store reads, in its GPU family's folder (E-GOLD-10), and nowhere else.
+        let references = Repo.engineReferences(in: files)
+        #expect(Repo.binaryAssets(in: files).filter { !$0.hasPrefix(Repo.oracleFolder + "/") && !references.contains($0) } == [])
+        #expect(references.allSatisfy { $0.hasPrefix("Tests/HearthEngineTests/References/apple-") && $0.hasSuffix(".png") })
         #expect(Repo.binaryAssets(in: files).allSatisfy { $0.hasSuffix(".ktx2") || $0.hasSuffix(".png") })
         // A binary asset beside the folder, or in one whose name only starts like it, is still one.
         let strays = [Repo.oracleFolder + ".png", Repo.oracleFolder + "2/a.ktx2", "Tests/HearthEngineTests/a.png", Repo.oracleFolder + "/a.png"]
@@ -66,6 +71,53 @@ import Testing
         ]
         #expect(Repo.binaryAssets(in: fixture) == ["Tests/Corpus/tile.png", "Tests/Corpus/TILE.KTX2", "Tests/Corpus/sheet.astc", "Tests/Corpus/ramp.bin"])
         #expect(Repo.binaryAssets(in: []) == [])
+    }
+
+    @Test func `E-CORPUS-1 only a reference the store reads in a family's folder is not a binary asset`() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hearth-corpus-references-\(ProcessInfo.processInfo.processIdentifier)")
+        try? FileManager.default.removeItem(at: root)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let image = try PixelImage(width: 2, height: 1, bytes: [1, 2, 3, 255, 4, 5, 6, 255])
+        let png = Data(PNGEncoder.encode(image))
+        let folder = "Tests/HearthEngineTests/References"
+        let files: [(path: String, bytes: Data)] = [
+            // The one reference: what the store wrote, in a family's folder.
+            ("\(folder)/apple-m1/E-GOLD-9-grid.png", png),
+            // Not what the store writes: other bytes, a truncated file, a texture, another extension's case.
+            ("\(folder)/apple-m1/photo.png", Data([0x89, 0x50, 0x4E, 0x47, 1, 2, 3])),
+            ("\(folder)/apple-m1/cut.png", png.dropLast(1)),
+            ("\(folder)/apple-m1/page.ktx2", png),
+            ("\(folder)/apple-m1/upper.PNG", png),
+            // Evidence of a comparison, and a name the store would spell otherwise.
+            ("\(folder)/apple-m1/E-GOLD-9-grid.actual.png", png),
+            ("\(folder)/apple-m1/two words.png", png),
+            // Not in a family's folder: beside them, below one, in a folder that is no family's, beside the tree.
+            ("\(folder)/loose.png", png),
+            ("\(folder)/apple-m1/deeper/a.png", png),
+            ("\(folder)/simulator/a.png", png),
+            ("\(folder)/apple-iOS/a.png", png),
+            ("\(folder)/Apple-M1/a.png", png),
+            ("\(folder)2/apple-m1/a.png", png),
+            ("Tests/HearthEngineTests/apple-m1/a.png", png),
+            ("Sources/HearthHarness/References/apple-m1/a.png", png),
+        ]
+        for file in files {
+            let url = root.appendingPathComponent(file.path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try file.bytes.write(to: url)
+        }
+        let paths = files.map(\.path)
+        #expect(Repo.binaryAssets(in: paths) == paths)
+        #expect(Repo.engineReferences(in: paths, root: root) == ["\(folder)/apple-m1/E-GOLD-9-grid.png"])
+        // A path that names a reference no file is behind is none, and no path is none.
+        #expect(Repo.engineReferences(in: ["\(folder)/apple-m1/absent.png"], root: root) == [])
+        #expect(Repo.engineReferences(in: [], root: root) == [])
+        // In another family's folder the same file is that family's reference.
+        let other = root.appendingPathComponent("\(folder)/apple-a15/E-GOLD-9-grid.png")
+        try FileManager.default.createDirectory(at: other.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try png.write(to: other)
+        #expect(Repo.engineReferences(in: paths + ["\(folder)/apple-a15/E-GOLD-9-grid.png"], root: root).count == 2)
     }
     #endif
 

@@ -1,6 +1,8 @@
 #if os(macOS)
 import Foundation
 
+@testable import HearthHarness
+
 /// The checkout this test file was compiled from, and the tools the static rules are written in.
 enum Repo {
     static let root: URL = URL(fileURLWithPath: #filePath)
@@ -76,6 +78,30 @@ enum Repo {
             "astc", "pvr", "dds", "raw", "bin",
         ]
         return paths.filter { extensions.contains(URL(fileURLWithPath: $0).pathExtension.lowercased()) }
+    }
+
+    /// Those of `paths` that are a stored reference of the engine (E-GOLD-10): `<name>.png` directly in the folder
+    /// of a GPU family under `ReferenceStore.engineFolder`, which `ReferenceStore.read` gives back as an image
+    /// under that name. A reference of a synthetic scene is a render, not a corpus asset (E-CORPUS-1); anything
+    /// else in or beside those folders is still a stray.
+    static func engineReferences(in paths: [String], root: URL = root) -> [String] {
+        paths.filter { path in
+            let parts = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+            let folder = ReferenceStore.engineFolder.split(separator: "/").map(String.init)
+            guard parts.count == folder.count + 2, Array(parts.prefix(folder.count)) == folder, let file = parts.last, file.hasSuffix(".png") else {
+                return false
+            }
+            let family = parts[folder.count]
+            let name = String(file.dropLast(4))
+            // The folder is a family's own name, and the file the one the store reads under its name.
+            guard family.hasPrefix("apple-"), (try? GPUFamily(deviceName: "Apple \(family.dropFirst(6).uppercased())").name) == family,
+                (try? ReferenceStore.stem(name)) == name
+            else {
+                return false
+            }
+            let store = ReferenceStore(references: root.appendingPathComponent("\(ReferenceStore.engineFolder)/\(family)"), views: root)
+            return (try? store.read(name: name)) != nil
+        }
     }
 }
 #endif

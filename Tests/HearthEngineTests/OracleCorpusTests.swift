@@ -113,8 +113,12 @@ import Testing
         for record in try FileManager.default.contentsOfDirectory(atPath: Self.tier.path) where record.hasSuffix(".approval.json") {
             #expect(files.contains(String(record.dropLast(".approval.json".count))), "\(record)")
         }
-        // No other folder of the sources and tests holds an image or a texture.
-        #expect(Repo.binaryAssets(in: Repo.sourceFiles()) == files.filter { $0.hasSuffix(".ktx2") || $0.hasSuffix(".png") }.map { "\(Repo.oracleFolder)/\($0)" })
+        // No other folder of the sources and tests holds an image or a texture, but for the engine's own stored
+        // references (HE-106): PNGs the reference store reads, each in its GPU family's folder (E-GOLD-10).
+        let sources = Repo.sourceFiles()
+        let references = Repo.engineReferences(in: sources)
+        #expect(references.allSatisfy { !$0.hasPrefix(Repo.oracleFolder + "/") })
+        #expect(Repo.binaryAssets(in: sources).filter { !references.contains($0) } == files.filter { $0.hasSuffix(".ktx2") || $0.hasSuffix(".png") }.map { "\(Repo.oracleFolder)/\($0)" })
     }
 
     @Test func `E-CORPUS-3 each container is listed once with its source and that source's SHA-256`() throws {
