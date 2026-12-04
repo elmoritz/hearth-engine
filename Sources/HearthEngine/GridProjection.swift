@@ -1,4 +1,5 @@
-/// A point of the world a frame is drawn in, or a vector between two of them: target pixels, y down, in `Double`.
+/// A point of the world a frame is drawn in, or a vector between two of them: y down, in `Double`. The world's
+/// unit is the target pixel in a frame without a camera, and whatever the frame's `Camera` scales otherwise.
 public struct WorldPoint: Sendable, Hashable {
     public var x: Double
     public var y: Double

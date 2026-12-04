@@ -237,12 +237,28 @@ public struct Sprite: Sendable, Hashable {
     /// so `rect.x` and `rect.y` say where the sprite's canvas sits against its foot. A grid point in a frame
     /// without a projection is refused (`SpriteFault.gridWithoutProjection`).
     public var grid: GridPoint?
+    /// Which space `rect` is in under the frame's camera (E-CAM-4). `.world`, the default, goes through the
+    /// camera. `.screen` ignores its scale and translation: `rect` is view points from the view's top-left
+    /// corner, scaled by the display alone, and the sprite is drawn after every world sprite, the screen sprites
+    /// among themselves in the order the world's are. A tint or a vignette over the scene is such a sprite. In a
+    /// frame without a camera both spaces are target pixels and only the order differs. A screen sprite has no
+    /// grid point (`SpriteFault.gridInScreenSpace`).
+    public var space: Space
+
+    /// The space a sprite's rectangle is in.
+    public enum Space: Sendable, Hashable, CaseIterable {
+        /// World units, through the frame's camera.
+        case world
+        /// View points, whatever the camera's zoom and pan.
+        case screen
+    }
 
     public init(
         rect: PixelRect, stack: [Element], inserts: [Insert] = [], tint: RGBA8 = .white, alpha: Float = 1,
         mode: FillMode = .plain, canvas: CanvasSize? = nil, mirrorAxis: Float? = nil, order: SpriteOrder? = nil,
-        grid: GridPoint? = nil
+        grid: GridPoint? = nil, space: Space = .world
     ) {
+        self.space = space
         self.rect = rect
         self.stack = stack
         self.inserts = inserts
@@ -258,11 +274,12 @@ public struct Sprite: Sendable, Hashable {
     /// A sprite of layers only, bottom first.
     public init(
         rect: PixelRect, layers: [SpriteLayer], tint: RGBA8 = .white, alpha: Float = 1, mode: FillMode = .plain,
-        canvas: CanvasSize? = nil, mirrorAxis: Float? = nil, order: SpriteOrder? = nil, grid: GridPoint? = nil
+        canvas: CanvasSize? = nil, mirrorAxis: Float? = nil, order: SpriteOrder? = nil, grid: GridPoint? = nil,
+        space: Space = .world
     ) {
         self.init(
             rect: rect, stack: layers.map { .layer($0) }, tint: tint, alpha: alpha, mode: mode, canvas: canvas,
-            mirrorAxis: mirrorAxis, order: order, grid: grid)
+            mirrorAxis: mirrorAxis, order: order, grid: grid, space: space)
     }
 
     /// Calls `body` with the three numbers of the grid point, named as a fault and a scene file's path name
@@ -452,6 +469,8 @@ public struct Sprite: Sendable, Hashable {
         try eachGridValue { (name, value) throws(SpriteFault) in
             guard value.isFinite else { throw .valueNotFinite(name) }
         }
+        // The grid is the world's: a sprite in view points stands on no tile.
+        guard space == .world || grid == nil else { throw .gridInScreenSpace }
         if let canvas {
             guard canvas.width > 0, canvas.height > 0 else { throw .canvasNotPositive }
         }
@@ -486,11 +505,18 @@ public struct FrameDescription: Sendable, Hashable {
     /// The ground, tile by tile, on the frame's projection (E-TILE-1). A later tile on the same lattice point
     /// overwrites an earlier one. A frame without tiles takes no step of the tile path.
     public var tiles: [Tile]
+    /// Where the world is on screen (E-CAM-1). `nil` is a frame in target pixels: nothing of it goes through a
+    /// camera. With one, the frame's tiles, quads and sprites are in world units and are drawn at
+    /// `(translation + world * scale) * pixelsPerPoint`; a sprite in `Sprite.Space.screen` is in view points.
+    /// The frame draws the camera it is given: a camera at rest is written as `camera.settled()`, and nothing
+    /// is rounded for one in motion (E-CAM-5).
+    public var camera: Camera?
 
     public init(
         clearColor: RGBA8 = .clear, quads: [Quad] = [], sprites: [Sprite] = [], projection: GridProjection? = nil,
-        tiles: [Tile] = []
+        tiles: [Tile] = [], camera: Camera? = nil
     ) {
+        self.camera = camera
         self.clearColor = clearColor
         self.quads = quads
         self.sprites = sprites

@@ -15,7 +15,9 @@ intensity, tint, alpha and fill modes, all through the one premultiplied blend s
 (turned about a pivot, or one cell of a sheet) and a sprite a canvas and a mirror axis. Since HE-35 the harness
 converts a pinned art export into the oracle tier of the corpus, vendored under `Tests/` (D21 amendment). Since
 HE-7 a frame holds the ground as tiles on its grid projection: opaque, clipped by the tile outline, with shared
-vertices, a per-tile overlay, dim and desaturation, and a crossfade between two fills.
+vertices, a per-tile overlay, dim and desaturation, and a crossfade between two fills. Since HE-8 a frame may be
+in world units under a camera: one scale, one translation and the display's pixels per point, with an exact
+inverse, one snapping rule and sprites in screen space.
 
 ## Invariants
 
@@ -138,7 +140,7 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   `GridBounds` whose `tileBounds` (outline, raised by `GridPadding.maxHeight`, widened by the overhang) intersect
   a `WorldRect`, edges included, as one run of `i` per row (`GridRange`). The runs are found by binary search on
   that predicate itself, which is monotone along a row under rounding; the inverse only bounds the rows
-  (E-GRID-4). The engine has no camera type: a camera is the world rectangle the screen shows.
+  (E-GRID-4). To the grid a camera is the world rectangle the screen shows (`Camera.visibleWorld`, HE-8).
   A frame may carry one projection (`FrameDescription.projection`) and a sprite a grid point (`Sprite.grid`).
   Such a sprite's `rect` is relative to the point: `FramePlan` moves it by `GridProjection.placed(_:at:)`, the
   one place a grid point becomes target pixels (the sum in `Double`, narrowed once), before anything else reads
@@ -147,6 +149,26 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   (`gridWithoutProjection`), and so is a rectangle the move takes past a `Float` (`rectNotFinite`). A frame
   whose sprites have no grid point takes none of these steps, with a projection or without (E-GRID-6); placing
   and resolving a depth allocate nothing.
+- **`Camera.swift`** (HE-8): `Camera`, where the world is on screen, as a pure value: `scale` (view points per
+  world unit), `translation` (where the world's origin is in the view, a `ViewPoint`: points from the view's
+  top-left corner, y down) and `pixelsPerPoint` (the display scale). `view = translation + world * scale` and
+  `pixel = view * pixelsPerPoint`. Every stored value is a `let` and the initialiser refuses numbers that are
+  not finite and a scale, a display scale or their product nothing maps back through (`invalidCamera`, a
+  `CameraFault`), so a camera that exists has an inverse: `viewPoint(of:)` and `worldPoint(at:)` round-trip in
+  `Double` (E-CAM-1), `matrix` is the 3x3 affine, and `visibleWorld(width:height:)` is the `WorldRect` culling
+  is handed. `Camera(fitScale:fitPosition:zoom:pan:pixelsPerPoint:)` is the composition a host's camera state
+  has (`scale = fitScale * zoom`, `translation = fitPosition + pan`, the offset in points and after the scale)
+  and `zoomed(by:about:)` a pinch about its centroid folded into the translation (E-CAM-2; the consumer's
+  formulas are written out in the test, from the ticket's Decision). The camera holds no range, no clamp and
+  no time: those are the host's. **Snapping is one rule** (E-CAM-5, pitfall 2.5): `Camera.whole`, the nearest
+  whole device pixel with a half going up, which unlike rounding away from zero commutes with a shift by whole
+  pixels. `settled()` is the camera with its translation on a whole device pixel, what a camera at rest is
+  drawn with (E-QUAL-5); `snapped(_:)` is the nearest point of the device-pixel grid in world space, where a
+  sprite that stands still puts its origin, so that all of them have the camera's sub-pixel phase while it moves
+  and land on whole pixels when it settles. Nothing else rounds: the frame plan draws the camera and the
+  rectangles it is given, so whatever moves stays fractional (E-QUAL-6), and the host eases to `settled()`.
+  A sprite that follows the camera is placed from the camera the frame is drawn with, in `Double` through a
+  grid point: a rectangle of `Float`s holds a world position to about 1e-4 pt and no better.
 - **`PartMotion.swift`**: `PartMotion`, how a part moves, as pure maths from an `EngineTime` to a pose: `spin`
   (`speed * t`, the one product, so exact, E-XF-2), `sway` (`amplitude * sin(2π(t / period + phase))`, the time
   wrapped into the period first, E-XF-3) and `frames` (a flipbook's column, `EngineTime.frameIndex` at
@@ -653,8 +675,14 @@ Inside `HearthHarness`:
   relative to that point.
   `SpriteFault` (`rectNotFinite`, `valueNotFinite`, `duplicateSlot`, `unknownSlot`, `canvasNotPositive`,
   `cellOutOfRange`, `sheetNotDivisible`, `sheetTrimmed`, `positionNotFinite`, `duplicateOrder`, `rowOutOfRange`,
-  `sheetRowsNotDivisible`, `gridWithoutProjection`, `depthWithoutGrid`) says what `EngineError.invalidSprite`
-  refused.
+  `sheetRowsNotDivisible`, `gridWithoutProjection`, `depthWithoutGrid`, `gridInScreenSpace`) says what
+  `EngineError.invalidSprite` refused. `Sprite.space` (`Sprite.Space`: `.world`, the default, or `.screen`)
+  says which space `rect` is in under the frame's camera.
+- `Camera` (`scale`, `translation`, `pixelsPerPoint`; `init(scale:translation:pixelsPerPoint:)`,
+  `init(fitScale:fitPosition:zoom:pan:pixelsPerPoint:)`; `viewPoint(of:)`, `worldPoint(at:)`,
+  `visibleWorld(width:height:)`, `matrix`, `zoomed(by:about:)`, `settled()`, `snapped(_:)`) with `ViewPoint`
+  and `CameraFault` (`valueNotFinite`, `notInvertible`). `FrameDescription.camera` (`Camera?`): `nil` is a
+  frame in target pixels.
 - `SpriteRig` (`rect`, `columns`, `rows`, `column`, `row`, `layers` of `SpriteRig.Layer` (`sheet`, `kind`,
   `alpha`), `canvas`, `mirrorAxis`, `tint`, `alpha`, `mode`, `order`) and its `sprite`.
 - `PartMotion`: `.spin(degreesPerSecond:)`, `.sway(amplitudeDegrees:period:phase:)`, `.frames(count:period:)`;
@@ -690,7 +718,8 @@ Inside `HearthHarness`:
   `invalidQuad`, `opaqueAfterBlended`, `textureTooLarge`, `gpuFailure`, `malformedContainer`, `texturePageTooLarge`,
   `textureOverBudget`, `missingRegion`, `textureDescriptorRefused`, `unreadableAsset`, `unsupportedTextureEncoding`,
   `invalidSceneFile(path:reason:)`, `unsupportedSceneVersion`, `invalidSprite(index:_:)`,
-  `idMapOverflow(drawables:limit:)`, `invalidGrid(_:)`, `framesInFlight(limit:)`, `invalidTile(index:_:)`. Every throwing function is `throws(EngineError)`.
+  `idMapOverflow(drawables:limit:)`, `invalidGrid(_:)`, `framesInFlight(limit:)`, `invalidTile(index:_:)`,
+  `invalidCamera(_:)`. Every throwing function is `throws(EngineError)`.
 
 At `package` access, for the harness and not for a consumer (HE-27): `DrawList`, `IDColor`, `FrameCapture` and
 `OffscreenRenderer.capture(_:target:options:)` with `OffscreenRenderer.init(device:restrictions:textureBudget:idMap:)`,

@@ -36,9 +36,12 @@ public enum SpriteFault: Error, Sendable, Equatable, CustomStringConvertible {
     /// The sprite's order key leaves its depth to the grid, and the sprite has no grid point or the frame no
     /// projection (E-GRID-5).
     case depthWithoutGrid
+    /// The sprite is in screen space and has a grid point: the grid is the world's (E-CAM-4).
+    case gridInScreenSpace
 
     public var description: String {
         switch self {
+        case .gridInScreenSpace: "it is in screen space and has a grid point"
         case .gridWithoutProjection: "it has a grid point and the frame has no projection"
         case .depthWithoutGrid: "its order key has no depth, and it has no grid point or the frame no projection"
         case .rectNotFinite: "its rectangle is not finite"
@@ -111,9 +114,13 @@ public enum EngineError: Error, Sendable, Equatable, CustomStringConvertible {
     /// The tile at this index of the frame cannot be drawn: no projection or one whose outline is not four
     /// vertices, a value that is not finite, a vertex past a `Float`, a trimmed fill (E-TILE-1..5).
     case invalidTile(index: Int, TileFault)
+    /// A camera that cannot exist: a value that is not finite, or a scale nothing maps back through (E-CAM-1).
+    case invalidCamera(CameraFault)
 
     public var description: String {
         switch self {
+        case .invalidCamera(let fault):
+            "invalid camera: \(fault)"
         case .invalidTile(let index, let fault):
             "tile \(index): \(fault)"
         case .framesInFlight(let limit):
