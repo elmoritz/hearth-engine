@@ -166,7 +166,10 @@ no longer those bytes in the checkout (the answer is to stage and upload again, 
 when the URLs do not fill exactly the staged fields. `stage` refuses a changed reference without its `diff`, and a
 `diff` that is not the difference of the two images (HE-86): the manifest names the file
 `ReferenceStore.writeBaseDiff` left (`<stem>.at-base.diff.png`), and the old view it wrote with it records that
-map's hash and the candidate's. A `diff` named for a new or unchanged reference is refused.
+map's hash and the candidate's. A `diff` named for a new or unchanged reference is refused. A reference whose size
+changed cannot be staged: two sizes have no difference map (`writeBaseDiff` throws `sizeMismatch` and writes
+nothing), so its old view records none and `stage` refuses the entry. Before HE-86 any PNG stood in as its `diff`;
+that path is closed, and what the owner is shown for two sizes is the owner's to decide when a ticket first needs it.
 The URLs file is bound to the staging its uploads came from (HE-87): the report names a staging run
 (`staging_run`, the hash of what was laid out, so staging the same bytes again is the same run), and the URLs file
 is `{"staging_run": "<the report's>", "<row id>": {"<row field>": "<URL>"}}`. Whoever uploads copies the run from
