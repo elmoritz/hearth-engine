@@ -199,7 +199,8 @@ public struct IntendedReport: Sendable, Equatable {
     }
 
     public struct Drawable: Sendable, Equatable {
-        /// `quad:<index>` or `sprite:<index>`: its place in the description, stable under a change of draw order.
+        /// `tile:<index>`, `quad:<index>` or `sprite:<index>`: its place in the description, stable under a
+        /// change of draw order.
         public var id: String
         /// Its id in the id map: its place in draw order plus 1.
         public var mapId: Int
@@ -216,7 +217,8 @@ public struct IntendedReport: Sendable, Equatable {
         public var layers: [Layer]
         /// Where the sprite stands on the frame's grid; nil for a quad and for a sprite placed in world points.
         /// With a grid point `rect` is relative to it, as the description holds it; `bounds` and every draw's
-        /// quad are where it is drawn.
+        /// quad are where it is drawn. A tile's is its lattice point at height 0, and its `rect` the box of the
+        /// tile outline relative to that point.
         public var grid: GridPoint?
 
         public var culled: Bool { culledReason != nil }
@@ -306,6 +308,7 @@ public struct IntendedReport: Sendable, Equatable {
                 switch drawable.source {
                 case .quad(let index): "quad:\(index)"
                 case .sprite(let index): "sprite:\(index)"
+                case .tile(let index): "tile:\(index)"
                 }
             let bounds = Bounds(of: layers.compactMap { $0.draw?.quad }.flatMap { $0 })
             drawables.append(Drawable(

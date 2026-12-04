@@ -1,7 +1,7 @@
 {
   "format": "hearth-scene",
   "layers": [],
-  "version": 6,
+  "version": 7,
   "views": [
     {
       "frame": {
@@ -95,7 +95,8 @@
             ],
             "tint": [255, 255, 255, 255]
           }
-        ]
+        ],
+        "tiles": []
       },
       "name": "main",
       "target": {"format": "rgba8Unorm", "height": 84, "width": 192}

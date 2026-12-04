@@ -473,22 +473,29 @@ public struct Sprite: Sendable, Hashable {
 /// Everything one frame draws: an immutable value with no closures and no GPU objects (invariant 2), so it can
 /// cross threads and be serialised (E-API-2). Quads are drawn in order: every opaque quad before every blended one
 /// (E-PASS-3); a later opaque quad overwrites an earlier one. Sprites are drawn after every quad, in order, each
-/// one's layers bottom first.
+/// one's layers bottom first. Tiles are the ground under all of it: every tile's ground is drawn before the first
+/// quad, and the tiles' crossfade targets and overlays after the last opaque quad, before anything else blended.
 public struct FrameDescription: Sendable, Hashable {
     public var clearColor: RGBA8
     public var quads: [Quad]
     public var sprites: [Sprite]
-    /// The grid the frame's sprites may stand on (D12): what places a sprite with a `grid` point and gives a
-    /// key without a depth its depth. `nil` is a frame in world points only, which reaches no grid code (E-GRID-6).
+    /// The grid the frame's tiles lie on and its sprites may stand on (D12): what gives a tile its outline,
+    /// places a sprite with a `grid` point and gives a key without a depth its depth. `nil` is a frame in world
+    /// points only, which reaches no grid code (E-GRID-6).
     public var projection: GridProjection?
+    /// The ground, tile by tile, on the frame's projection (E-TILE-1). A later tile on the same lattice point
+    /// overwrites an earlier one. A frame without tiles takes no step of the tile path.
+    public var tiles: [Tile]
 
     public init(
-        clearColor: RGBA8 = .clear, quads: [Quad] = [], sprites: [Sprite] = [], projection: GridProjection? = nil
+        clearColor: RGBA8 = .clear, quads: [Quad] = [], sprites: [Sprite] = [], projection: GridProjection? = nil,
+        tiles: [Tile] = []
     ) {
         self.clearColor = clearColor
         self.quads = quads
         self.sprites = sprites
         self.projection = projection
+        self.tiles = tiles
     }
 }
 
@@ -547,6 +554,10 @@ public struct RenderOptions: Sendable, Hashable {
         /// A sprite with a grid point is drawn where the projection puts it (E-GRID-3). Off only in that test's
         /// control, where its rectangle is taken as world points.
         var gridPlacement = true
+        /// A tile's vertices are its lattice point plus the outline's, through the one transform, so neighbours
+        /// share them bit for bit (E-TILE-2, D7). Off only in the controls of the tile tests, where each tile
+        /// snaps its own anchor and its own edges to whole pixels, as a tile map of rectangles does.
+        var sharedTileVertices = true
         /// In a capture, draw `i` writes the id of draw `i + idShift` (E-RPT-8). Not 0 only in the control of
         /// "the id map names the drawable the image shows": every id stays in the legend, on the wrong pixels.
         var idShift = 0

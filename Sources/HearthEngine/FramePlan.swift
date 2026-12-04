@@ -85,6 +85,60 @@ struct FramePlan {
         var bottomLeft: SIMD2<Float>
         var bottomRight: SIMD2<Float>
         var uv: SIMD4<Float>
+        /// Whether the uv rectangle lies over the bounding box of the four corners instead of on the corners
+        /// themselves: a tile, whose art is screen-aligned while its outline is not (D6). A vertex then takes its
+        /// uv from where it is in that box.
+        var boxed = false
+    }
+
+    /// The four vertices of a tile as they are rasterised, in the outline's order, and the box around them: the
+    /// rectangle the tile's fills are laid over.
+    struct Corners: Equatable {
+        var first: SIMD2<Float>
+        var second: SIMD2<Float>
+        var third: SIMD2<Float>
+        var fourth: SIMD2<Float>
+
+        var box: PixelRect {
+            let low = pointwiseMin(pointwiseMin(first, second), pointwiseMin(third, fourth))
+            let high = pointwiseMax(pointwiseMax(first, second), pointwiseMax(third, fourth))
+            return PixelRect(x: low.x, y: low.y, width: high.x - low.x, height: high.y - low.y)
+        }
+
+        var isFinite: Bool {
+            func finite(_ point: SIMD2<Float>) -> Bool { point.x.isFinite && point.y.isFinite }
+            return finite(first) && finite(second) && finite(third) && finite(fourth)
+        }
+    }
+
+    /// Where `tile` of `projection` is drawn (E-TILE-1). A vertex is the tile's lattice point plus the outline's
+    /// through `GridProjection.tileVertex`, narrowed once: the vertices two tiles share are the same `Float`s,
+    /// so the rasteriser gives every pixel between them to exactly one (D7, E-GRID-2). `projection.outline` has
+    /// four vertices. With `shared` off (the tile tests' control) each tile snaps its own anchor and its own
+    /// edges to whole pixels, and neighbours no longer agree.
+    static func corners(of tile: LatticePoint, on projection: GridProjection, shared: Bool = true) -> Corners {
+        func vertex(_ index: Int) -> SIMD2<Float> {
+            let offset = projection.outline[index]
+            guard shared else {
+                let anchor = projection.worldPoint(of: tile)
+                let x = Double(offset.i) * projection.i.x + Double(offset.j) * projection.j.x
+                let y = Double(offset.i) * projection.i.y + Double(offset.j) * projection.j.y
+                return SIMD2(Float(anchor.x.rounded() + x.rounded()), Float(anchor.y.rounded() + y.rounded()))
+            }
+            let world = projection.tileVertex(tile, offset)
+            return SIMD2(Float(world.x), Float(world.y))
+        }
+        return Corners(first: vertex(0), second: vertex(1), third: vertex(2), fourth: vertex(3))
+    }
+
+    /// How every layer of `tile` is shaded (E-TILE-4): toward its luminance by `desaturate`, its light times
+    /// `1 - dim`, alpha kept. Both clamp to `0...1`; with both 0 it is the identity, bit for bit.
+    static func shading(of tile: Tile) -> Shading {
+        var shading = Shading.identity
+        shading.desaturate = Sprite.unit(tile.desaturate)
+        let light = 1 - Sprite.unit(tile.dim)
+        shading.multiplier = SIMD4(light, light, light, 1)
+        return shading
     }
 
     /// One instanced draw: a run of draws of one blend whose textures fit the bound set (D15).
@@ -121,6 +175,7 @@ struct FramePlan {
         static let silhouette: UInt8 = 4
         static let glow: UInt8 = 8
         static let textured: UInt8 = 16
+        static let boxed: UInt8 = 32
 
         var topLeft: SIMD2<Float>
         var topRight: SIMD2<Float>
@@ -153,6 +208,7 @@ struct FramePlan {
             desaturate = draw.shading.desaturate
             if draw.shading.silhouette { flags |= Instance.silhouette }
             if draw.shading.glow { flags |= Instance.glow }
+            if place.boxed { flags |= Instance.boxed }
             switch draw.source {
             case .color(let value):
                 color = ColorPipeline.sceneColor(value)
@@ -222,6 +278,9 @@ struct FramePlan {
         var quads: [Outcome] = []
         /// One list per entry of `FramePlan.sprites`, one outcome per layer `Sprite.eachLayer` visits.
         var sprites: [[Outcome]] = []
+        /// One list per tile of the description, in its order: the ground, then the crossfade target and the
+        /// overlay of a tile that has them.
+        var tiles: [[Outcome]] = []
     }
 
     /// The recording, for a plan built with `recording: true`.
@@ -258,8 +317,38 @@ struct FramePlan {
         for sprite in frame.sprites {
             capacity += sprite.stack.count + sprite.inserts.count
         }
+        for tile in frame.tiles {
+            capacity += 1 + (tile.crossfade == nil ? 0 : 1) + (tile.overlay == nil ? 0 : 1)
+        }
         draws.reserveCapacity(capacity)
         places.reserveCapacity(capacity)
+        // The ground first: every tile's opaque fill, in the order given, each on the four vertices of its
+        // outline (E-TILE-1). A frame without tiles takes no step of this.
+        var tileCorners = [Corners]()
+        if !frame.tiles.isEmpty {
+            guard let projection = frame.projection else { throw .invalidTile(index: 0, .withoutProjection) }
+            guard projection.outline.count == 4 else {
+                throw .invalidTile(index: 0, .outlineNotQuadrilateral(vertices: projection.outline.count))
+            }
+            tileCorners.reserveCapacity(frame.tiles.count)
+            for (index, tile) in frame.tiles.enumerated() {
+                do throws(TileFault) {
+                    try tile.check()
+                } catch {
+                    throw .invalidTile(index: index, error)
+                }
+                let corners = FramePlan.corners(of: tile.at, on: projection, shared: options.controls.sharedTileVertices)
+                // Finite numbers can still project past the largest Float.
+                guard corners.isFinite else { throw .invalidTile(index: index, .positionNotFinite) }
+                tileCorners.append(corners)
+                let style = Style(blend: .opaque, shading: FramePlan.shading(of: tile), corners: corners, tile: index)
+                try append(tile.fill, corners.box, style, options)
+                trace?.tiles.append([outcome])
+            }
+        }
+        // What the tiles blend over their ground follows the last opaque quad, so that every opaque draw of the
+        // frame still comes before every blended one (E-PASS-3).
+        var tileLayersPending = !frame.tiles.isEmpty
         var blended = false
         for (index, quad) in frame.quads.enumerated() {
             let rect = quad.rect
@@ -271,6 +360,10 @@ struct FramePlan {
                 throw .opaqueAfterBlended(index: index)
             }
             blended = blended || quad.blend != .opaque
+            if blended && tileLayersPending {
+                tileLayersPending = false
+                try appendTileLayers(frame.tiles, tileCorners, options)
+            }
             guard rect.width > 0, rect.height > 0 else {
                 mark(quad.fill)
                 trace?.quads.append(.absent(.noArea))
@@ -278,6 +371,9 @@ struct FramePlan {
             }
             try append(quad.fill, rect, Style(blend: quad.blend, shading: .identity), options)
             trace?.quads.append(outcome)
+        }
+        if tileLayersPending {
+            try appendTileLayers(frame.tiles, tileCorners, options)
         }
         // Sprites after every quad, each one's layers bottom first, all through the one blend state: a glow is
         // the same pipeline writing alpha 0 (E-BLEND-2).
@@ -427,12 +523,44 @@ struct FramePlan {
     }
 
     /// How a fill is written, whatever it turns out to draw: its blend and its shading, and for a sprite's layer
-    /// where its rest rectangle goes and which cell of its texture it shows. A quad has neither.
+    /// where its rest rectangle goes and which cell of its texture it shows. A quad has neither. A tile's fill
+    /// has the tile's four corners, which it is drawn on in place of its rectangle's, and the tile's index to
+    /// name when the fill is refused.
     private struct Style {
         var blend: Quad.Blend
         var shading: Shading
         var transform: SpriteTransform?
         var cell: Cell?
+        var corners: Corners?
+        var tile: Int?
+    }
+
+    /// What the tiles blend over their ground, tile by tile in the order given: the crossfade target at its
+    /// progress (E-TILE-5), then the overlay (E-TILE-4), each on the corners its ground was drawn on. A target
+    /// at progress 0 is absent: no draw, its texture still in use.
+    private mutating func appendTileLayers(
+        _ tiles: [Tile], _ corners: [Corners], _ options: RenderOptions
+    ) throws(EngineError) {
+        for (index, tile) in tiles.enumerated() {
+            let style = Style(
+                blend: .premultipliedOver, shading: FramePlan.shading(of: tile), corners: corners[index], tile: index)
+            if let crossfade = tile.crossfade {
+                let progress = tile.progress
+                if progress > 0 {
+                    var fading = style
+                    fading.shading.multiplier *= progress
+                    try append(crossfade.to, corners[index].box, fading, options)
+                } else {
+                    mark(crossfade.to)
+                    outcome = .absent(.faded)
+                }
+                trace?.tiles[index].append(outcome)
+            }
+            if let overlay = tile.overlay {
+                try append(overlay, corners[index].box, style, options)
+                trace?.tiles[index].append(outcome)
+            }
+        }
     }
 
     /// Records that the frame names `fill`'s texture, for a fill that draws nothing: the one lookup of its id.
@@ -474,6 +602,10 @@ struct FramePlan {
 
     /// What of `region` a draw shows: all of it, or the cell its layer's pose names.
     private func shown(of region: TextureRegion, _ style: Style) throws(EngineError) -> TextureRegion {
+        // A tile's fill is laid over the tile's whole box: a trimmed region holds only part of its canvas.
+        if let tile = style.tile, region.trim != nil {
+            throw .invalidTile(index: tile, .regionTrimmed)
+        }
         guard let cell = style.cell else { return region }
         do throws(SpriteFault) {
             return try FramePlan.cell(column: cell.column, of: cell.count, row: cell.row, of: cell.rows, in: region)
@@ -542,7 +674,7 @@ struct FramePlan {
         draws.append(Draw(source: .color(color), blend: style.blend, shading: style.shading))
         appendQuad(
             left: rect.x, top: rect.y, right: rect.x + rect.width, bottom: rect.y + rect.height, uv: SIMD4(0, 0, 1, 1),
-            style.transform)
+            style)
     }
 
     private mutating func append(
@@ -557,19 +689,27 @@ struct FramePlan {
         draws.append(Draw(source: .texture(slot: slot, geometry.draw), blend: style.blend, shading: style.shading))
         appendQuad(
             left: geometry.left, top: geometry.top, right: geometry.right, bottom: geometry.bottom, uv: geometry.uv,
-            style.transform)
+            style)
     }
 
-    /// The place of the draw just appended: the rectangle's corners, moved by `transform` when there is one. The
-    /// uv stay with their corners, so a turned or mirrored layer shows the same texels, elsewhere.
+    /// The place of the draw just appended: the rectangle's corners, moved by the style's transform when there
+    /// is one. The uv stay with their corners, so a turned or mirrored layer shows the same texels, elsewhere.
+    /// A tile's draw lands on the tile's corners instead, around its outline (the diagonal the two triangles
+    /// share runs from the second vertex to the fourth), with the uv rectangle over their box.
     private mutating func appendQuad(
-        left: Float, top: Float, right: Float, bottom: Float, uv: SIMD4<Float>, _ transform: SpriteTransform?
+        left: Float, top: Float, right: Float, bottom: Float, uv: SIMD4<Float>, _ style: Style
     ) {
+        if let corners = style.corners {
+            places.append(Placement(
+                topLeft: corners.first, topRight: corners.second, bottomLeft: corners.fourth, bottomRight: corners.third,
+                uv: uv, boxed: true))
+            return
+        }
         var topLeft = SIMD2(left, top)
         var topRight = SIMD2(right, top)
         var bottomLeft = SIMD2(left, bottom)
         var bottomRight = SIMD2(right, bottom)
-        if let transform {
+        if let transform = style.transform {
             topLeft = transform.apply(topLeft)
             topRight = transform.apply(topRight)
             bottomLeft = transform.apply(bottomLeft)

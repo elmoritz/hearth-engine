@@ -252,7 +252,13 @@ public struct GridProjection: Sendable, Hashable {
     /// the outline's, added as integers and then projected, so two tiles that share a vertex compute it from the
     /// same integers and get the same bits (E-GRID-2, D7). The sum wraps at the ends of `Int` and never traps.
     public func tileOutline(_ tile: LatticePoint) -> [WorldPoint] {
-        outline.map { worldPoint(of: LatticePoint(i: tile.i &+ $0.i, j: tile.j &+ $0.j)) }
+        outline.map { tileVertex(tile, $0) }
+    }
+
+    /// One vertex of `tile`'s outline: the one sum and the one transform `tileOutline` is made of, for a caller
+    /// that wants no array (a frame's tiles).
+    func tileVertex(_ tile: LatticePoint, _ vertex: LatticePoint) -> WorldPoint {
+        worldPoint(of: LatticePoint(i: tile.i &+ vertex.i, j: tile.j &+ vertex.j))
     }
 
     /// `rect` moved by where `point` is: the rectangle of a sprite placed at a grid position (E-GRID-3). The one

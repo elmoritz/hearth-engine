@@ -79,10 +79,23 @@ import Testing
     /// holds spelled as it was. A frame of version 1 or 2 gains its empty list of sprites after its quads; a
     /// sprite of version 3 gains what version 4 says of it: no canvas, no mirror axis, every layer at rest.
     static func asCurrent(_ text: String, from version: Int) -> String {
-        // Whatever the version, a frame gains what version 6 says of it, no projection, after its clear colour,
+        // Whatever the version, a frame gains what version 7 says of it: no tiles, after its sprites.
+        asVersion6(text, from: version).split(separator: "\n", omittingEmptySubsequences: false)
+            .map { line -> String in
+                line == "        ]" || line == "        \"sprites\": []" ? line + ",\n        \"tiles\": []" : String(line)
+            }
+            .joined(separator: "\n")
+    }
+
+    /// `asCurrent` up to what version 6 said, under the current version's number.
+    static func asVersion6(_ text: String, from version: Int) -> String {
+        // A frame of version 5 or earlier gains what version 6 says of it, no projection, after its clear colour,
         // and a sprite no grid point, after its canvas.
         asVersion5(text, from: version).split(separator: "\n", omittingEmptySubsequences: false)
             .map { line -> String in
+                if version >= 6 {
+                    return String(line)
+                }
                 let indent = String(line.prefix { $0 == " " })
                 let content = line.dropFirst(indent.count)
                 if content.hasPrefix("\"clearColor\": ") {
@@ -101,7 +114,7 @@ import Testing
         return text.replacingOccurrences(of: "\"version\": \(version),", with: "\"version\": \(SceneFile.version),")
             .split(separator: "\n", omittingEmptySubsequences: false)
             .map { line -> String in
-                if version == 5 {
+                if version >= 5 {
                     return String(line)
                 }
                 if version < 3 {
@@ -564,7 +577,7 @@ import Testing
             #expect(try Self.encode(decoded) == bytes)
         }
         #expect(String(decoding: try Self.encode(SceneFile()), as: UTF8.self)
-            == "{\n  \"format\": \"hearth-scene\",\n  \"layers\": [],\n  \"version\": 6,\n  \"views\": []\n}\n")
+            == "{\n  \"format\": \"hearth-scene\",\n  \"layers\": [],\n  \"version\": 7,\n  \"views\": []\n}\n")
     }
 
     @Test func `E-SER-1 1000 seeded corruptions throw a typed error or decode`() throws {
@@ -780,8 +793,13 @@ import Testing
         let bytes = try Self.fixture(version: 6)
         let scene = try Self.decode(bytes)
         #expect(scene == Self.fixtureSceneV6)
-        #expect(String(decoding: try Self.encode(scene), as: UTF8.self) == String(decoding: bytes, as: UTF8.self))
-        #expect(try Self.encode(Self.fixtureSceneV6) == bytes)
+        // Written back as the current version, with everything version 6 holds spelled the same way.
+        let current = Self.asCurrent(String(decoding: bytes, as: UTF8.self), from: 6)
+        #expect(String(decoding: try Self.encode(scene), as: UTF8.self) == current)
+        #expect(String(decoding: try Self.encode(Self.fixtureSceneV6), as: UTF8.self) == current)
+        #expect(try Self.decode(current) == scene)
+        // A frame of version 6 has no tiles.
+        #expect(scene.views.allSatisfy { $0.frame.tiles.isEmpty })
         let frame = try #require(scene.view(named: "main")).frame
         #expect(frame.projection == (try CorpusProjection.diamond48x28.grid(origin: WorldPoint(x: 100, y: 50.5))))
         #expect(frame.projection?.outline == GridProjection.parallelogram)
@@ -801,6 +819,176 @@ import Testing
         for (index, expected) in known.enumerated() {
             #expect(try Self.decode(try Self.fixture(version: index + 1)) == expected, "version \(index + 1)")
         }
+    }
+
+    /// The version 7 fixture: version 6's scene with two tiles on its diamond, a plain one and one with a
+    /// crossfade, an overlay, a desaturation and a dim.
+    static let fixtureSceneV7: SceneFile = {
+        var scene = fixtureSceneV6
+        scene.views[0].frame.tiles = [
+            Tile(at: LatticePoint(i: 0, j: 0), fill: .color(RGBA8(128, 128, 128, 255))),
+            Tile(
+                at: LatticePoint(i: 1, j: -2), fill: .region("sheet", "cell0", .linear),
+                crossfade: Tile.Crossfade(to: .texture("flat/red-half"), progress: 0.5), overlay: .color(RGBA8(0, 0, 64, 64)),
+                desaturate: 0.25, dim: 0.75),
+        ]
+        return scene
+    }()
+
+    @Test func `E-SER-2 the version 7 fixture decodes and versions 1 to 6 read as they did`() throws {
+        let bytes = try Self.fixture(version: 7)
+        let scene = try Self.decode(bytes)
+        #expect(scene == Self.fixtureSceneV7)
+        #expect(String(decoding: try Self.encode(scene), as: UTF8.self) == String(decoding: bytes, as: UTF8.self))
+        #expect(try Self.encode(Self.fixtureSceneV7) == bytes)
+        let frame = try #require(scene.view(named: "main")).frame
+        #expect(frame.tiles.map(\.at) == [LatticePoint(i: 0, j: 0), LatticePoint(i: 1, j: -2)])
+        #expect(frame.tiles[0] == Tile(at: LatticePoint(i: 0, j: 0), fill: .color(RGBA8(128, 128, 128, 255))))
+        #expect(frame.tiles[0].crossfade == nil && frame.tiles[0].overlay == nil && frame.tiles[0].desaturate == 0 && frame.tiles[0].dim == 0)
+        #expect(frame.tiles[1].crossfade == Tile.Crossfade(to: .texture("flat/red-half"), progress: 0.5))
+        #expect(frame.tiles[1].overlay == .color(RGBA8(0, 0, 64, 64)) && frame.tiles[1].desaturate == 0.25 && frame.tiles[1].dim == 0.75)
+        #expect(frame.tiles[1].fill == .region("sheet", "cell0", .linear))
+        #expect(scene.view(named: "minimap")?.frame.tiles == [])
+        // It differs from version 6's scene in what version 7 added and in nothing else.
+        var plain = scene
+        plain.views[0].frame.tiles = []
+        #expect(plain == Self.fixtureSceneV6 && scene != Self.fixtureSceneV6)
+        // Versions 1 to 6 decode to the scenes they always did.
+        let known = [Self.fixtureScene, Self.fixtureSceneV2, Self.fixtureSceneV3, Self.fixtureSceneV4, Self.fixtureSceneV5, Self.fixtureSceneV6]
+        for (index, expected) in known.enumerated() {
+            #expect(try Self.decode(try Self.fixture(version: index + 1)) == expected, "version \(index + 1)")
+        }
+    }
+
+    static func randomTile(_ random: inout SplitMix64) -> Tile {
+        Tile(
+            at: LatticePoint(i: Int(truncatingIfNeeded: random.next()) >> Int.random(in: 0...60, using: &random), j: Int.random(in: -40...40, using: &random)),
+            fill: randomFill(&random),
+            crossfade: random.next() % 2 == 0 ? nil : Tile.Crossfade(to: randomFill(&random), progress: randomFloat(&random)),
+            overlay: random.next() % 2 == 0 ? nil : randomFill(&random), desaturate: randomFloat(&random), dim: randomFloat(&random))
+    }
+
+    static func tileBits(_ scene: SceneFile) -> [UInt32] {
+        scene.views.flatMap { $0.frame.tiles.flatMap { [$0.crossfade?.progress ?? 0, $0.desaturate, $0.dim].map(\.bitPattern) } }
+    }
+
+    @Test func `E-SER-1 tiles round-trip byte for byte`() throws {
+        var random = SplitMix64(seed: 0x5E50_0007)
+        var tiles = 0, fades = 0, overlays = 0
+        for _ in 0..<1000 {
+            var scene = Self.poseBaseScene
+            // Written as they are, with a projection or without: the refusal is the renderer's.
+            scene.views[0].frame.tiles = (0..<Int(random.next() % 5)).map { _ in Self.randomTile(&random) }
+            tiles += scene.views[0].frame.tiles.count
+            fades += scene.views[0].frame.tiles.filter { $0.crossfade != nil }.count
+            overlays += scene.views[0].frame.tiles.filter { $0.overlay != nil }.count
+            let bytes = try Self.encode(scene)
+            let decoded = try Self.decode(bytes)
+            #expect(decoded == scene)
+            #expect(try Self.encode(decoded) == bytes)
+            #expect(Self.tileBits(decoded) == Self.tileBits(scene))
+        }
+        #expect(tiles > 1500 && fades > 600 && overlays > 600)
+        // The spelling: a lattice point as a pair of integers, null for what a tile does not have.
+        var scene = Self.poseBaseScene
+        scene.views[0].frame.tiles = [
+            Tile(at: LatticePoint(i: Int.max, j: Int.min), fill: .texture("t")),
+            Tile(at: LatticePoint(i: -1, j: 2), fill: .texture("t"), crossfade: Tile.Crossfade(to: .texture("u"), progress: -0.0), overlay: .texture("v"), desaturate: 0.1, dim: 16_777_216),
+        ]
+        let text = String(decoding: try Self.encode(scene), as: UTF8.self)
+        #expect(text.contains("\"at\": [9223372036854775807, -9223372036854775808],\n            \"crossfade\": null,\n            \"desaturate\": 0,\n            \"dim\": 0,\n            \"fill\": {\"texture\": \"t\"},\n            \"overlay\": null\n"))
+        #expect(text.contains("\"crossfade\": {\n              \"progress\": -0,\n              \"to\": {\"texture\": \"u\"}\n            },\n            \"desaturate\": 0.1,\n            \"dim\": 16777216,\n"))
+        #expect(text.contains("\"overlay\": {\"texture\": \"v\"}\n"))
+        #expect(try Self.decode(text) == scene)
+        // A tile's number that is not finite cannot be written, and the path names it.
+        for bad in [Float.nan, .infinity, -.infinity] {
+            var broken = scene
+            broken.views[0].frame.tiles[1].crossfade?.progress = bad
+            #expect(Self.encodeFailure(broken) == .invalidSceneFile(path: "views[0].frame.tiles[1].crossfade.progress", reason: "not a finite number"))
+            broken = scene
+            broken.views[0].frame.tiles[1].desaturate = bad
+            #expect(Self.encodeFailure(broken) == .invalidSceneFile(path: "views[0].frame.tiles[1].desaturate", reason: "not a finite number"))
+            broken = scene
+            broken.views[0].frame.tiles[0].dim = bad
+            #expect(Self.encodeFailure(broken) == .invalidSceneFile(path: "views[0].frame.tiles[0].dim", reason: "not a finite number"))
+        }
+        // No tiles is an empty list, and still a key.
+        scene.views[0].frame.tiles = []
+        #expect(String(decoding: try Self.encode(scene), as: UTF8.self).contains("\"tiles\": []\n"))
+    }
+
+    static let tileText = "{\"at\": [1, -2], \"crossfade\": {\"progress\": 0.5, \"to\": {\"texture\": \"u\"}}, \"desaturate\": 0.25, \"dim\": 0.75, \"fill\": {\"color\": [5, 6, 7, 8]}, \"overlay\": {\"texture\": \"v\"}}"
+
+    /// `gridBase` as a version-7 file with one tile.
+    static let tileBase = gridBase.replacingOccurrences(of: "\"version\": 6", with: "\"version\": 7")
+        .replacingOccurrences(of: "}, \"name\": \"v\"", with: ", \"tiles\": [\(tileText)]}, \"name\": \"v\"")
+
+    @Test func `E-SER-2 a tile with a missing, unknown or malformed key is refused`() throws {
+        let frame = "views[0].frame", tile = "views[0].frame.tiles[0]"
+        #expect(Self.tileBase.contains(Self.tileText) && Self.tileBase.contains("\"version\": 7"))
+        var expected = try Self.decode(Self.gridBase)
+        expected.views[0].frame.tiles = [
+            Tile(
+                at: LatticePoint(i: 1, j: -2), fill: .color(RGBA8(5, 6, 7, 8)), crossfade: Tile.Crossfade(to: .texture("u"), progress: 0.5),
+                overlay: .texture("v"), desaturate: 0.25, dim: 0.75)
+        ]
+        #expect(try Self.decode(Self.tileBase) == expected)
+        func edited(_ from: String, _ to: String) -> EngineError? {
+            #expect(Self.tileText.contains(from), "\(from)")
+            return Self.failure(Self.tileBase.replacingOccurrences(of: Self.tileText, with: Self.tileText.replacingOccurrences(of: from, with: to)))
+        }
+        // Absent is said as null.
+        expected.views[0].frame.tiles[0].crossfade = nil
+        expected.views[0].frame.tiles[0].overlay = nil
+        let bare = Self.tileText.replacingOccurrences(of: "{\"progress\": 0.5, \"to\": {\"texture\": \"u\"}}", with: "null")
+            .replacingOccurrences(of: "\"overlay\": {\"texture\": \"v\"}", with: "\"overlay\": null")
+        #expect(try Self.decode(Self.tileBase.replacingOccurrences(of: Self.tileText, with: bare)) == expected)
+        // Every key, missing and unknown.
+        let pairs = [
+            ("at", "[1, -2]"), ("crossfade", "{\"progress\": 0.5, \"to\": {\"texture\": \"u\"}}"), ("desaturate", "0.25"), ("dim", "0.75"),
+            ("fill", "{\"color\": [5, 6, 7, 8]}"), ("overlay", "{\"texture\": \"v\"}"),
+        ]
+        for (key, _) in pairs {
+            let missing = "{" + pairs.filter { $0.0 != key }.map { "\"\($0.0)\": \($0.1)" }.joined(separator: ", ") + "}"
+            #expect(Self.failure(Self.tileBase.replacingOccurrences(of: Self.tileText, with: missing)) == .invalidSceneFile(path: "\(tile).\(key)", reason: "missing"), "\(key)")
+        }
+        #expect(edited("\"dim\": 0.75", "\"dim\": 0.75, \"height\": 1") == .invalidSceneFile(path: "\(tile).height", reason: "unknown key"))
+        // A lattice point is two integers.
+        for spelled in ["[1]", "[1, 2, 3]", "[]"] {
+            #expect(edited("\"at\": [1, -2]", "\"at\": \(spelled)") == .invalidSceneFile(path: "\(tile).at", reason: "expected i and j"), "\(spelled)")
+        }
+        #expect(Self.path(of: edited("\"at\": [1, -2]", "\"at\": 7")) == "\(tile).at")
+        #expect(Self.path(of: edited("\"at\": [1, -2]", "\"at\": [1.5, 2]")) == "\(tile).at[0]")
+        #expect(Self.path(of: edited("\"at\": [1, -2]", "\"at\": [1, \"2\"]")) == "\(tile).at[1]")
+        #expect(Self.path(of: edited("\"at\": [1, -2]", "\"at\": [1, 9223372036854775808]")) == "\(tile).at[1]")
+        // A crossfade is a progress and a fill, each by key.
+        #expect(edited("\"progress\": 0.5, ", "") == .invalidSceneFile(path: "\(tile).crossfade.progress", reason: "missing"))
+        #expect(edited(", \"to\": {\"texture\": \"u\"}", "") == .invalidSceneFile(path: "\(tile).crossfade.to", reason: "missing"))
+        #expect(edited("\"progress\": 0.5", "\"progress\": 0.5, \"from\": 1") == .invalidSceneFile(path: "\(tile).crossfade.from", reason: "unknown key"))
+        #expect(Self.path(of: edited("\"progress\": 0.5", "\"progress\": \"half\"")) == "\(tile).crossfade.progress")
+        #expect(Self.path(of: edited("\"progress\": 0.5", "\"progress\": 1e999")) == "\(tile).crossfade.progress")
+        #expect(Self.path(of: edited("\"to\": {\"texture\": \"u\"}", "\"to\": {\"sprite\": 1}")) == "\(tile).crossfade.to")
+        #expect(Self.path(of: edited("{\"progress\": 0.5, \"to\": {\"texture\": \"u\"}}", "7")) == "\(tile).crossfade")
+        // The numbers and the fills.
+        for key in ["desaturate", "dim"] {
+            let value = key == "dim" ? "0.75" : "0.25"
+            for spelled in ["\"1\"", "null", "[1]", "1e999", "true"] {
+                #expect(Self.path(of: edited("\"\(key)\": \(value)", "\"\(key)\": \(spelled)")) == "\(tile).\(key)", "\(key) \(spelled)")
+            }
+        }
+        #expect(Self.path(of: edited("\"fill\": {\"color\": [5, 6, 7, 8]}", "\"fill\": null")) == "\(tile).fill")
+        #expect(Self.path(of: edited("\"fill\": {\"color\": [5, 6, 7, 8]}", "\"fill\": {\"color\": [5, 6, 7]}")) == "\(tile).fill.color")
+        #expect(Self.path(of: edited("\"overlay\": {\"texture\": \"v\"}", "\"overlay\": {\"texture\": 7}")) == "\(tile).overlay.texture")
+        #expect(Self.path(of: edited("\"overlay\": {\"texture\": \"v\"}", "\"overlay\": 7")) == "\(tile).overlay")
+        // Tiles are a list, of objects.
+        #expect(Self.path(of: Self.failure(Self.tileBase.replacingOccurrences(of: "[\(Self.tileText)]", with: "{}"))) == "\(frame).tiles")
+        #expect(Self.path(of: Self.failure(Self.tileBase.replacingOccurrences(of: "[\(Self.tileText)]", with: "[7]"))) == "\(frame).tiles[0]")
+        // Version 7 always says it, if only that there are none; version 6 never does.
+        #expect(Self.failure(Self.tileBase.replacingOccurrences(of: ", \"tiles\": [\(Self.tileText)]", with: "")) == .invalidSceneFile(path: "\(frame).tiles", reason: "missing"))
+        #expect(try Self.decode(Self.tileBase.replacingOccurrences(of: "[\(Self.tileText)]", with: "[]")).views[0].frame.tiles == [])
+        let asSix = Self.tileBase.replacingOccurrences(of: "\"version\": 7", with: "\"version\": 6")
+        #expect(Self.failure(asSix) == .invalidSceneFile(path: "\(frame).tiles", reason: "unknown key"))
+        #expect(try Self.decode(Self.gridBase).views[0].frame.tiles == [])
     }
 
     static func randomDouble(_ random: inout SplitMix64) -> Double {
@@ -1385,7 +1573,7 @@ import Testing
     }
 
     @Test func `E-SER-2 a fixture exists for every supported version`() throws {
-        #expect(SceneFile.version == 6 && SceneFile.supportedVersions == 1...6)
+        #expect(SceneFile.version == 7 && SceneFile.supportedVersions == 1...7)
         #expect(SceneFile.supportedVersions.upperBound == SceneFile.version)
         for version in SceneFile.supportedVersions {
             let bytes = try Self.fixture(version: version)
@@ -1398,7 +1586,7 @@ import Testing
     }
 
     @Test func `E-SER-2 an unknown version throws unsupportedSceneVersion`() {
-        for version in [0, -1, 7, 999, Int.max, Int.min] {
+        for version in [0, -1, 8, 999, Int.max, Int.min] {
             let text = Self.base.replacingOccurrences(of: "\"version\": 1", with: "\"version\": \(version)")
             #expect(Self.failure(text) == .unsupportedSceneVersion(version))
         }
@@ -1414,13 +1602,13 @@ import Testing
     }
 
     @Test func `E-SER-2 the version is read before the body`() {
-        let newer = Self.base.replacingOccurrences(of: "\"version\": 1", with: "\"version\": 7")
+        let newer = Self.base.replacingOccurrences(of: "\"version\": 1", with: "\"version\": 8")
             .replacingOccurrences(of: "\"layers\": [{\"name\": \"a\"}]", with: "\"layers\": 7, \"tiles\": {}")
-        #expect(Self.failure(newer) == .unsupportedSceneVersion(7))
+        #expect(Self.failure(newer) == .unsupportedSceneVersion(8))
         #expect(Self.path(of: Self.failure(newer.replacingOccurrences(of: "\"hearth-scene\"", with: "\"other\""))) == "format")
         #expect(Self.failure(newer.replacingOccurrences(of: "\"format\": \"hearth-scene\", ", with: ""))
             == .invalidSceneFile(path: "format", reason: "missing"))
-        #expect(Self.failure("{\"version\": 7, \"format\": \"hearth-scene\"}") == .unsupportedSceneVersion(7))
+        #expect(Self.failure("{\"version\": 8, \"format\": \"hearth-scene\"}") == .unsupportedSceneVersion(8))
     }
 
     @Test func `E-SER-2 error descriptions name the version and the path`() {
@@ -1712,14 +1900,14 @@ import Testing
     @Test func `E-SER-4 the blend fixture is refused under an unknown version or with a colour byte out of range`() throws {
         let text = String(decoding: try Self.blendFixture(), as: UTF8.self)
         #expect(Self.failure(text) == nil)
-        for version in [0, 7] {
+        for version in [0, 8] {
             #expect(Self.failure(text.replacingOccurrences(of: "\"version\": 1,", with: "\"version\": \(version),")) == .unsupportedSceneVersion(version))
         }
         // No clamp and no wrap on read, in any version this build reads. From version 3 a frame says what its
         // sprites are; the fixture has none, so versions 3 to 5 spell it the same way. From version 6 a frame
-        // also says it has no projection.
+        // also says it has no projection, and from version 7 that it has no tiles.
         for version in SceneFile.supportedVersions {
-            let shaped = version >= 6 ? Self.asCurrent(text, from: 1) : Self.asVersion5(text, from: 1)
+            let shaped = version >= 7 ? Self.asCurrent(text, from: 1) : version == 6 ? Self.asVersion6(text, from: 1) : Self.asVersion5(text, from: 1)
             let versioned = version >= 3
                 ? shaped.replacingOccurrences(of: "\"version\": \(SceneFile.version),", with: "\"version\": \(version),")
                 : text.replacingOccurrences(of: "\"version\": 1,", with: "\"version\": \(version),")

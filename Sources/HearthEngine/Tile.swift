@@ -1,0 +1,106 @@
+/// One tile of the ground: a lattice point of the frame's `GridProjection` and what the ground shows there
+/// (E-TILE-1..5).
+///
+/// A tile is drawn as its outline and nothing else: the four vertices of `projection.tileOutline(at)`, each the
+/// tile's lattice point plus the outline's, added as integers and put through the one transform, so the vertices
+/// two tiles share have the same bits and a pixel between them belongs to exactly one (D7, E-GRID-2). The ground
+/// is opaque, blending off: there is no alpha on an edge two tiles share.
+///
+/// A fill is laid over the bounding box of the outline, screen-aligned, as a tile's art is rendered (D6): a
+/// texture's corners are the box's, and the outline cuts the tile out of it. What the art holds outside the
+/// outline is never drawn; what it holds just inside it is what the edge samples, which is why ground art is
+/// painted past the outline. Sampling stays inside the fill's region (E-TEX-3). A trimmed region has no box to lie
+/// in and is refused (`TileFault.regionTrimmed`).
+///
+/// A frame draws every tile's ground before anything else, in the order given, then its opaque quads, then each
+/// tile's crossfade target and overlay, then everything blended (E-PASS-3). Tiles need the frame's projection,
+/// and one whose outline has four vertices.
+public struct Tile: Sendable, Hashable {
+    /// The ground on its way to another texture (E-TILE-5): `to` is drawn over the ground with every channel
+    /// times `progress`, in linear light, so opaque art shows `to * progress + ground * (1 - progress)`.
+    public struct Crossfade: Sendable, Hashable {
+        public var to: Quad.Fill
+        /// Clamped to `0...1`: 0 is the ground alone and draws nothing of `to`, 1 is `to` alone. The engine
+        /// holds no time: the caller writes the progress of the frame (`EngineTime.progress(since:duration:)`).
+        /// A value that is not finite is refused (`TileFault.valueNotFinite`).
+        public var progress: Float
+
+        public init(to: Quad.Fill, progress: Float) {
+            self.to = to
+            self.progress = progress
+        }
+    }
+
+    /// The tile, named by the lattice point its outline starts from.
+    public var at: LatticePoint
+    /// The ground. Drawn opaque: its values replace what is there.
+    public var fill: Quad.Fill
+    public var crossfade: Crossfade?
+    /// A fill blended over the ground, premultiplied source over, on the tile's own outline (E-TILE-4).
+    public var overlay: Quad.Fill?
+    /// Moves every layer of the tile toward its luminance in linear light (Rec. 709 weights): 0 is the colour, 1
+    /// the luminance. Clamped to `0...1`; a value that is not finite is refused.
+    public var desaturate: Float
+    /// Scales the light of every layer of the tile by `1 - dim` and keeps alpha. Clamped to `0...1`; a value that
+    /// is not finite is refused.
+    public var dim: Float
+
+    public init(
+        at: LatticePoint, fill: Quad.Fill, crossfade: Crossfade? = nil, overlay: Quad.Fill? = nil, desaturate: Float = 0,
+        dim: Float = 0
+    ) {
+        self.at = at
+        self.fill = fill
+        self.crossfade = crossfade
+        self.overlay = overlay
+        self.desaturate = desaturate
+        self.dim = dim
+    }
+
+    /// Calls `body` with every number of this tile that must be finite, named as a fault and a scene file's path
+    /// name them. The one list of them; it allocates nothing.
+    func eachValue<Failure: Error>(_ body: (String, Float) throws(Failure) -> Void) throws(Failure) {
+        if let crossfade {
+            try body("crossfade.progress", crossfade.progress)
+        }
+        try body("desaturate", desaturate)
+        try body("dim", dim)
+    }
+
+    /// The rule on the description: finite values.
+    func check() throws(TileFault) {
+        try eachValue { (name, value) throws(TileFault) in
+            guard value.isFinite else { throw .valueNotFinite(name) }
+        }
+    }
+
+    /// How far the crossfade is, clamped to `0...1`; 0 without one.
+    var progress: Float {
+        Sprite.unit(crossfade?.progress ?? 0)
+    }
+}
+
+/// What is wrong with a tile (`EngineError.invalidTile`).
+public enum TileFault: Error, Sendable, Equatable, CustomStringConvertible {
+    /// The frame has tiles and no projection to place them with.
+    case withoutProjection
+    /// The projection's tile outline has this many vertices, and a tile is drawn as four.
+    case outlineNotQuadrilateral(vertices: Int)
+    /// A value is NaN or infinite. The text names it: `crossfade.progress`, `desaturate`, `dim`.
+    case valueNotFinite(String)
+    /// A vertex of the tile lies past the largest `Float`: every number is finite, but the lattice point and the
+    /// projection together put it there.
+    case positionNotFinite
+    /// A fill of the tile is a trimmed region: it holds part of a canvas, and a tile's fill is its whole box.
+    case regionTrimmed
+
+    public var description: String {
+        switch self {
+        case .withoutProjection: "the frame has no projection"
+        case .outlineNotQuadrilateral(let vertices): "a tile outline of \(vertices) vertices is not drawn; a tile has four"
+        case .valueNotFinite(let what): "its \(what) is not finite"
+        case .positionNotFinite: "a vertex is at a position that is not finite"
+        case .regionTrimmed: "a tile's fill cannot be a trimmed region"
+        }
+    }
+}

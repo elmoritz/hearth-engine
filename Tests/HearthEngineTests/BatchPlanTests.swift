@@ -69,7 +69,12 @@ struct BatchPlanTests {
             #expect(shader.contains("#define TEXTURE_SET_CAPACITY \(Self.K)\n"))
         #endif
         // The flags are the shader's bits.
-        #expect([Instance.linear, Instance.multiplyAlpha, Instance.silhouette, Instance.glow, Instance.textured] == [1, 2, 4, 8, 16])
+        #expect([Instance.linear, Instance.multiplyAlpha, Instance.silhouette, Instance.glow, Instance.textured, Instance.boxed] == [1, 2, 4, 8, 16, 32])
+        #if os(macOS)
+            for (name, bit) in [("linear", 1), ("multiply_alpha", 2), ("silhouette", 4), ("glow", 8), ("textured", 16), ("boxed", 32)] {
+                #expect(try Repo.read("Sources/HearthEngine/Shaders/Quad.metal").contains("constant uchar instance_\(name) = \(bit);\n"), "\(name)")
+            }
+        #endif
         // D15's layer byte and D24's mask and colour room are written 0 in every instance of every scene.
         for scene in try HarnessScene.catalogue() {
             let plan = try Self.plan(scene)

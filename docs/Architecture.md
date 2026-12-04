@@ -13,7 +13,9 @@ purges it on a memory warning. Since HE-3 the scene is composited in linear ligh
 stage (D1, decided 2026-12-04). Since HE-4 a frame also holds sprites: stacks of layers with named slots, glow,
 intensity, tint, alpha and fill modes, all through the one premultiplied blend state. Since HE-5 a layer has a pose
 (turned about a pivot, or one cell of a sheet) and a sprite a canvas and a mirror axis. Since HE-35 the harness
-converts a pinned art export into the oracle tier of the corpus, vendored under `Tests/` (D21 amendment).
+converts a pinned art export into the oracle tier of the corpus, vendored under `Tests/` (D21 amendment). Since
+HE-7 a frame holds the ground as tiles on its grid projection: opaque, clipped by the tile outline, with shared
+vertices, a per-tile overlay, dim and desaturation, and a crossfade between two fills.
 
 ## Invariants
 
@@ -79,6 +81,23 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   `Sprite.eachPlacementValue` is the one list of the numbers that must be finite, as `eachUnitValue` is for the
   clamped ones. Finite values can still place a corner past the largest `Float` (a pivot or an axis far out, times
   the canvas's scale): that is refused in the plan, where the map exists (`positionNotFinite`).
+- **`Tile.swift`** (HE-7, D7, D12): `Tile`, one tile of the ground as a value: the lattice point it lies on
+  (`at`), its ground `fill`, an optional `crossfade` (`to` and a `progress` the caller writes; the engine holds no
+  time), an optional `overlay` and the per-tile numbers `desaturate` and `dim`. `FrameDescription.tiles` is the
+  list: loose per-frame tiles, which D16 keeps beside the retained layers of #25. A tile is drawn as the four
+  vertices of `GridProjection.tileOutline(at)` and nothing else, so the vertices two tiles share are the same
+  `Float`s and the rasteriser's fill rule gives every pixel between them to exactly one: no seam and no double
+  cover at any zoom or offset (E-TILE-1, -2; pitfall 2.4). The ground is opaque, blending off, so there is no
+  alpha on an internal edge and no conflation. A fill is laid over the *bounding box* of the outline,
+  screen-aligned, as a tile's art is rendered (D6); the outline cuts the tile out of it, and sampling is clamped
+  to the fill's region as a quad's is (E-TILE-3). `Tile.check()` holds the description to finite values; the rest
+  is refused in the plan as a `TileFault` (`EngineError.invalidTile`): tiles without a projection, an outline
+  that is not four vertices (hex is a later draw path, D12), a vertex past a `Float`, a trimmed region as a fill.
+  `desaturate` and `dim` shade every layer of the tile, as `Sprite.FillMode.desaturated` does a sprite's; the
+  crossfade target is drawn over the ground with every channel times its progress, which is the mix in linear
+  light for opaque art, the ground alone at 0 (no draw) and the target alone at 1 (E-TILE-4, -5). The engine has
+  no camera: a zoom is the projection's axes scaled and an offset its origin, which is where the vertices come
+  from.
 - **`SpriteOrder.swift`** (HE-6): `SpriteOrder`, the total order key of a sprite without a box, (band, depth, id,
   part), ascending, the greater on top (E-SORT-1). `Sprite.order` is optional: sprites without a key are drawn
   first, in the order given, and a frame with no key sorts nothing; the keyed ones follow, by the key alone, each
@@ -146,7 +165,7 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   quads and the clear colour. Decode, float16 and encode are the identity on all 256 values, so an opaque draw
   reads back the bytes it was given.
 - **`SceneFile`** (`SceneFile.swift`, `SceneJSON.swift`): the scene file of D18. A scene is a list of tile layers
-  and a list of views (D24); a view is a name, a `RenderTarget` and a `FrameDescription`. Versions 1 to 6 name their
+  and a list of views (D24); a view is a name, a `RenderTarget` and a `FrameDescription`. Versions 1 to 7 name their
   layers and hold nothing else of them; their content is D16's (#25) and comes as a later version. The bytes are UTF-8
   JSON with one spelling (E-SER-3): keys sorted by UTF-8 bytes, two-space indent, a container that is empty or holds
   only scalars on one line, `Float` as Swift's shortest round-trip decimal without a trailing `.0` (and a `Double`,
@@ -177,6 +196,9 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   be `null`: the projection's depth of the grid point. These numbers are `Double`s and are written whole. A
   projection the engine would refuse is refused on read at its path, with the engine's reason. A frame of version
   5 has no `projection` key, its sprites no `grid` key, and every order key a depth.
+  Version 7 (HE-7) adds to a frame `tiles`: per tile `at` (`[i, j]`, integers read exactly), `fill`, `crossfade`
+  (`null`, or `progress` and `to`), `overlay` (`null` or a fill), `desaturate` and `dim`. A tile is written as it
+  is, on a projection or not; its numbers must be finite. A frame of version 6 has no `tiles` key and no tile.
   Names compare as `String`s (canonical equivalence) while the bytes follow
   the scalars, so `==` scenes may encode differently; one value always encodes the same. `RenderOptions` are not
   in the file: they are the replaying caller's choice. Colour bytes are read as written in every version and mean
@@ -195,6 +217,14 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   `layer` (D15's array layer), `mask` and `reserved` (D24's mask slot and per-instance colour) are written 0 and
   read by nothing. Instances are not kept: `write(to:)` packs them straight into the instance buffer. Four
   corners and not an affine: they are the `Float`s `SpriteTransform` produced, so batching moved no pixel.
+  Tiles (HE-7) are planned first: every tile's ground as one opaque draw on `FramePlan.corners(of:on:)`, the four
+  vertices of its outline narrowed once, in the order given. What the tiles blend (per tile the crossfade target,
+  then the overlay, on the corners of its ground) follows the last opaque quad, so every opaque draw of a frame
+  still precedes every blended one (E-PASS-3) and a map of any size is one instanced draw, two with overlays. A
+  tile's `Placement` is `boxed`: its uv rectangle lies over the bounding box of its four corners, and the level
+  of detail and the clamp are `geometry` of the fill's region over that box. A frame without tiles takes no
+  step of this. `RenderOptions.Controls.sharedTileVertices`, off, snaps each tile's anchor and edges to whole
+  pixels on their own: the tile map of rectangles the tile tests' controls break the guarantee with.
   `sprites` holds one `SpriteSpan` per sprite in draw order (its index in the description and the range of its
   draws): with the batches' ranges it is what a frame report needs without a device (#27, E-RPT-3). Pure; every refusal (target size, format, a quad that is not finite, a
   missing texture or region, an opaque quad after a blended one) is decided here, before a Metal call exists. The
@@ -230,8 +260,10 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   decide it. No frame path records: the outcome is a plain value the walk writes either way, and the arrays exist
   only when asked for, so E-BATCH-6's allocation and lookup probes did not move.
 - **`DrawList.swift`** (HE-27, `package`): D17's draw list as a `Sendable`, `Hashable` value, read from a recorded
-  plan beside its description: `drawables` (quads in the order given, then sprites in draw order, each with what
-  the description says of it and its layers' outcomes), `draws` (the four corners that are rasterised, blend,
+  plan beside its description: `drawables` (tiles in the order given, then quads in the order given, then sprites
+  in draw order, each with what the description says of it and its layers' outcomes; a tile is said in a
+  sprite's terms: `grid` its lattice point, `rect` the outline's box from there, `mode` its dim and
+  desaturation, its layers the ground, the crossfade target at its progress and the overlay), `draws` (the four corners that are rasterised, blend,
   batch index, the page rectangle sampled or the colour) and `batches`. Textures are named by `TextureID`, never by
   slot, and nothing of a device is in it, so it is the same value on any GPU and on none.
   `DrawList(frame:target:options:textures:)` plans against the library's pinned table and records no use (a
@@ -328,7 +360,9 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   and passes the instance index flat; the fragment function reads its `Instance` from the same buffer. One
   textured fragment function for every texture: the instance carries its slot in
   `array<texture2d<float>, 16>`, the clamp rectangle, the level, the sampling mode (both samplers bound once)
-  and whether to multiply by alpha. One function, `shade`, decides what
+  and whether to multiply by alpha. An instance flagged `boxed` (a tile, HE-7) takes each vertex's uv from where
+  the vertex is in the bounding box of its four corners, so art that is screen-aligned lies straight on an
+  outline that is not; the map is affine in the position, so both triangles agree. One function, `shade`, decides what
   a draw outputs from its source and its instance, for the solid and the textured path
   of both pass layouts, in linear light: a glow's alpha becomes 0, so the premultiplied blend adds it; a
   silhouette becomes `flat * alpha`, anything else moves toward its Rec. 709 luminance by `desaturate`; the result
@@ -475,7 +509,7 @@ Inside `HearthHarness`:
   the export's file it was converted from and that file's SHA-256, per reference its size and the containers it
   is laid out from, each at a pixel, both written by hand; and `vendored`, per container file the SHA-256 of the
   bytes the conversion wrote, HE-113), the containers, three scene files written by hand (`oracle-glow`,
-  `oracle-buildings`, `oracle-tiles`, version 6, canonical) and their references. `OracleTier.vendor(export:tier:views:)`
+  `oracle-buildings`, `oracle-tiles`, version 7, canonical) and their references. `OracleTier.vendor(export:tier:views:)`
   is the conversion and the one entry point: it holds the pin to the stamp of the export's index (`corpus.json`),
   refuses a dirty export, a source the index does not list and a hash that is not the index's or not the file's,
   converts each source through `ForeignPNG` and `container(_:)` (`KTX2File`: RGBA8, sRGB, straight alpha, one
@@ -513,7 +547,8 @@ Inside `HearthHarness`:
   point, and an order key whose `depth` may be `null`; version 1 still reads), described in
   `docs/schema/frame-report.md`. `FrameReport` is a `scene` (name, view, source, time as a `Double`, target, the
   hash of the frame as a scene file), an `IntendedReport` and an optional `ObservedReport`. The intended half is the
-  engine's `DrawList` with each drawable named (`quad:3`, `sprite:5`), numbered for the id map (`mapId`, its place
+  engine's `DrawList` with each drawable named (`tile:0`, `quad:3`, `sprite:5`; the tile's id form came with HE-7
+  and added no field, so no version), numbered for the id map (`mapId`, its place
   in draw order plus 1, so the legend is complete by construction), bounded and marked culled (no area, nothing
   drawn, off the target: the engine culls nothing yet). `grid` is the sprite's grid point as the description
   holds it (`DrawList.Drawable.grid`), `null` for a quad and a sprite in world points; `rect` is the
@@ -581,7 +616,12 @@ Inside `HearthHarness`:
   a `Blend`: `.opaque` (blending off, the default) or `.premultipliedOver`. Opaque quads come first (E-PASS-3).
   A colour is sRGB-encoded and premultiplied in linear light; an opaque quad reads back the bytes it was given.
   `FrameDescription.sprites`: an ordered list of `Sprite`, drawn after every quad.
-  `FrameDescription.projection` (`GridProjection?`): the grid its sprites may stand on.
+  `FrameDescription.projection` (`GridProjection?`): the grid its tiles lie on and its sprites may stand on.
+  `FrameDescription.tiles`: the ground, a list of `Tile`, drawn under every quad and sprite.
+- `Tile` (`at`, `fill`, `crossfade` of `Tile.Crossfade` (`to`, `progress`), `overlay`, `desaturate`, `dim`):
+  one tile of the frame's projection, drawn as its outline. `progress`, `desaturate` and `dim` clamp to `0...1`.
+  `TileFault` (`withoutProjection`, `outlineNotQuadrilateral`, `valueNotFinite`, `positionNotFinite`,
+  `regionTrimmed`) says what `EngineError.invalidTile` refused.
 - `Sprite`: `rect`, `stack` (`Sprite.Element`: `.layer(SpriteLayer)` or `.slot(String)`, bottom first), `inserts`
   (`Sprite.Insert`: a slot's name and a layer; several into one slot keep their order), `tint` (default `.white`,
   a multiplier), `alpha` (default 1) and `mode` (`Sprite.FillMode`: `.plain`, `.silhouette(RGBA8)`: rgb replaced,
@@ -632,7 +672,7 @@ Inside `HearthHarness`:
   `invalidQuad`, `opaqueAfterBlended`, `textureTooLarge`, `gpuFailure`, `malformedContainer`, `texturePageTooLarge`,
   `textureOverBudget`, `missingRegion`, `textureDescriptorRefused`, `unreadableAsset`, `unsupportedTextureEncoding`,
   `invalidSceneFile(path:reason:)`, `unsupportedSceneVersion`, `invalidSprite(index:_:)`,
-  `idMapOverflow(drawables:limit:)`, `invalidGrid(_:)`, `framesInFlight(limit:)`. Every throwing function is `throws(EngineError)`.
+  `idMapOverflow(drawables:limit:)`, `invalidGrid(_:)`, `framesInFlight(limit:)`, `invalidTile(index:_:)`. Every throwing function is `throws(EngineError)`.
 
 At `package` access, for the harness and not for a consumer (HE-27): `DrawList`, `IDColor`, `FrameCapture` and
 `OffscreenRenderer.capture(_:target:options:)` with `OffscreenRenderer.init(device:restrictions:textureBudget:idMap:)`,
@@ -700,6 +740,15 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   write `alpha`, `tint` and `intensity`; overshoot is clamped, not refused. Sprites draw after the quads: those
   without a `SpriteOrder` first, in the order given, then the keyed ones by their key (E-SORT-1); the order of
   boxed sprites is the box sort's (#24), and a sprite's layers stay contiguous (E-SORT-7).
+- **Tiles** (HE-7): where a tile is drawn is `FramePlan.corners(of:on:)` and nowhere else, and what its layers
+  output is `FramePlan.shading(of:)`. A retained layer (#25) must give the pixels of the same tiles submitted
+  loose (E-LAYER-1), so it emits its draws through those two; culling hands it `visibleTiles`. A tile's height
+  (#23) is a field of `Tile` and a term of the corner function, with a cliff face as its own draw; a per-tile
+  colour (#42) is a field beside `dim` and of `Shading`, and a highlight layer a second list of tiles drawn with
+  the blended ones. An outline that is not four vertices needs a draw of its own (a fan per tile), not this
+  instance. The camera (#8) hands a frame its projection, scaled and moved; E-TILE-2's sweep is then also the
+  camera's to run. No scene of the scene catalogue holds tiles yet: the postcard still draws its numbered tiles
+  as quads, and the grid scene is #106's.
 - **The grid** (HE-22): whatever needs the lattice reads `GridProjection` and nothing else. Elevation (#23) is
   the `k` vector and `GridPadding.maxHeight`; the box sort (#24) reads `Sprite.grid` and `depth(of:)` inside
   `SpriteOrder.drawOrder`, which already takes the projection; tile layers (#25) draw `tileOutline` over

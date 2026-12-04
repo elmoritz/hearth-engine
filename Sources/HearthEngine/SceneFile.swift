@@ -54,8 +54,9 @@ public struct SceneFile: Sendable, Hashable {
     /// cell's `row` and `rows` (HE-6) to version 4, whose sprites read as they did: no order key, cells of one row;
     /// version 6 adds a frame's `projection` and a sprite's `grid` point (HE-22) and lets an order's `depth` be
     /// `null`, the projection's depth of the grid point. A frame of version 5 has no projection, its sprites no
-    /// grid point, and every order key a depth.
-    public static let version = 6
+    /// grid point, and every order key a depth; version 7 adds a frame's `tiles` (`FrameDescription.tiles`, HE-7)
+    /// to version 6, whose frames read as they did: no tile.
+    public static let version = 7
     /// The versions this build reads (E-SER-2). Each has a fixture in the tests that must keep decoding.
     /// Colour bytes are read as written in every version and mean what an `RGBA8` means today: a file written
     /// before HE-3 is not converted on read (Decisions D18 amendment, E-SER-4).
@@ -123,6 +124,13 @@ public struct SceneFile: Sendable, Hashable {
                 try sprite.eachGridValue { (field, value) throws(EngineError) in
                     guard value.isFinite else {
                         throw .invalidSceneFile(path: "\(path).frame.sprites[\(spriteIndex)].\(field)", reason: "not a finite number")
+                    }
+                }
+            }
+            for (tileIndex, tile) in view.frame.tiles.enumerated() {
+                try tile.eachValue { (field, value) throws(EngineError) in
+                    guard value.isFinite else {
+                        throw .invalidSceneFile(path: "\(path).frame.tiles[\(tileIndex)].\(field)", reason: "not a finite number")
                     }
                 }
             }
@@ -205,7 +213,27 @@ enum SceneFileCodec {
                 "projection": view.frame.projection.map(encode) ?? .null,
                 "quads": .array(view.frame.quads.map(encode)),
                 "sprites": .array(view.frame.sprites.map(encode)),
+                "tiles": .array(view.frame.tiles.map(encode)),
             ]),
+        ])
+    }
+
+    /// A tile: its lattice point as `[i, j]`, its fills spelled as a quad's, and `null` for the crossfade or the
+    /// overlay it does not have.
+    private static func encode(_ tile: Tile) -> SceneJSON {
+        let crossfade: SceneJSON =
+            if let fade = tile.crossfade {
+                .object(["progress": .float(fade.progress), "to": encode(fade.to)])
+            } else {
+                .null
+            }
+        return .object([
+            "at": .array([.int(tile.at.i), .int(tile.at.j)]),
+            "crossfade": crossfade,
+            "desaturate": .float(tile.desaturate),
+            "dim": .float(tile.dim),
+            "fill": encode(tile.fill),
+            "overlay": tile.overlay.map(encode) ?? .null,
         ])
     }
 
@@ -359,6 +387,9 @@ enum SceneFileCodec {
         let onGrid = version >= 6
         var frameKeys: Set<String> = hasSprites ? ["clearColor", "quads", "sprites"] : ["clearColor", "quads"]
         if onGrid { frameKeys.insert("projection") }
+        // A frame of version 6 or earlier has no tiles.
+        let tiled = version >= 7
+        if tiled { frameKeys.insert("tiles") }
         let frame = try members.value("frame").members(exactly: frameKeys)
         var projection: GridProjection?
         if onGrid {
@@ -377,11 +408,38 @@ enum SceneFileCodec {
                 sprites.append(try decodeSprite(sprite, version: version))
             }
         }
+        var tiles = [Tile]()
+        if tiled {
+            for tile in try frame.value("tiles").elements() {
+                tiles.append(try decodeTile(tile, version: version))
+            }
+        }
         return SceneView(
             name: try members.value("name").string(),
             target: RenderTarget(width: try target.value("width").int(), height: try target.value("height").int(), format: format),
             frame: FrameDescription(
-                clearColor: try decodeColor(try frame.value("clearColor")), quads: quads, sprites: sprites, projection: projection))
+                clearColor: try decodeColor(try frame.value("clearColor")), quads: quads, sprites: sprites, projection: projection,
+                tiles: tiles))
+    }
+
+    private static func decodeTile(_ value: SceneValue, version: Int) throws(EngineError) -> Tile {
+        let members = try value.members(exactly: ["at", "crossfade", "desaturate", "dim", "fill", "overlay"])
+        let atValue = try members.value("at")
+        let at = try atValue.elements()
+        guard at.count == 2 else { throw atValue.failure("expected i and j") }
+        var crossfade: Tile.Crossfade?
+        let fadeValue = try members.value("crossfade")
+        if !fadeValue.isNull {
+            let fade = try fadeValue.members(exactly: ["progress", "to"])
+            crossfade = Tile.Crossfade(
+                to: try decodeFill(try fade.value("to"), version: version), progress: try fade.value("progress").float())
+        }
+        let overlayValue = try members.value("overlay")
+        return Tile(
+            at: LatticePoint(i: try at[0].int(), j: try at[1].int()),
+            fill: try decodeFill(try members.value("fill"), version: version), crossfade: crossfade,
+            overlay: overlayValue.isNull ? nil : try decodeFill(overlayValue, version: version),
+            desaturate: try members.value("desaturate").float(), dim: try members.value("dim").float())
     }
 
     /// A projection is read as it is written and then held to the engine's own rules: one the engine would

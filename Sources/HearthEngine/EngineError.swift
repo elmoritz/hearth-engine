@@ -108,9 +108,14 @@ public enum EngineError: Error, Sendable, Equatable, CustomStringConvertible {
     /// buffers until its command buffer completes, and none is free (E-API-4). The frame loop never submits past
     /// that number, so it is a caller of the submitter that sees this.
     case framesInFlight(limit: Int)
+    /// The tile at this index of the frame cannot be drawn: no projection or one whose outline is not four
+    /// vertices, a value that is not finite, a vertex past a `Float`, a trimmed fill (E-TILE-1..5).
+    case invalidTile(index: Int, TileFault)
 
     public var description: String {
         switch self {
+        case .invalidTile(let index, let fault):
+            "tile \(index): \(fault)"
         case .framesInFlight(let limit):
             "\(limit) frames are in flight, which is every instance buffer the submitter has"
         case .invalidGrid(let fault):

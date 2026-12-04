@@ -36,6 +36,7 @@ constant uchar instance_multiply_alpha = 2;
 constant uchar instance_silhouette = 4;
 constant uchar instance_glow = 8;
 constant uchar instance_textured = 16;
+constant uchar instance_boxed = 32;
 
 // The length of the bound set: FramePlan.textureSetCapacity (a test reads it from the pipeline's reflection).
 #define TEXTURE_SET_CAPACITY 16
@@ -85,6 +86,14 @@ vertex QuadVertexOut quad_vertex(uint vid [[vertex_id]], uint iid [[instance_id]
     float2 ndc = position / frame.targetSize * 2.0 - 1.0;
     out.position = float4(ndc.x, -ndc.y, 0.0, 1.0);
     out.uv = float2(right ? instance.uv.z : instance.uv.x, bottom ? instance.uv.w : instance.uv.y);
+    if ((instance.flags & instance_boxed) != 0) {
+        // A tile (E-TILE-1): its art is screen-aligned and its outline is not, so the uv rectangle lies over the
+        // bounding box of the four corners and a vertex takes its uv from where it is in that box (D6). The map
+        // is affine in the position, so the two triangles agree along their shared diagonal.
+        float2 low = min(min(instance.topLeft, instance.topRight), min(instance.bottomLeft, instance.bottomRight));
+        float2 high = max(max(instance.topLeft, instance.topRight), max(instance.bottomLeft, instance.bottomRight));
+        out.uv = mix(instance.uv.xy, instance.uv.zw, (position - low) / (high - low));
+    }
     out.instance = iid;
     return out;
 }

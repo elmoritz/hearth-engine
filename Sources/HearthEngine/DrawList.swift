@@ -6,10 +6,11 @@
 /// what is drawn. Textures are named by `TextureID`, never by slot, and nothing of a device is in it: the same
 /// value comes out on any GPU and on none.
 package struct DrawList: Sendable, Hashable {
-    /// Where a drawable comes from: its index in `FrameDescription.quads` or `.sprites`.
+    /// Where a drawable comes from: its index in `FrameDescription.tiles`, `.quads` or `.sprites`.
     package enum Source: Sendable, Hashable {
         case quad(Int)
         case sprite(Int)
+        case tile(Int)
     }
 
     /// Why a layer left no draw.
@@ -70,6 +71,8 @@ package struct DrawList: Sendable, Hashable {
         package var layers: [Layer]
         /// The sprite's grid point as the description holds it; nil for a quad and a sprite in world points.
         /// `rect` is the description's too, relative to this point; the draws' corners are where it lands.
+        /// A tile stands at its lattice point, at height 0, and its `rect` is the box of the projection's
+        /// outline relative to that point: what its fills are laid over.
         package var grid: GridPoint?
     }
 
@@ -99,7 +102,7 @@ package struct DrawList: Sendable, Hashable {
         package var textures: [TextureID]
     }
 
-    /// Quads in the order given, then sprites in draw order.
+    /// Tiles in the order given, then quads in the order given, then sprites in draw order.
     package var drawables: [Drawable]
     package var draws: [Draw]
     package var batches: [Batch]
@@ -148,6 +151,24 @@ package struct DrawList: Sendable, Hashable {
             }
         }
         var drawables = [Drawable]()
+        // A tile is its ground, its crossfade target at its progress and its overlay, as the plan walked them. Its
+        // dim and desaturate are said as the mode they shade its layers with. A plan with tiles had a projection.
+        if let projection = frame.projection {
+            let box = DrawList.outlineBox(of: projection)
+            for (index, (tile, outcomes)) in zip(frame.tiles, trace.tiles).enumerated() {
+                var fills: [(Quad.Fill, Float)] = [(tile.fill, 1)]
+                if let crossfade = tile.crossfade { fills.append((crossfade.to, crossfade.progress)) }
+                if let overlay = tile.overlay { fills.append((overlay, 1)) }
+                let layers = zip(fills, outcomes).map { fill, traced in
+                    Layer(fill: fill.0, kind: .surface, intensity: fill.1, pose: .rest, outcome: outcome(traced))
+                }
+                let plain = tile.desaturate == 0 && tile.dim == 0
+                drawables.append(Drawable(
+                    source: .tile(index), order: nil, rect: box, canvas: nil, mirrorAxis: nil, tint: .white, alpha: 1,
+                    mode: plain ? .plain : .desaturated(amount: tile.desaturate, dim: tile.dim), layers: layers,
+                    grid: GridPoint(i: Double(tile.at.i), j: Double(tile.at.j))))
+            }
+        }
         for (index, (quad, traced)) in zip(frame.quads, trace.quads).enumerated() {
             let layer = Layer(fill: quad.fill, kind: .surface, intensity: 1, pose: .rest, outcome: outcome(traced))
             drawables.append(Drawable(
@@ -176,6 +197,17 @@ package struct DrawList: Sendable, Hashable {
                 draws: batch.draws, blend: batch.blend, textured: batch.stage == .textured,
                 textures: batch.textures.map { plan.table.ids[$0] })
         }
+    }
+
+    /// The box of `projection`'s tile outline relative to a tile's lattice point, in target pixels: the rectangle
+    /// a tile's fills are laid over, wherever the tile is.
+    static func outlineBox(of projection: GridProjection) -> PixelRect {
+        let xs = projection.outline.map { Double($0.i) * projection.i.x + Double($0.j) * projection.j.x }
+        let ys = projection.outline.map { Double($0.i) * projection.i.y + Double($0.j) * projection.j.y }
+        // A projection's outline is never empty.
+        let left = xs.min() ?? 0, top = ys.min() ?? 0
+        return PixelRect(
+            x: Float(left), y: Float(top), width: Float((xs.max() ?? 0) - left), height: Float((ys.max() ?? 0) - top))
     }
 
     /// The id of each draw's drawable in an id map: its drawable's place in `drawables` plus 1, since 0 is
