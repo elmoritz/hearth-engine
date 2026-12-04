@@ -163,7 +163,10 @@ beside the manifest (`<manifest>.staged.json`: per row id the stored file's hash
 out for), and `rows` reads it from there (HE-81): a row's `sha256` is the report's, so the hash an approval records
 is the hash of the image whose pictures were uploaded. `rows` refuses when the report is missing, when an image is
 no longer those bytes in the checkout (the answer is to stage and upload again, never to run `rows` alone), and
-when the URLs do not fill exactly the staged fields. `stage` refuses a changed reference without its `diff`.
+when the URLs do not fill exactly the staged fields. `stage` refuses a changed reference without its `diff`, and a
+`diff` that is not the difference of the two images (HE-86): the manifest names the file
+`ReferenceStore.writeBaseDiff` left (`<stem>.at-base.diff.png`), and the old view it wrote with it records that
+map's hash and the candidate's. A `diff` named for a new or unchanged reference is refused.
 The URLs file is bound to the staging its uploads came from (HE-87): the report names a staging run
 (`staging_run`, the hash of what was laid out, so staging the same bytes again is the same run), and the URLs file
 is `{"staging_run": "<the report's>", "<row id>": {"<row field>": "<URL>"}}`. Whoever uploads copies the run from
@@ -206,12 +209,19 @@ with the candidate in Evidence *References*, and the manifest entry names it as 
 changed, the manifest also names the view of the image at the base as `old_view`:
 `writeBaseView(of:name:)` writes it (`<stem>.at-base.view.json`) from the old file's bytes (`git show
 <base>:<path>`), read through the harness's `PNGDecoder`, which reads what `PNGEncoder` wrote and refuses every
-other PNG with a typed error. `stage` decodes and converts nothing: it refuses, and
-copies nothing, when a candidate has no view, the view was made for other bytes, or a composite is missing or not
-the file the view was written with. A view is a build product: when it is gone, the test that wrote it writes it
+other PNG with a typed error. The diff of a changed reference comes from the same place (HE-86):
+`writeBaseDiff(of:against:tier:name:)` takes the old file's bytes, the new image and the tier the reference's test
+compares on, writes that old view and beside it the difference map (`<stem>.at-base.diff.png`: the near-exact map
+or the FLIP map, opaque, written whether the new image is within the tier or not), and records in the view the
+map's hash and the hash of the candidate it was measured against. It returns the two paths the manifest names as
+`old_view` and `diff`. A candidate recorded again needs its difference written again. `stage` decodes and converts
+nothing: it refuses, and
+copies nothing, when a candidate has no view, the view was made for other bytes, a composite is missing or not
+the file the view was written with, or the diff of a changed reference is not the map its old view records for
+that candidate. A view is a build product: when it is gone, the test that wrote it writes it
 again. The row and the approval record carry the stored file's hash; a composite is a picture for a person and is
-never stored as a reference. The render and the diff are uploaded as they are and carry no view: nothing checks
-them, so a render with transparency reaches the owner with the viewer's blend unless whoever wrote it put it
+never stored as a reference. The render is uploaded as it is and carries no view: nothing checks
+it, so a render with transparency reaches the owner with the viewer's blend unless whoever wrote it put it
 through `composited(over:)` first. Whether a render carries a view too is an open follow-up.
 
 A ticket whose submission did not go out (a refusal, or a failed upload) waits in review without a row and is
