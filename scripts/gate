@@ -52,7 +52,7 @@ run for the same head; a second one exits 2, and so does a `--wait` on it. To en
 process group of the pid in RUN_DIR/pid.txt.
 
 A run watches the checkout it runs in (E-GATE-4). It records the commit HEAD names, the branch HEAD is on and
-the last line of HEAD's reflog before its first line, and compares after every step. A difference means
+the end of HEAD's reflog (its last line and its length) before its first line, and compares after every step. A difference means
 something else switched, committed or reset here while the run built and tested, so what it ran is not the head
 it recorded: the run stops there with a `checkout FAIL` line naming both states, exit 3, and `moved=` in
 meta.txt, and --covers refuses it. The reflog catches a checkout that was moved and put back; a repository that
@@ -115,30 +115,32 @@ def git(*args):
 
 def checkout(root=ROOT):
     """Where a checkout is (E-GATE-4): (the commit HEAD names, the branch HEAD is on or "" when it is on none,
-    the last line of HEAD's reflog or "" when there is none). Every checkout, commit and reset appends to that
-    reflog, so its last line differs after a move even when head and branch are back where they were; expiry
-    takes old lines from its front and leaves the last one."""
+    the last line of HEAD's reflog or "" when there is none, how many lines that reflog holds). Every checkout,
+    commit and reset appends a line to that reflog, so it ends otherwise and is longer after a move even when
+    head and branch are back where they were."""
     head = sh(["git", "rev-parse", "HEAD"], cwd=root)[1].strip()
     code, ref = sh(["git", "symbolic-ref", "-q", "HEAD"], cwd=root)
-    last = ""
+    lines = []
     try:
         path = sh(["git", "rev-parse", "--git-path", "logs/HEAD"], cwd=root)[1].strip()
         with open(os.path.join(root, path), encoding="utf-8", errors="replace") as f:
             lines = f.read().splitlines()
-        last = lines[-1] if lines else ""
     except OSError:
         pass
-    return head, ref.strip() if code == 0 else "", last
+    return head, ref.strip() if code == 0 else "", lines[-1] if lines else "", len(lines)
 
 
 def moved(start, now):
     """What changed between two states of a checkout (E-GATE-4), or None when they are one. Head and branch come
     first: they name where the checkout is now. A reflog that alone differs means it went somewhere and came
-    back, and the line's message (what follows its tab) says how."""
+    back, and its last line's message (what follows the tab) says how. The reflog differs when it ends with
+    another line or has grown: a line carries its time in whole seconds, so the same move made twice within one
+    second writes the same line twice, and only the count tells. A reflog that got shorter and ends as before
+    was expired (old lines go from its front), which is no move."""
     name = lambda ref: ref[len("refs/heads/"):] if ref.startswith("refs/heads/") else (ref or "no branch")
     if tuple(now[:2]) != tuple(start[:2]):
         return "it started at %s on %s and is now at %s on %s" % (start[0][:9], name(start[1]), now[0][:9], name(now[1]))
-    if now[2] != start[2]:
+    if now[2] != start[2] or now[3] > start[3]:
         return 'it was moved and put back to %s on %s: its reflog now ends with "%s"' % (
             now[0][:9], name(now[1]), now[2].partition("\t")[2] or now[2])
     return None
@@ -1237,26 +1239,32 @@ def self_test():
         ]
 
         # E-GATE-4: where a checkout is, and what moved between two looks at it.
-        at = ("1111111112222", "refs/heads/main", "a b N <e> 1 +0000\tcommit: one")
+        at = ("1111111112222", "refs/heads/main", "a b N <e> 1 +0000\tcheckout: moving from other to main", 7)
+        # `at` with some of its parts replaced.
+        st = lambda head=at[0], ref=at[1], last=at[2], n=at[3]: (head, ref, last, n)
+        put_back = 'it was moved and put back to 111111111 on main: its reflog now ends with "%s"'
         checks += [
-            ("a checkout that is where it was has not moved", moved(at, at) is None and moved(at, tuple(at)) is None
-             and moved(("h", "", ""), ("h", "", "")) is None),
+            ("a checkout that is where it was has not moved", moved(at, at) is None and moved(at, list(at)) is None
+             and moved(("h", "", "", 0), ("h", "", "", 0)) is None),
             ("another head is named with the branch on both sides",
-             moved(at, ("3333333334444", at[1], at[2])) == "it started at 111111111 on main and is now at 333333333 on main"),
+             moved(at, st(head="3333333334444")) == "it started at 111111111 on main and is now at 333333333 on main"),
             ("another branch at the same head is named, and no branch is said in words",
-             moved(at, (at[0], "refs/heads/tech/HE-1-x", at[2]))
-             == "it started at 111111111 on main and is now at 111111111 on tech/HE-1-x"
-             and moved(at, (at[0], "", at[2])) == "it started at 111111111 on main and is now at 111111111 on no branch"
-             and moved((at[0], "", at[2]), at) == "it started at 111111111 on no branch and is now at 111111111 on main"
-             and moved(at, (at[0], "refs/remotes/o/m", at[2])).endswith(" on refs/remotes/o/m")),
-            ("a reflog that alone differs is a checkout moved and put back, quoted by its message",
-             moved(at, (at[0], at[1], "b a N <e> 2 +0000\tcheckout: moving from other to main"))
-             == 'it was moved and put back to 111111111 on main: its reflog now ends with "checkout: moving from other to main"'),
+             moved(at, st(ref="refs/heads/tech/HE-1-x")) == "it started at 111111111 on main and is now at 111111111 on tech/HE-1-x"
+             and moved(at, st(ref="")) == "it started at 111111111 on main and is now at 111111111 on no branch"
+             and moved(st(ref=""), at) == "it started at 111111111 on no branch and is now at 111111111 on main"
+             and moved(at, st(ref="refs/remotes/o/m")).endswith(" on refs/remotes/o/m")),
+            ("a reflog that alone ends otherwise is a checkout moved and put back, quoted by its message",
+             moved(at, st(last="b a N <e> 2 +0000\tcheckout: moving from twin to main", n=9))
+             == put_back % "checkout: moving from twin to main"
+             and moved(at, st(last="b a N <e> 2 +0000\treset: moving to HEAD")) == put_back % "reset: moving to HEAD"),
+            ("a reflog that ends with the same line and holds more is a move too: the same trip twice within a second",
+             moved(at, st(n=9)) == put_back % "checkout: moving from other to main" and moved(at, st(n=8)) is not None),
+            ("a reflog that ends with the same line and holds fewer was expired, which is no move",
+             moved(at, st(n=6)) is None and moved(at, st(n=1)) is None),
             ("where the checkout is now comes before how it got there",
-             moved(at, ("3333333334444", at[1], "x\ty")) == "it started at 111111111 on main and is now at 333333333 on main"),
+             moved(at, st(head="3333333334444", last="x\ty", n=9)) == "it started at 111111111 on main and is now at 333333333 on main"),
             ("a reflog line without a message is quoted whole, and a reflog that is gone ends with nothing",
-             moved(at, (at[0], at[1], "no tab here")).endswith('its reflog now ends with "no tab here"')
-             and moved(at, (at[0], at[1], "")).endswith('its reflog now ends with ""')),
+             moved(at, st(last="no tab here")) == put_back % "no tab here" and moved(at, st(last="", n=0)) == put_back % ""),
         ]
         repo = os.path.join(tmp, "checkout")
         os.makedirs(repo)
@@ -1277,6 +1285,9 @@ def self_test():
         ahead = checkout(repo)
         g("switch", "--quiet", "main")
         back = checkout(repo)
+        g("switch", "--quiet", "other")
+        g("switch", "--quiet", "main")
+        again = checkout(repo)
         g("switch", "--quiet", "--detach")
         detached = checkout(repo)
         g("switch", "--quiet", "main")
@@ -1301,13 +1312,17 @@ def self_test():
              back[:2] == first[:2] and back[2] != first[2]
              and moved(first, back) == 'it was moved and put back to %s on main: its reflog now ends with '
                                        '"checkout: moving from other to main"' % first[0][:9]),
+            ("the reflog is counted line by line, so the same trip again is seen though it may end with the same line",
+             [s[3] for s in (first, on_other, ahead, back, again)] == [1, 2, 3, 4, 6] and again[:2] == back[:2]
+             and again[2].partition("\t")[2] == back[2].partition("\t")[2]
+             and moved(back, again) == moved(first, back) and moved(again, back) == (None if again[2] == back[2] else moved(first, back))),
             ("a detached head is on no branch", detached[0] == first[0] and detached[1] == ""
              and moved(back, detached).endswith("is now at %s on no branch" % first[0][:9])),
             ("without a reflog a checkout reads as head and branch, and a round trip is not seen",
-             bare_log == (first[0], "refs/heads/main", "") and bare_trip == bare_log and moved(bare_log, bare_trip) is None
+             bare_log == (first[0], "refs/heads/main", "", 0) and bare_trip == bare_log and moved(bare_log, bare_trip) is None
              and emptied == bare_log),
             ("a folder that is no repository, and a repository with no commit, read without a crash",
-             empty_repo[1:] == ("", "") and unborn[1:] == ("refs/heads/main", "") and moved(unborn, unborn) is None
+             empty_repo[1:] == ("", "", 0) and unborn[1:] == ("refs/heads/main", "", 0) and moved(unborn, unborn) is None
              and moved(unborn, first) is not None),
         ]
 
@@ -1321,7 +1336,7 @@ def self_test():
             watched.note("lint", "ok", "before the run has looked")
             watched.start = checkout()
             watched.note("lint", "ok", "where it started")
-            watched.start = (watched.start[0], "refs/heads/somewhere-else", watched.start[2])
+            watched.start = watched.start[:1] + ("refs/heads/somewhere-else",) + watched.start[2:]
             watched.note("checkout", "FAIL", "the one line that does not look again")
             try:
                 watched.note("build", "ok", "")

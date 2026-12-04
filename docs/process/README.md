@@ -95,8 +95,8 @@ The steps and their switches are in the script's header. Three points matter eve
   group. Starting through `bash scripts/loop-log --pid` still works and is no longer needed for that.)
 - A full run covers a later head only when nothing a test can read changed since: `docs/` (except the catalogue
   and `docs/perf/`), `.claude/` and root Markdown. `scripts/gate --covers RUN_DIR [REV]` answers it.
-- A run whose checkout moved is not proof (E-GATE-4, HE-63). The run records the head, the branch and the last
-  line of `HEAD`'s reflog at its start and compares after every step. If something else switched, committed or
+- A run whose checkout moved is not proof (E-GATE-4, HE-63). The run records the head, the branch and the end
+  of `HEAD`'s reflog (its last line and its length) at its start and compares after every step. If something else switched, committed or
   reset in the checkout meanwhile, even there and back, the run stops with a `checkout FAIL` line naming both
   states and exit `3`, writes `moved=` into its `meta.txt`, and `--covers` refuses it. Exit `3` because the code
   is not at fault: the answer is to find what moved the checkout and run again, not to send a finding to the
