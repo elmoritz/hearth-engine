@@ -224,7 +224,7 @@ import Testing
         #expect(try FLIP.compare(tiny, try PixelImage(width: 1, height: 1, filledWith: .black), pixelsPerDegree: 1024).mean > 0.5)
     }
 
-    @Test func `E-GOLD-2 the filters are normalised and the colour spaces invert`() {
+    @Test func `E-GOLD-2 the filters are normalised and the colour spaces invert`() throws {
         for pixelsPerDegree in [10.0, 30, FLIP.referencePixelsPerDegree] {
             let spatial = FLIP.spatialFilters(pixelsPerDegree)
             #expect(spatial.radius == Int((3 * (0.04 / (2 * Double.pi * Double.pi)).squareRoot() * pixelsPerDegree).rounded(.up)))
@@ -264,6 +264,24 @@ import Testing
         #expect(point.edge.x[centre] == 0 && point.edge.x[centre - 1] > 0 && point.edge.x[centre + 1] == -point.edge.x[centre - 1])
         // sRGB decoding, the matrix and its inverse, and CIELAB at its anchors.
         #expect(FLIP.linearFromSRGB[0] == 0 && FLIP.linearFromSRGB[255] == 1)
+        // The matrices as the per-pixel code reads them are the matrices, row by row.
+        func list(_ m: FLIP.Matrix) -> [Double] { [m.0, m.1, m.2, m.3, m.4, m.5, m.6, m.7, m.8] }
+        #expect(list(FLIP.rows([[1, 2, 3], [4, 5, 6], [7, 8, 9]])) == [1, 2, 3, 4, 5, 6, 7, 8, 9])
+        #expect(list(FLIP.toXYZRows) == FLIP.toXYZ.flatMap { $0 } && list(FLIP.fromXYZRows) == FLIP.fromXYZ.flatMap { $0 })
+        #expect(FLIP.whitePoint == (FLIP.white[0], FLIP.white[1], FLIP.white[2]))
+        #expect(FLIP.multiply([[1, 2, 3], [4, 5, 6], [7, 8, 9]], (1, 10, 100)) == (321, 654, 987))
+        #expect(FLIP.multiply(FLIP.rows([[1, 2, 3], [4, 5, 6], [7, 8, 9]]), (1, 10, 100)) == (321, 654, 987))
+        // An image becomes its three opponent planes, pixel by pixel: white is (100, 0, 0), black (-16, 0, 0),
+        // and blue is dark, a little toward red and far toward blue.
+        let colours: [RGBA8] = [.white, .black, .blue]
+        let planes = FLIP.opponent(try TextureFixtures.image(width: 3, height: 1) { x, _ in colours[x] })
+        #expect(planes.count == 3 && planes.allSatisfy { $0.count == 3 })
+        #expect(abs(planes[0][0] - 100) < 1e-12 && abs(planes[1][0]) < 1e-12 && abs(planes[2][0]) < 1e-12)
+        #expect(planes[0][1] == -16 && planes[1][1] == 0 && planes[2][1] == 0)
+        let blue = FLIP.multiply(FLIP.toXYZ, (0, 0, 1))
+        #expect(abs(planes[0][2] - (116 * blue.1 / FLIP.white[1] - 16)) < 1e-12 && planes[0][2] < 0)
+        #expect(abs(planes[1][2] - 500 * (blue.0 / FLIP.white[0] - blue.1 / FLIP.white[1])) < 1e-12 && planes[1][2] > 50)
+        #expect(abs(planes[2][2] - 200 * (blue.1 / FLIP.white[1] - blue.2 / FLIP.white[2])) < 1e-12 && planes[2][2] < -150)
         #expect(abs(FLIP.linearFromSRGB[10] - 10.0 / 255 / 12.92) < 1e-15 && abs(FLIP.linearFromSRGB[128] - 0.2158605) < 1e-6)
         let identity = (0..<3).map { row in (0..<3).map { column in (0..<3).reduce(0.0) { $0 + FLIP.toXYZ[row][$1] * FLIP.fromXYZ[$1][column] } } }
         for row in 0..<3 {
@@ -307,6 +325,114 @@ import Testing
         var below = [Double](repeating: 0, count: 9)
         below[7] = 1
         #expect(FLIP.convolve([1, 2, 3, 4, 5, 6], 3, 2, below, 1) == [4, 5, 6, 4, 5, 6])
+    }
+
+    /// The seven filters of a comparison at a viewing condition: the separable form `compare` applies, beside
+    /// the dense kernel that defines it.
+    static func filterPairs(_ pixelsPerDegree: Double) -> [(name: String, separable: FLIP.SeparableFilter, dense: [Double], radius: Int)] {
+        let spatial = FLIP.spatialFilters(pixelsPerDegree), separable = FLIP.separableSpatialFilters(pixelsPerDegree)
+        let dense = FLIP.featureDetectors(pixelsPerDegree), detectors = FLIP.separableFeatureDetectors(pixelsPerDegree)
+        return [
+            ("achromatic", separable[0], spatial.kernels[0], spatial.radius), ("red-green", separable[1], spatial.kernels[1], spatial.radius),
+            ("blue-yellow", separable[2], spatial.kernels[2], spatial.radius), ("edge x", detectors.edge.x, dense.edge.x, dense.radius),
+            ("edge y", detectors.edge.y, dense.edge.y, dense.radius), ("point x", detectors.point.x, dense.point.x, dense.radius),
+            ("point y", detectors.point.y, dense.point.y, dense.radius),
+        ]
+    }
+
+    /// The largest difference between a plane filtered separably and convolved with the dense kernel, over the
+    /// plane's largest magnitude (at least 1).
+    static func separableError(_ plane: [Double], _ width: Int, _ height: Int, _ pair: (name: String, separable: FLIP.SeparableFilter, dense: [Double], radius: Int)) -> Double {
+        let fast = FLIP.filter(plane, width, height, pair.separable)
+        let slow = FLIP.convolve(plane, width, height, pair.dense, pair.radius)
+        let scale = max(1, plane.map(abs).max() ?? 0)
+        return zip(fast, slow).map { abs($0 - $1) }.max().map { $0 / scale } ?? .infinity
+    }
+
+    @Test func `E-GOLD-2 the separable filters equal the dense convolution on seeded planes`() {
+        var random = SplitMix64(seed: 0x5E9A_4AB1)
+        // Mostly small kernels, so that 1000 dense convolutions stay cheap; every tenth case at the paper's
+        // viewing condition, where the radius is 10 and the sides run below, at and above it.
+        let conditions: [(pixelsPerDegree: Double, sides: ClosedRange<Int>)] = [
+            (FLIP.referencePixelsPerDegree, 1...12), (30, 1...16), (30, 1...16), (10, 1...24), (10.5, 1...24), (11, 1...24), (11.5, 1...24),
+            (12, 1...24), (10, 1...24), (12, 1...24),
+        ]
+        let pairs = conditions.map { Self.filterPairs($0.pixelsPerDegree) }
+        #expect(pairs[0].map(\.radius) == [10, 10, 10, 9, 9, 9, 9] && pairs[3].map(\.radius) == [2, 2, 2, 2, 2, 2, 2])
+        var worst = 0.0
+        for index in 0..<1000 {
+            let condition = conditions[index % conditions.count]
+            let width = Int.random(in: condition.sides, using: &random), height = Int.random(in: condition.sides, using: &random)
+            // Luma runs to 100 and the chroma planes beyond it in both directions.
+            let plane = (0..<(width * height)).map { _ in Double.random(in: -100...100, using: &random) }
+            for pair in pairs[index % conditions.count] {
+                let error = Self.separableError(plane, width, height, pair)
+                worst = max(worst, error)
+                #expect(error <= 1e-12, "case \(index) \(width)x\(height) \(pair.name): \(error)")
+            }
+        }
+        // The two are not the same sums in the same order: the test would also pass on a copy of `convolve`.
+        #expect(worst > 0)
+    }
+
+    @Test func `E-GOLD-2 the separable filters replicate the border and keep a constant plane`() {
+        // A filter is one term per Gaussian, and its terms' outer products add up to the dense kernel.
+        for pixelsPerDegree in [1, 10, 30, FLIP.referencePixelsPerDegree, 95] {
+            let pairs = Self.filterPairs(pixelsPerDegree)
+            #expect(pairs.map(\.separable.terms.count) == [1, 1, 2, 1, 1, 1, 1])
+            for pair in pairs {
+                let side = 2 * pair.radius + 1
+                #expect(pair.separable.radius == pair.radius && pair.dense.count == side * side)
+                #expect(pair.separable.terms.allSatisfy { $0.x.count == side && $0.y.count == side })
+                var worst = 0.0
+                for y in 0..<side {
+                    for x in 0..<side {
+                        let sum = pair.separable.terms.reduce(0) { $0 + $1.x[x] * $1.y[y] }
+                        worst = max(worst, abs(sum - pair.dense[y * side + x]))
+                    }
+                }
+                #expect(worst <= 1e-14, "\(pixelsPerDegree) \(pair.name): \(worst)")
+            }
+        }
+        let pairs = Self.filterPairs(FLIP.referencePixelsPerDegree)
+        // A constant plane stays constant under the contrast sensitivity filters and has no edge and no point.
+        let flat = [Double](repeating: 7, count: 15)
+        for (index, pair) in pairs.enumerated() {
+            let filtered = FLIP.filter(flat, 5, 3, pair.separable)
+            #expect(filtered.count == 15 && filtered.allSatisfy { abs($0 - (index < 3 ? 7 : 0)) < 1e-12 }, "\(pair.name)")
+        }
+        // A spike in a corner, on planes of one row and of one column, and at a phone's viewing condition: the
+        // border is the dense convolution's.
+        var corner = [Double](repeating: 0, count: 30 * 30)
+        corner[0] = 100
+        let line = (0..<40).map { Double($0 * $0 % 17) }
+        for pair in pairs + Self.filterPairs(95) {
+            #expect(Self.separableError(corner, 30, 30, pair) <= 1e-12, "\(pair.name)")
+            #expect(Self.separableError(line, 40, 1, pair) <= 1e-12 && Self.separableError(line, 1, 40, pair) <= 1e-12, "\(pair.name)")
+            #expect(Self.separableError([42], 1, 1, pair) <= 1e-12, "\(pair.name)")
+        }
+        // By hand: a term is a correlation along x, then along y; the first and the last pixel stand in for those
+        // beyond the plane.
+        let right = FLIP.SeparableFilter(terms: [.init(x: [0, 0, 1], y: [0, 1, 0])], radius: 1)
+        #expect(FLIP.filter([1, 2, 3, 4, 5, 6], 3, 2, right) == [2, 3, 3, 5, 6, 6])
+        let below = FLIP.SeparableFilter(terms: [.init(x: [0, 1, 0], y: [0, 0, 1])], radius: 1)
+        #expect(FLIP.filter([1, 2, 3, 4, 5, 6], 3, 2, below) == [4, 5, 6, 4, 5, 6])
+        let left = FLIP.SeparableFilter(terms: [.init(x: [1, 0, 0], y: [0, 1, 0])], radius: 1)
+        #expect(FLIP.filter([1, 2, 3, 4, 5, 6], 3, 2, left) == [1, 1, 2, 4, 4, 5])
+        let above = FLIP.SeparableFilter(terms: [.init(x: [0, 1, 0], y: [1, 0, 0])], radius: 1)
+        #expect(FLIP.filter([1, 2, 3, 4, 5, 6], 3, 2, above) == [1, 2, 3, 1, 2, 3])
+        // Terms add up; a filter without a term gives nothing, and one of radius 0 scales.
+        #expect(FLIP.filter([1, 2, 3, 4, 5, 6], 3, 2, FLIP.SeparableFilter(terms: right.terms + below.terms, radius: 1)) == [6, 8, 9, 9, 11, 12])
+        #expect(FLIP.filter([1, 2, 3, 4, 5, 6], 3, 2, FLIP.SeparableFilter(terms: [], radius: 1)) == [0, 0, 0, 0, 0, 0])
+        #expect(FLIP.filter([1, 2, 3], 3, 1, FLIP.SeparableFilter(terms: [.init(x: [2], y: [3])], radius: 0)) == [6, 12, 18])
+        // What the raw loops rely on is checked, never assumed: a term whose kernels are not 2 * radius + 1 long
+        // is no term, and a plane that is not width by height, or a radius below 0, is not filtered.
+        let short = FLIP.SeparableFilter(terms: right.terms + [.init(x: [1, 1], y: [0, 1, 0]), .init(x: [0, 1, 0], y: [1, 1, 1, 1])], radius: 1)
+        #expect(FLIP.filter([1, 2, 3, 4, 5, 6], 3, 2, short) == [2, 3, 3, 5, 6, 6])
+        #expect(FLIP.filter([1, 2, 3, 4, 5], 3, 2, right) == [1, 2, 3, 4, 5] && FLIP.filter([1, 2, 3, 4, 5, 6, 7], 3, 2, right) == [1, 2, 3, 4, 5, 6, 7])
+        #expect(FLIP.filter([], 0, 0, right) == [] && FLIP.filter([], 0, 3, right) == [] && FLIP.filter([], 3, 0, right) == [])
+        #expect(FLIP.filter([1, 2, 3], 3, 1, FLIP.SeparableFilter(terms: [], radius: -1)) == [1, 2, 3])
+        #expect(FLIP.filter([1, 2], -1, -2, right) == [1, 2])
     }
 
     // MARK: E-GOLD-3
@@ -547,6 +673,24 @@ import Testing
         #expect(PNGEncoder.crc32([]) == 0)
         #expect(PNGEncoder.adler32(Array("Wikipedia".utf8)) == 0x11E6_0398)
         #expect(PNGEncoder.adler32([]) == 1)
+        // The table and the raw loops against the definitions, bit by bit and byte by byte, on seeded bytes long
+        // enough for both sums of Adler-32 to wrap.
+        #expect(PNGEncoder.crcTable.count == 256 && PNGEncoder.crcTable[0] == 0 && PNGEncoder.crcTable[1] == 0x7707_3096 && PNGEncoder.crcTable[255] == 0x2D02_EF8D)
+        var random = SplitMix64(seed: 0xC4C)
+        for index in 0..<1000 {
+            let bytes = (0..<(index % 7 == 0 ? 700 : index % 40)).map { _ in index % 3 == 0 ? UInt8(255) : UInt8.random(in: 0...255, using: &random) }
+            var crc: UInt32 = 0xFFFF_FFFF
+            var (a, b): (UInt32, UInt32) = (1, 0)
+            for byte in bytes {
+                crc ^= UInt32(byte)
+                for _ in 0..<8 {
+                    crc = (crc & 1) == 1 ? (crc >> 1) ^ 0xEDB8_8320 : crc >> 1
+                }
+                a = (a + UInt32(byte)) % 65521
+                b = (b + a) % 65521
+            }
+            #expect(PNGEncoder.crc32(bytes) == crc ^ 0xFFFF_FFFF && PNGEncoder.adler32(bytes) == (b << 16) | a, "case \(index)")
+        }
         #expect(PNGEncoder.bigEndian(0x0102_0304) == [1, 2, 3, 4])
         #expect(PNGEncoder.chunk("IEND", []) == [0, 0, 0, 0, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82])
 

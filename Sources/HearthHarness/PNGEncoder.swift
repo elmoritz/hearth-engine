@@ -55,13 +55,32 @@ public enum PNGEncoder {
         [UInt8(value >> 24), UInt8((value >> 16) & 0xff), UInt8((value >> 8) & 0xff), UInt8(value & 0xff)]
     }
 
+    /// The CRC of each byte value: eight steps of the reflected polynomial 0xEDB88320.
+    static let crcTable: [UInt32] = (0..<256).map { value in
+        var crc = UInt32(value)
+        for _ in 0..<8 {
+            crc = (crc & 1) == 1 ? (crc >> 1) ^ 0xEDB8_8320 : crc >> 1
+        }
+        return crc
+    }
+
+    /// Both checksums go over every byte of an image, and the gate's tests run unoptimised: a table and a loop
+    /// over raw buffers, where a megapixel sheet took seconds bit by bit (HE-49).
     static func crc32(_ bytes: [UInt8]) -> UInt32 {
         var crc: UInt32 = 0xFFFF_FFFF
-        for byte in bytes {
-            crc ^= UInt32(byte)
-            for _ in 0..<8 {
-                crc = (crc & 1) == 1 ? (crc >> 1) ^ 0xEDB8_8320 : crc >> 1
-            }
+        let count = bytes.count
+        let source = UnsafeMutablePointer<UInt8>.allocate(capacity: count)
+        let table = UnsafeMutablePointer<UInt32>.allocate(capacity: 256)
+        defer {
+            source.deallocate()
+            table.deallocate()
+        }
+        source.initialize(from: bytes, count: count)
+        table.initialize(from: crcTable, count: 256)
+        var index = 0
+        while index < count {
+            crc = table[Int((crc ^ UInt32(source[index])) & 0xff)] ^ (crc >> 8)
+            index += 1
         }
         return crc ^ 0xFFFF_FFFF
     }
@@ -69,9 +88,15 @@ public enum PNGEncoder {
     static func adler32(_ bytes: [UInt8]) -> UInt32 {
         var a: UInt32 = 1
         var b: UInt32 = 0
-        for byte in bytes {
-            a = (a + UInt32(byte)) % 65521
+        let count = bytes.count
+        let source = UnsafeMutablePointer<UInt8>.allocate(capacity: count)
+        defer { source.deallocate() }
+        source.initialize(from: bytes, count: count)
+        var index = 0
+        while index < count {
+            a = (a + UInt32(source[index])) % 65521
             b = (b + a) % 65521
+            index += 1
         }
         return (b << 16) | a
     }
