@@ -5,6 +5,37 @@ up and say why; larger ones become an ADR under `docs/adr/` once code exists.
 
 ## Decided
 
+**D1. Compositing happens in linear light (supervisor under the owner's grant of 2026-12-02, 2026-12-04; HE-115;
+the owner can overrule).** Sprites are rendered with Blender's Standard view and no look (the pinned kit, 1.9.1,
+still bakes "Medium Contrast" and splits its layers in display values); the look moves into the in-game LUT;
+textures `_srgb`, premultiplied in linear; an `rgba16Float` scene attachment (memoryless, read in the same pass by
+the final grade-encode-dither stage through programmable blending, so still one render pass); `bgr10a2Unorm` or
+`bgra8Unorm` drawable tagged sRGB. The Simulator cannot read the scene attachment in the same pass and runs the
+two-pass fallback of D18. See `research/image-quality.md` section 0.
+Why: it matches Blender's own full render on soft edges and glow, which the art is judged against. It is what the
+engine has done provisionally since HE-2 and HE-3 (owner, 2026-11-26), so it costs no engine change. It settles
+the colour contract before further references go to the owner's gallery, and the grade (#11) needs it. Two
+independent reviews of the brief agreed.
+Rejected: compositing in sRGB display values, the pinned kit's convention. It needs no kit change, but it deviates
+from Blender on partial alpha and glow, and it is an engine ticket of size L: `ColorPipeline.sceneColor` and
+`output`, `TexturePolicy.sampling`, `RGBA8.premultiplied()`, the harness's composite, un-premultiply and
+`MipChain`, the expected values of E-COL-1 and E-COL-2, E-GOLD-7's numbers, E-SER-4's pinned rendering, and the
+three stored oracle references, which the owner would approve again.
+What E-COL-5 measured (HE-49) and what it does not show: on the pinned kit the glow scene reads FLIP mean 0.0208,
+p99 0.521 in linear light and 0.0037, 0.041 in display values, against limits of 0.02 and 0.15. That is the kit's
+split, not a ranking: its layers were split in display values and the export holds no Blender render of a composed
+layout, so it cannot rank the two spaces on merit. The decision rests on the reason above, not on those numbers.
+Consequences, in order:
+1. The kit changes in IdleVillage (K-VIEW-1): Standard view, no look, layers split in linear light, the look
+   exported as the LUT's base key for #11. The kit's layers gate changes with it.
+2. A new pinned export is vendored (`hearth-harness vendor`): new containers, and new oracle references that are
+   candidates until the owner approves them (D22 rule 1).
+3. E-COL-5 then holds linear light alone, and the display-values case the test target draws for the measurement
+   (`CompositingOption.displayValues`) is deleted.
+Until 2 lands, the engine and the pinned kit hold two conventions: E-COL-5 holds the space the pinned kit's layers
+were split in and only measures the product's path, and a kit sprite with a glow is drawn measurably off its own
+Blender render.
+
 **D2. Device floor (owner, 2026-11-25).** The oldest devices are whatever iOS 27 supports: iPhone 11 family and
 iPhone SE (2nd gen) (A13, Apple6), and on iPad the A12Z iPad Pros (Apple5) and iPad (9th gen) (A13, 3 GB). Test
 devices: iPad (9th gen) as the performance and battery floor, iPhone SE (2nd gen) for the small screen, iPad Pro
@@ -119,10 +150,10 @@ equivalence test; Simulator smoke tests; a serialisation round trip; texture pag
 
 **D18 amendment (supervisor under the owner's grant of 2026-12-02, 2026-12-02): scene files written before HE-3.**
 Scene file versions 1 and 2 keep decoding (E-SER-2), and their colour bytes mean what they mean today: a
-premultiplied colour composited in the engine's one compositing space (D1, provisional linear light). Pixels
-rendered from such a file before HE-3 are not reproduced. No consumer had stored a scene file when HE-3 changed the
-compositing. A golden test pins one version-1 file's current rendering, with a negative control. If D1 changes after
-HE-49, this amendment is revisited with it.
+premultiplied colour composited in the engine's one compositing space (D1: linear light, provisional when this was
+written and decided on 2026-12-04). Pixels rendered from such a file before HE-3 are not reproduced. No consumer had
+stored a scene file when HE-3 changed the compositing. A golden test pins one version-1 file's current rendering,
+with a negative control. D1 was decided as that rendering has it, so the amendment stands as written.
 
 **D19. The primary viewing surface is a native macOS viewer in this repo, controllable by agents and tests.**
 macOS is a development host only, not a product platform. It needs an AppKit host view and a display-link adapter
@@ -246,18 +277,6 @@ Consequences:
    nothing from the engine. The engine's milestones are not reordered for it.
 
 ## Open
-
-**D1. Where compositing happens (owner).** Recommendation: **linear light**. Sprites rendered with Blender's
-Standard view and no look (today the kit bakes "Medium Contrast"); the look moves into the in-game LUT; textures
-`_srgb`, premultiplied in linear; an `rgba16Float` scene attachment (memoryless, read in the same pass by the final
-grade-encode-dither stage through programmable blending, so still one render pass); `bgr10a2Unorm` or `bgra8Unorm`
-drawable tagged sRGB. Why: it matches Blender's own full render on soft edges and glow, which the art is judged
-against. The alternative keeps today's kit convention (composite in sRGB display values) and needs no kit change,
-but deviates from Blender on partial alpha and glow. The kit's layers gate changes with the choice.
-Test that settles it: E-COL-5 (Blender oracle). See `research/image-quality.md` section 0. Whatever is chosen, the
-Simulator cannot read the scene attachment in the same pass and runs the two-pass fallback of D18.
-Until then (owner, 2026-11-26): HE-2's texture stage follows the recommendation provisionally (`_srgb` pages, straight
-alpha multiplied after sampling, so sampled values are premultiplied linear), in one function that E-COL-5 may change.
 
 **D6. Asset delivery format (owner; kit changes in IdleVillage).** Recommendation: pre-sized outputs per scale
 (@2x and @3x, re-rendered by Blender where affordable), offline mips (linear, premultiplied, Lanczos/Mitchell,

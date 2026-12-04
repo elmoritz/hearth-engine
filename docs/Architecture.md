@@ -10,7 +10,7 @@ pipelines warmed at init, one render pass per frame or the two-pass fallback. Si
 written to and read from a versioned scene file (D18). Textures load from the engine's own container into a texture
 library that accounts, evicts, purges and replaces them; since HE-47 the frame loop hands its library to the host and
 purges it on a memory warning. Since HE-3 the scene is composited in linear light and encoded once, by the final
-stage (D1, provisional until it is decided). Since HE-4 a frame also holds sprites: stacks of layers with named slots, glow,
+stage (D1, decided 2026-12-04). Since HE-4 a frame also holds sprites: stacks of layers with named slots, glow,
 intensity, tint, alpha and fill modes, all through the one premultiplied blend state. Since HE-5 a layer has a pose
 (turned about a pivot, or one cell of a sheet) and a sprite a canvas and a mirror axis. Since HE-35 the harness
 converts a pinned art export into the oracle tier of the corpus, vendored under `Tests/` (D21 amendment).
@@ -43,8 +43,8 @@ Numbered so a review can cite them. Each names where it comes from; an invariant
    (E-PSO-1..3).
 10. **One compositing space.** The scene holds premultiplied linear light. A colour enters it through
     `ColorPipeline.sceneColor`, a texel through `TexturePolicy.sampling`; the only encode is the final stage
-    (E-COL-1). Provisional until D1 is decided: a decision for display values changes those two places in the
-    engine. E-COL-5 measures both spaces against Blender and decides nothing (HE-49).
+    (E-COL-1). Decided (D1, 2026-12-04). E-COL-5 still measures both spaces against Blender, and holds the one
+    the pinned kit's layers were split in, until a kit split in linear light is vendored (HE-49, D1 consequences).
 
 ## Module map
 
@@ -353,7 +353,7 @@ Texture rules the code holds:
 - **Accounting (E-MEM-1).** Bytes are `MTLTexture.allocatedSize`, counted from admission (before the upload) until
   release; a load that does not fit evicts least-recently-used residents, or throws `textureOverBudget` and evicts
   nothing. The registry keeps a file source's URL only, never a `.bytes` payload.
-- **Flags (provisional until D1 is decided).** An sRGB page has an `_srgb` format, so the GPU decodes
+- **Flags (D1).** An sRGB page has an `_srgb` format, so the GPU decodes
   before it filters; a linear page's texels are linear light and read back encoded; a straight page is multiplied by
   alpha after sampling, in linear light. The mapping is `TexturePolicy.sampling`, one function. A straight page that
   is filtered still averages the colour of its transparent texels before the multiply (the halo of pitfall 2.3):
@@ -727,15 +727,17 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   what it shows at every time, in statements `verify` and E-PROOF-4's test hold every rendered report to.
 - **The final stage**: grade and dither (#11) are fields of `FinalStage` and lines of `final_color`, set from the
   frame plan; both pass layouts get them at once.
-- **The compositing space**: `ColorPipeline` and `TexturePolicy.sampling`. D1 is open, and the engine has one
-  space. The other is drawn for a measurement only, by the test target (`Support/OracleRender.swift`, HE-49):
+- **The compositing space**: `ColorPipeline` and `TexturePolicy.sampling`. D1 is decided (linear light, 2026-12-04), and
+  the engine has one space. The other is drawn for a measurement only, by the test target (`Support/OracleRender.swift`, HE-49):
   `CompositingOption` wraps straight texels as linear-flagged pages and turns `RenderOptions.Controls.outputEncode`
   off, so the scene holds display values. Under it every colour must come from a page: a solid colour and a
   clear colour are decoded on their way in. E-COL-5 draws the oracle scenes under both, compares each with
   Blender's pixels premultiplied by that space's rule (`OracleTier.layout` is their straight form) and leaves
-  the numbers and a sheet per scene in `.build/oracle/`. When D1 is decided the case that lost is deleted there;
-  a decision for display values is then a ticket that changes the two places above, `RGBA8.premultiplied()`,
-  the harness's composite and un-premultiply, `MipChain`, and the goldens and stored references that pin them.
+  the numbers and a sheet per scene in `.build/oracle/`. The display-values case stays while the pinned kit's layers
+  are split in display values, because that is the space E-COL-5 holds until then; it is deleted by the ticket
+  that vendors a kit split in linear light (D1 consequences 2 and 3). Overruling D1 for display values would be a
+  ticket that changes the two places above, `RGBA8.premultiplied()`, the harness's composite and un-premultiply,
+  `MipChain`, and the goldens and stored references that pin them.
 - **The frame report**: a field is a version. What the engine does not have yet is `null` (`sortBox`) or absent
   (a consumer's id and hit shape, #26; tween state, #10; a culling decision, #25): the ticket that adds the value
   adds the next `FrameReport.version`, a schema file beside the others, and a reader that still reads the earlier

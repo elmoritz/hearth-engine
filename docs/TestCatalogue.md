@@ -151,11 +151,11 @@ The comparison itself is code, so it has tests: a comparison that cannot fail pr
 
 | Id | Requirement | Kind | Pass |
 |---|---|---|---|
-| E-COL-1 | Blending happens in the decided space | G | 50% white over black reads encode(0.5) = 188/255 (linear, D1-A) or 128/255 (display space, D1-B), ±1 |
+| E-COL-1 | Blending happens in the decided space | G | 50% white over black reads encode(0.5) = 188/255, ±1 (linear light, D1). 128/255 is the display-space value the negative controls read |
 | E-COL-2 | The pipeline is colour-neutral with an identity grade | G | An sRGB swatch chart through the full pipeline: ΔE2000 < 1 against the source |
 | E-COL-3 | Layer configuration is explicit and frozen | S | Snapshot of `pixelFormat`, `colorspace`, EDR flag, `framebufferOnly`, `maximumDrawableCount`; any change fails |
 | E-COL-4 | No EDR, no implicit wide colour in v1 (D11) | S | EDR off; output tagged sRGB |
-| E-COL-5 | **Blender oracle:** the engine's composite of the oracle scenes against Blender's own render, measured in both compositing spaces of D1 | G | Oracle scenes (two buildings, three tiles, one glow) at device pixel size, drawn in the space the pinned kit's layers were split in (kit 1.9.1: display values) and compared with Blender's render premultiplied by that space's rule: FLIP mean ≤ 0.02, p99 ≤ 0.15 (proposed). The two scenes that composite nothing meet it in either space. The engine's glow scene equals a composite of its three layers computed in the test within 1/255 in each space, on both pass layouts, so a difference from Blender is the space's and not the engine's. Negative controls: the glow composited in the other space fails the p99; the glow drawn as a surface; the glow left out; two tiles exchanged; the two buildings exchanged. The product's path (provisional D1-A, linear light) is measured and written with the other to `.build/oracle/E-COL-5.json`, beside a comparison sheet per scene and review background whose rows are composited each by its own space's rule; it is not held to the thresholds until D1 is decided, and the row then holds the decided space alone. This export cannot rank the two spaces against Blender: the kit split its layers in display values, and there is no Blender render of a composed layout in it (HE-35-3) |
+| E-COL-5 | **Blender oracle:** the engine's composite of the oracle scenes against Blender's own render, measured in both compositing spaces of D1 | G | Oracle scenes (two buildings, three tiles, one glow) at device pixel size, drawn in the space the pinned kit's layers were split in (kit 1.9.1: display values) and compared with Blender's render premultiplied by that space's rule: FLIP mean ≤ 0.02, p99 ≤ 0.15 (proposed). The two scenes that composite nothing meet it in either space. The engine's glow scene equals a composite of its three layers computed in the test within 1/255 in each space, on both pass layouts, so a difference from Blender is the space's and not the engine's. Negative controls: the glow composited in the other space fails the p99; the glow drawn as a surface; the glow left out; two tiles exchanged; the two buildings exchanged. The product's path (D1: linear light, decided 2026-12-04) is measured and written with the other to `.build/oracle/E-COL-5.json`, beside a comparison sheet per scene and review background whose rows are composited each by its own space's rule; it is not held to the thresholds until a kit whose layers are split in linear light is vendored (K-VIEW-1), and the row then holds linear light alone. This export cannot rank the two spaces against Blender: the kit split its layers in display values, and there is no Blender render of a composed layout in it (HE-35-3) |
 | E-COL-6 | Gamut sanity: output is tagged sRGB, so the system converts it for a wide-gamut display | G | sRGB red, drawn as a colour and as a texel into a target of the drawable's format, reads (255, 0, 0). In the colour space the engine tags the layer with (`LayerConfiguration.engine`, sRGB) the system's conversion to Display P3 gives (0.9175, 0.2003, 0.1386) ±0.001, and the analytic sRGB-to-P3 matrix agrees. Controls: the same pixel tagged Display P3 reads P3 red (1, 0, 0); a configuration without a colour space leaves the layer untagged. This proves the tag and the conversion, not what a panel shows: nothing in the gate reads glass |
 
 ### E-BLEND: layers and blending
@@ -518,7 +518,7 @@ headroom.
 
 ## K. Kit suite (IdleVillage `scripts/village_kit`, art track)
 
-What the engine needs from the asset pipeline. Several are kit changes that wait on D1 and D6.
+What the engine needs from the asset pipeline. Several are kit changes that follow from D1 (decided: linear light) or wait on D6.
 
 | Id | Requirement | Pass |
 |---|---|---|
@@ -531,7 +531,7 @@ What the engine needs from the asset pipeline. Several are kit changes that wait
 | K-ASTC-1 | ASTC 4x4 gate: decoded vs source over noon, dusk, night backgrounds: FLIP mean ≤ 0.01, p99.9 ≤ 0.1, PSNR ≥ 45 dB, alpha change ≤ 4/255 near the silhouette; otherwise uncompressed, logged | A synthetic sky gradient fixture must route to uncompressed |
 | K-ANCHOR-1 | Emitter anchors exported (point in canvas px, kind, state) | Smoke today exists only as a review-only layer |
 | K-SPEED-1 | Spin speed in the data (the game's rhythm registry: windmill 9 s per turn) | Today it is left to the install ticket |
-| K-VIEW-1 | (If D1-A) sprites rendered with Standard view, no look; the look exported as the LUT's base key | Oracle scenes match E-COL-5 |
+| K-VIEW-1 | (D1) sprites rendered with Standard view, no look, layers split in linear light; the look exported as the LUT's base key | Oracle scenes match E-COL-5 |
 | K-STATES-1 | Working states (idle / working layer sets and intensities) exported | Required by E-BLEND-3 consumers |
 
 ## C. Consumer suite (IdleVillage adapter, unit)
