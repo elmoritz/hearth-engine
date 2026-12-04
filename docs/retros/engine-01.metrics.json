@@ -2,7 +2,7 @@
  "milestone": "engine-01",
  "span": {
   "start": "2026-11-25T22:04:48Z",
-  "end": "2026-12-02T17:52:41Z"
+  "end": "2026-12-04T08:48:24Z"
  },
  "loop_windows": [
   {
@@ -110,106 +110,158 @@
   {
    "track": "code",
    "start": "2026-12-02T15:14:37Z",
-   "end": "2026-12-02T17:52:41Z",
-   "hours": 2.6
+   "end": "2026-12-02T17:55:59Z",
+   "hours": 2.7
+  },
+  {
+   "track": "code",
+   "start": "2026-12-02T19:30:55Z",
+   "end": "2026-12-02T23:18:20Z",
+   "hours": 3.8
+  },
+  {
+   "track": "code",
+   "start": "2026-12-02T23:22:27Z",
+   "end": "2026-12-03T02:58:15Z",
+   "hours": 3.6
+  },
+  {
+   "track": "code",
+   "start": "2026-12-03T02:59:24Z",
+   "end": "2026-12-03T03:25:06Z",
+   "hours": 0.4
+  },
+  {
+   "track": "code",
+   "start": "2026-12-03T03:26:55Z",
+   "end": "2026-12-03T04:23:48Z",
+   "hours": 0.9
+  },
+  {
+   "track": "code",
+   "start": "2026-12-04T02:05:14Z",
+   "end": "2026-12-04T07:47:08Z",
+   "hours": 5.7
+  },
+  {
+   "track": "code",
+   "start": "2026-12-04T07:49:39Z",
+   "end": "2026-12-04T08:48:24Z",
+   "hours": 1.0
   }
  ],
  "coverage": {
-  "sessions": 17,
-  "agents": 60,
+  "sessions": 26,
+  "agents": 175,
   "agents_from_hook_only": 29,
   "shipped_without_transcripts": []
  },
  "tok_eq_totals": {
-  "overhead": 1122101,
-  "orchestrator": 2863732,
+  "overhead": 6592771,
+  "orchestrator": 8189749,
   "attended": 133260,
-  "agents": 33246302
+  "agents": 140141439
  },
  "outcomes": {
-  "shipped": 9,
-  "parked": 3,
-  "blocked": 1
+  "shipped": 23,
+  "landed": 1,
+  "open": 1
  },
  "review_rounds": {
   "4": 1,
-  "2": 6,
-  "1": 4
+  "2": 12,
+  "1": 10,
+  "3": 1
  },
  "agent_types": {
   "design-challenger": {
-   "n": 3,
-   "calls": 25,
-   "tok_eq": 602147,
-   "median_tok_eq": 169855,
-   "max_tok_eq": 296075,
-   "out": 49493,
-   "cr": 905580,
-   "cw": 211259,
-   "max_peak_ctx": 110185,
-   "wall_s": 536,
-   "tool_calls": 50,
+   "n": 6,
+   "calls": 46,
+   "tok_eq": 1425326,
+   "median_tok_eq": 262266,
+   "max_tok_eq": 298648,
+   "out": 116648,
+   "cr": 1953954,
+   "cw": 517278,
+   "max_peak_ctx": 113496,
+   "wall_s": 1265,
+   "tool_calls": 118,
    "tool_errors": 1,
    "sleeps": 0
   },
   "engine-auditor": {
-   "n": 1,
-   "calls": 13,
-   "tok_eq": 520924,
-   "median_tok_eq": 520924,
-   "max_tok_eq": 520924,
-   "out": 36016,
-   "cr": 1272688,
-   "cw": 170839,
-   "max_peak_ctx": 173395,
-   "wall_s": 358,
-   "tool_calls": 48,
-   "tool_errors": 2,
-   "sleeps": 0
-  },
-  "followup-filer": {
-   "n": 12,
-   "calls": 83,
-   "tok_eq": 952045,
-   "median_tok_eq": 66582,
-   "max_tok_eq": 144732,
-   "out": 82754,
-   "cr": 1260069,
-   "cw": 329681,
-   "max_peak_ctx": 49979,
-   "wall_s": 1363,
-   "tool_calls": 191,
+   "n": 6,
+   "calls": 91,
+   "tok_eq": 2896858,
+   "median_tok_eq": 427722,
+   "max_tok_eq": 885742,
+   "out": 174263,
+   "cr": 8979807,
+   "cw": 901904,
+   "max_peak_ctx": 230593,
+   "wall_s": 1780,
+   "tool_calls": 285,
    "tool_errors": 5,
    "sleeps": 0
   },
+  "followup-filer": {
+   "n": 26,
+   "calls": 224,
+   "tok_eq": 2998326,
+   "median_tok_eq": 108676,
+   "max_tok_eq": 295518,
+   "out": 247567,
+   "cr": 5430124,
+   "cw": 973625,
+   "max_peak_ctx": 80366,
+   "wall_s": 3528,
+   "tool_calls": 637,
+   "tool_errors": 7,
+   "sleeps": 0
+  },
+  "general-purpose": {
+   "n": 3,
+   "calls": 22,
+   "tok_eq": 560160,
+   "median_tok_eq": 115206,
+   "max_tok_eq": 365535,
+   "out": 24971,
+   "cr": 1434556,
+   "cw": 233445,
+   "max_peak_ctx": 135889,
+   "wall_s": 213,
+   "tool_calls": 63,
+   "tool_errors": 1,
+   "sleeps": 0
+  },
   "ticket-implementer": {
-   "n": 25,
-   "calls": 840,
-   "tok_eq": 26258021,
-   "median_tok_eq": 457467,
-   "max_tok_eq": 8725002,
-   "out": 909375,
-   "cr": 101535190,
-   "cw": 9244753,
-   "max_peak_ctx": 392158,
-   "wall_s": 36028,
-   "tool_calls": 1261,
-   "tool_errors": 16,
+   "n": 73,
+   "calls": 2789,
+   "tok_eq": 117874929,
+   "median_tok_eq": 734910,
+   "max_tok_eq": 14146954,
+   "out": 3876619,
+   "cr": 453235442,
+   "cw": 42530167,
+   "max_peak_ctx": 639286,
+   "wall_s": 143505,
+   "tool_calls": 5357,
+   "tool_errors": 50,
    "sleeps": 0
   },
   "ticket-reviewer": {
-   "n": 19,
-   "calls": 204,
-   "tok_eq": 4913165,
-   "median_tok_eq": 183628,
+   "n": 61,
+   "calls": 517,
+   "tok_eq": 14385840,
+   "median_tok_eq": 180868,
    "max_tok_eq": 1079761,
-   "out": 266733,
-   "cr": 13696452,
-   "cw": 1767557,
-   "max_peak_ctx": 244534,
-   "wall_s": 3003,
-   "tool_calls": 378,
-   "tool_errors": 3,
+   "out": 801644,
+   "cr": 31628931,
+   "cw": 5770954,
+   "max_peak_ctx": 284885,
+   "wall_s": 8620,
+   "tool_calls": 1534,
+   "tool_errors": 21,
    "sleeps": 0
   }
  },
@@ -437,28 +489,38 @@
   },
   "HE-35": {
    "first": "2026-12-02T07:07:08Z",
-   "last": "2026-12-02T08:16:55Z",
-   "rounds": [],
+   "last": "2026-12-04T04:06:38Z",
+   "rounds": [
+    {
+     "round": 1,
+     "verdict": "APPROVE",
+     "findings": 7
+    }
+   ],
    "fixes": 0,
    "full_runs": [],
    "infra": 0,
-   "outcome": "blocked",
+   "outcome": "landed",
    "notes": [
     "2026-12-02T07:07:08Z blocked permission-denied",
     "2026-12-02T08:16:55Z blocked staged export is the kit format, not the engine formats of K-CORPUS-1"
    ],
-   "wall_s": 4187,
+   "claimed": "2026-12-04T04:00:39Z",
+   "implemented": "2026-12-04T04:00:40Z",
+   "wall_s": 161970,
+   "implement_s": 1,
    "title": "Vendor the art tier of the corpus once IV-557 lands",
    "type": "tech",
    "effort": "M",
    "risk": "low",
-   "stage": "parked",
+   "stage": "in-review",
    "agents": {
-    "ticket-implementer": 2
+    "ticket-implementer": 3,
+    "ticket-reviewer": 1
    },
-   "agent_tok_eq": 222648,
+   "agent_tok_eq": 7594287,
    "attended_tok_eq": 0,
-   "agent_tool_errors": 1
+   "agent_tool_errors": 5
   },
   "HE-36": {
    "first": "2026-11-27T17:29:46Z",
@@ -524,9 +586,44 @@
    "attended_tok_eq": 0,
    "agent_tool_errors": 0
   },
+  "HE-49": {
+   "first": "2026-12-04T05:15:47Z",
+   "last": "2026-12-04T06:29:22Z",
+   "rounds": [
+    {
+     "round": 1,
+     "verdict": "APPROVE",
+     "findings": 5
+    }
+   ],
+   "fixes": 0,
+   "full_runs": [],
+   "infra": 0,
+   "outcome": "shipped",
+   "notes": [
+    "2026-12-04T05:15:47Z challenge OBJECT 5"
+   ],
+   "claimed": "2026-12-04T06:24:48Z",
+   "implemented": "2026-12-04T06:24:49Z",
+   "wall_s": 4415,
+   "implement_s": 1,
+   "title": "Blender oracle E-COL-5: the evidence that settles D1",
+   "type": "tech",
+   "effort": "M",
+   "risk": "high",
+   "stage": "done",
+   "agents": {
+    "design-challenger": 1,
+    "ticket-implementer": 2,
+    "ticket-reviewer": 1
+   },
+   "agent_tok_eq": 6412648,
+   "attended_tok_eq": 0,
+   "agent_tool_errors": 1
+  },
   "HE-50": {
    "first": "2026-12-02T01:52:18Z",
-   "last": "2026-12-02T16:27:55Z",
+   "last": "2026-12-02T20:06:44Z",
    "rounds": [
     {
      "round": 1,
@@ -537,34 +634,45 @@
      "round": 2,
      "verdict": "CHANGES_REQUESTED",
      "findings": 7
+    },
+    {
+     "round": 3,
+     "verdict": "APPROVE",
+     "findings": 6
     }
    ],
    "fixes": 1,
-   "full_runs": [],
+   "full_runs": [
+    {
+     "run": "20261202-204949",
+     "exit": "0"
+    }
+   ],
    "infra": 0,
-   "outcome": "parked",
+   "outcome": "shipped",
    "notes": [
     "2026-12-02T01:52:18Z blocked permission-denied",
     "2026-12-02T08:38:47Z resumed tech/HE-50-reference-gallery, 4 commits on 6025995",
     "2026-12-02T08:55:19Z parked needs owner: land before gallery uploads are straight alpha (HE-60)?",
     "2026-12-02T09:07:56Z blocked infra: gate .build/gate/20261202-095208 exit 1, tree switched under it by a second loop session",
-    "2026-12-02T16:27:55Z parked permission-denied: the open major and three minors are edits to .claude/commands/ticket/auto.md, owed to an interactive session"
+    "2026-12-02T16:27:55Z parked permission-denied: the open major and three minors are edits to .claude/commands/ticket/auto.md, owed to an interactive session",
+    "2026-12-02T19:49:48Z resumed tech/HE-50-reference-gallery head de8698c on be89f14, unparked by the supervisor, at review round 3"
    ],
    "claimed": "2026-12-02T01:52:18Z",
    "implemented": "2026-12-02T08:52:10Z",
-   "wall_s": 52537,
+   "wall_s": 65666,
    "implement_s": 25192,
    "title": "Reference review through the owner's gallery",
    "type": "tech",
    "effort": "M",
    "risk": "med",
-   "stage": "parked",
+   "stage": "done",
    "agents": {
     "followup-filer": 1,
     "ticket-implementer": 4,
-    "ticket-reviewer": 2
+    "ticket-reviewer": 3
    },
-   "agent_tok_eq": 2487022,
+   "agent_tok_eq": 2667890,
    "attended_tok_eq": 0,
    "agent_tool_errors": 10
   },
@@ -609,62 +717,83 @@
   },
   "HE-55": {
    "first": "2026-12-02T17:36:13Z",
-   "last": "2026-12-02T17:38:21Z",
+   "last": "2026-12-02T23:08:41Z",
    "rounds": [
     {
      "round": 1,
      "verdict": "CHANGES_REQUESTED",
      "findings": 3
+    },
+    {
+     "round": 2,
+     "verdict": "APPROVE",
+     "findings": 0
     }
    ],
-   "fixes": 0,
+   "fixes": 1,
    "full_runs": [],
    "infra": 0,
-   "outcome": "parked",
+   "outcome": "shipped",
    "notes": [
-    "2026-12-02T17:38:21Z parked needs owner: which option of HE-55 holds, and does the reworded E-COL-6 row land as written"
+    "2026-12-02T17:38:21Z parked needs owner: which option of HE-55 holds, and does the reworded E-COL-6 row land as written",
+    "2026-12-02T22:52:07Z resumed tech/HE-55-e-col-6-wording head c20d1f1, unparked with option 1 in an Owner decision section, at fix round 1"
    ],
    "claimed": "2026-12-02T17:36:13Z",
    "implemented": "2026-12-02T17:36:14Z",
-   "wall_s": 128,
+   "wall_s": 19948,
    "implement_s": 1,
    "title": "E-COL-6 claims a P3 device check that no run performs",
    "type": "tech",
    "effort": "S",
    "risk": "low",
-   "stage": "parked",
+   "stage": "done",
    "agents": {
-    "ticket-implementer": 1,
-    "ticket-reviewer": 1
+    "ticket-implementer": 2,
+    "ticket-reviewer": 2
    },
-   "agent_tok_eq": 591082,
+   "agent_tok_eq": 846892,
    "attended_tok_eq": 0,
    "agent_tool_errors": 1
   },
   "HE-59": {
    "first": "2026-12-02T17:03:30Z",
-   "last": "2026-12-02T17:03:31Z",
-   "rounds": [],
-   "fixes": 0,
+   "last": "2026-12-02T21:39:26Z",
+   "rounds": [
+    {
+     "round": 1,
+     "verdict": "CHANGES_REQUESTED",
+     "findings": 2
+    },
+    {
+     "round": 2,
+     "verdict": "APPROVE",
+     "findings": 1
+    }
+   ],
+   "fixes": 1,
    "full_runs": [],
    "infra": 0,
-   "outcome": "parked",
+   "outcome": "shipped",
    "notes": [
     "2026-12-02T17:03:30Z blocked needs owner: what does a version 1 or 2 scene file promise after HE-3",
     "2026-12-02T17:03:31Z parked needs owner: a Decisions entry on old scene file versions, options A B C on the issue"
    ],
-   "wall_s": 1,
+   "claimed": "2026-12-02T21:34:43Z",
+   "implemented": "2026-12-02T21:34:43Z",
+   "wall_s": 16556,
+   "implement_s": 0,
    "title": "Scene files v1 and v2 render differently since HE-3 under the same version",
    "type": "bug",
    "effort": "M",
    "risk": "med",
-   "stage": "parked",
+   "stage": "done",
    "agents": {
-    "ticket-implementer": 1
+    "ticket-implementer": 3,
+    "ticket-reviewer": 2
    },
-   "agent_tok_eq": 119914,
+   "agent_tok_eq": 999835,
    "attended_tok_eq": 0,
-   "agent_tool_errors": 1
+   "agent_tool_errors": 4
   },
   "HE-60": {
    "first": "2026-12-02T16:59:17Z",
@@ -697,6 +826,384 @@
    "agent_tok_eq": 1041204,
    "attended_tok_eq": 0,
    "agent_tool_errors": 1
+  },
+  "HE-62": {
+   "first": "2026-12-02T22:48:50Z",
+   "last": "2026-12-02T22:51:32Z",
+   "rounds": [
+    {
+     "round": 1,
+     "verdict": "APPROVE",
+     "findings": 5
+    }
+   ],
+   "fixes": 0,
+   "full_runs": [],
+   "infra": 0,
+   "outcome": "shipped",
+   "notes": [],
+   "claimed": "2026-12-02T22:48:50Z",
+   "implemented": "2026-12-02T22:48:50Z",
+   "wall_s": 162,
+   "implement_s": 0,
+   "title": "E-TEX-11 footprint test fails on a one-time 2.6 MiB step after replace 5",
+   "type": "bug",
+   "effort": "M",
+   "risk": "low",
+   "stage": "done",
+   "agents": {
+    "ticket-implementer": 1,
+    "ticket-reviewer": 1
+   },
+   "agent_tok_eq": 1240065,
+   "attended_tok_eq": 0,
+   "agent_tool_errors": 0
+  },
+  "HE-63": {
+   "first": "2026-12-04T04:59:34Z",
+   "last": "2026-12-04T05:03:18Z",
+   "rounds": [
+    {
+     "round": 1,
+     "verdict": "APPROVE",
+     "findings": 6
+    }
+   ],
+   "fixes": 0,
+   "full_runs": [],
+   "infra": 0,
+   "outcome": "shipped",
+   "notes": [],
+   "claimed": "2026-12-04T04:59:34Z",
+   "implemented": "2026-12-04T04:59:35Z",
+   "wall_s": 224,
+   "implement_s": 1,
+   "title": "Loop lock and gate tree-moved check: two loops in one checkout voided HE-50's full runs",
+   "type": "tech",
+   "effort": "M",
+   "risk": "med",
+   "stage": "done",
+   "agents": {
+    "ticket-implementer": 1,
+    "ticket-reviewer": 1
+   },
+   "agent_tok_eq": 2750961,
+   "attended_tok_eq": 0,
+   "agent_tool_errors": 1
+  },
+  "HE-66": {
+   "first": "2026-12-02T21:09:12Z",
+   "last": "2026-12-02T22:13:40Z",
+   "rounds": [
+    {
+     "round": 1,
+     "verdict": "CHANGES_REQUESTED",
+     "findings": 6
+    },
+    {
+     "round": 2,
+     "verdict": "APPROVE",
+     "findings": 4
+    }
+   ],
+   "fixes": 1,
+   "full_runs": [],
+   "infra": 0,
+   "outcome": "shipped",
+   "notes": [
+    "2026-12-02T21:13:17Z parked needs owner: which form is the stored reference, A premultiplied readback or B straight alpha",
+    "2026-12-02T21:40:06Z resumed tech/HE-66-gallery-view head 84215c8, unparked by the supervisor with an Owner decision section, option A, at fix round 1"
+   ],
+   "claimed": "2026-12-02T21:09:12Z",
+   "implemented": "2026-12-02T21:09:13Z",
+   "wall_s": 3868,
+   "implement_s": 1,
+   "title": "Gallery uploads the straight-alpha view of a reference and the HE-60 hold in references.py is lifted",
+   "type": "feature",
+   "effort": "M",
+   "risk": "low",
+   "stage": "done",
+   "agents": {
+    "ticket-implementer": 2,
+    "ticket-reviewer": 2
+   },
+   "agent_tok_eq": 4362755,
+   "attended_tok_eq": 0,
+   "agent_tool_errors": 2
+  },
+  "HE-75": {
+   "first": "2026-12-03T00:25:52Z",
+   "last": "2026-12-03T01:07:20Z",
+   "rounds": [
+    {
+     "round": 1,
+     "verdict": "CHANGES_REQUESTED",
+     "findings": 4
+    },
+    {
+     "round": 2,
+     "verdict": "APPROVE",
+     "findings": 2
+    }
+   ],
+   "fixes": 1,
+   "full_runs": [],
+   "infra": 0,
+   "outcome": "shipped",
+   "notes": [],
+   "claimed": "2026-12-03T00:25:52Z",
+   "implemented": "2026-12-03T00:25:52Z",
+   "wall_s": 2488,
+   "implement_s": 0,
+   "title": "Harness writes and reads a stored reference through one pair of functions (PNG reader, record, old view)",
+   "type": "tech",
+   "effort": "M",
+   "risk": "low",
+   "stage": "done",
+   "agents": {
+    "ticket-implementer": 2,
+    "ticket-reviewer": 2
+   },
+   "agent_tok_eq": 3150578,
+   "attended_tok_eq": 0,
+   "agent_tool_errors": 0
+  },
+  "HE-76": {
+   "first": "2026-12-03T01:37:04Z",
+   "last": "2026-12-03T02:03:11Z",
+   "rounds": [
+    {
+     "round": 1,
+     "verdict": "CHANGES_REQUESTED",
+     "findings": 6
+    },
+    {
+     "round": 2,
+     "verdict": "APPROVE",
+     "findings": 2
+    }
+   ],
+   "fixes": 1,
+   "full_runs": [],
+   "infra": 0,
+   "outcome": "shipped",
+   "notes": [],
+   "claimed": "2026-12-03T01:37:04Z",
+   "implemented": "2026-12-03T01:37:04Z",
+   "wall_s": 1567,
+   "implement_s": 0,
+   "title": "Mutation step keeps the baseline output and names the failing tests when the unmutated run is red",
+   "type": "tech",
+   "effort": "S",
+   "risk": "low",
+   "stage": "done",
+   "agents": {
+    "ticket-implementer": 2,
+    "ticket-reviewer": 2
+   },
+   "agent_tok_eq": 1514131,
+   "attended_tok_eq": 0,
+   "agent_tool_errors": 0
+  },
+  "HE-77": {
+   "first": "2026-12-03T02:28:31Z",
+   "last": "2026-12-03T02:55:07Z",
+   "rounds": [
+    {
+     "round": 1,
+     "verdict": "CHANGES_REQUESTED",
+     "findings": 4
+    },
+    {
+     "round": 2,
+     "verdict": "APPROVE",
+     "findings": 2
+    }
+   ],
+   "fixes": 1,
+   "full_runs": [],
+   "infra": 0,
+   "outcome": "shipped",
+   "notes": [],
+   "claimed": "2026-12-03T02:28:31Z",
+   "implemented": "2026-12-03T02:28:31Z",
+   "wall_s": 1596,
+   "implement_s": 0,
+   "title": "E-TEX-11's step rule counts the recovery from a dip as a step, so a leak up to 2.5x the limit passes",
+   "type": "bug",
+   "effort": "S",
+   "risk": "low",
+   "stage": "done",
+   "agents": {
+    "ticket-implementer": 2,
+    "ticket-reviewer": 2
+   },
+   "agent_tok_eq": 1261741,
+   "attended_tok_eq": 0,
+   "agent_tool_errors": 1
+  },
+  "HE-81": {
+   "first": "2026-12-03T03:24:06Z",
+   "last": "2026-12-03T04:16:13Z",
+   "rounds": [
+    {
+     "round": 1,
+     "verdict": "APPROVE",
+     "findings": 3
+    }
+   ],
+   "fixes": 0,
+   "full_runs": [],
+   "infra": 0,
+   "outcome": "shipped",
+   "notes": [
+    "2026-12-03T03:24:06Z blocked point 6 needs HE-79's .claude edits; not claimed, no branch",
+    "2026-12-03T03:24:07Z parked "
+   ],
+   "claimed": "2026-12-03T04:13:16Z",
+   "implemented": "2026-12-03T04:13:16Z",
+   "wall_s": 3127,
+   "implement_s": 0,
+   "title": "Gallery approvals bind to the staged bytes; malformed submissions are refused",
+   "type": "bug",
+   "effort": "M",
+   "risk": "med",
+   "stage": "done",
+   "agents": {
+    "followup-filer": 1,
+    "ticket-implementer": 2,
+    "ticket-reviewer": 1
+   },
+   "agent_tok_eq": 1559436,
+   "attended_tok_eq": 0,
+   "agent_tool_errors": 3
+  },
+  "HE-85": {
+   "first": "2026-12-04T07:30:25Z",
+   "last": "2026-12-04T07:33:55Z",
+   "rounds": [
+    {
+     "round": 1,
+     "verdict": "APPROVE",
+     "findings": 4
+    }
+   ],
+   "fixes": 0,
+   "full_runs": [],
+   "infra": 0,
+   "outcome": "shipped",
+   "notes": [],
+   "claimed": "2026-12-04T07:30:25Z",
+   "implemented": "2026-12-04T07:30:26Z",
+   "wall_s": 210,
+   "implement_s": 1,
+   "title": "E-GOLD-7 stages a manifest built the way the loop's Close step builds it",
+   "type": "tech",
+   "effort": "S",
+   "risk": "low",
+   "stage": "done",
+   "agents": {
+    "ticket-implementer": 1,
+    "ticket-reviewer": 1
+   },
+   "agent_tok_eq": 1063284,
+   "attended_tok_eq": 0,
+   "agent_tool_errors": 0
+  },
+  "HE-86": {
+   "first": "2026-12-04T06:58:20Z",
+   "last": "2026-12-04T08:29:26Z",
+   "rounds": [
+    {
+     "round": 1,
+     "verdict": "CHANGES_REQUESTED",
+     "findings": 6
+    },
+    {
+     "round": 2,
+     "verdict": "APPROVE",
+     "findings": 3
+    }
+   ],
+   "fixes": 1,
+   "full_runs": [],
+   "infra": 0,
+   "outcome": "shipped",
+   "notes": [
+    "2026-12-04T07:03:38Z parked Needs owner: which form the diff writer takes (A as built, B folded into writeBaseView)",
+    "2026-12-04T08:27:12Z rebased "
+   ],
+   "claimed": "2026-12-04T06:58:20Z",
+   "implemented": "2026-12-04T06:58:21Z",
+   "wall_s": 5466,
+   "implement_s": 1,
+   "title": "A changed reference must name a diff that nothing writes, defines or checks",
+   "type": "bug",
+   "effort": "M",
+   "risk": "low",
+   "stage": "done",
+   "agents": {
+    "ticket-implementer": 2,
+    "ticket-reviewer": 2
+   },
+   "agent_tok_eq": 2721454,
+   "attended_tok_eq": 0,
+   "agent_tool_errors": 3
+  },
+  "HE-113": {
+   "first": "2026-12-04T08:38:02Z",
+   "last": "2026-12-04T08:38:04Z",
+   "rounds": [],
+   "fixes": 0,
+   "full_runs": [],
+   "infra": 0,
+   "outcome": null,
+   "notes": [],
+   "claimed": "2026-12-04T08:38:02Z",
+   "wall_s": 2,
+   "title": "Hold each vendored oracle container to the hash vendor wrote",
+   "type": "tech",
+   "effort": "S",
+   "risk": "low",
+   "stage": "parked",
+   "agents": {
+    "ticket-implementer": 1
+   },
+   "agent_tok_eq": 747052,
+   "attended_tok_eq": 0,
+   "agent_tool_errors": 2
+  },
+  "HE-125": {
+   "first": "2026-12-04T08:05:24Z",
+   "last": "2026-12-04T08:07:10Z",
+   "rounds": [
+    {
+     "round": 1,
+     "verdict": "APPROVE",
+     "findings": 2
+    }
+   ],
+   "fixes": 0,
+   "full_runs": [],
+   "infra": 0,
+   "outcome": "shipped",
+   "notes": [],
+   "claimed": "2026-12-04T08:05:24Z",
+   "implemented": "2026-12-04T08:05:25Z",
+   "wall_s": 106,
+   "implement_s": 1,
+   "title": "references.py rows accepts the gallery's /_blob/ asset URLs",
+   "type": "tech",
+   "effort": "S",
+   "risk": "low",
+   "stage": "done",
+   "agents": {
+    "ticket-implementer": 1,
+    "ticket-reviewer": 1
+   },
+   "agent_tok_eq": 456301,
+   "attended_tok_eq": 0,
+   "agent_tool_errors": 2
   }
  },
  "sessions": [
@@ -775,44 +1282,168 @@
   {
    "session": "1d40ce31-d193-4a52-8a6b-a6fb10fd34c6",
    "start": "2026-12-02T15:14:29Z",
-   "end": "2026-12-02T17:52:40Z",
-   "cost_usd_whole_session": null,
+   "end": "2026-12-02T17:56:39Z",
+   "cost_usd_whole_session": 37.98,
    "compactions": 0,
    "commands": {
     "/ticket:auto": 1
    },
    "tools": {
-    "Bash": 128,
-    "Write": 19,
+    "Bash": 149,
+    "Write": 21,
     "Agent": 15,
-    "Read": 9,
-    "Edit": 1
+    "Read": 12,
+    "Edit": 6,
+    "ToolSearch": 1,
+    "PushNotification": 1
    },
    "tool_wait_s": {
     "Agent": 8913,
-    "Bash": 568
+    "Bash": 631
    },
    "tool_errors": 6,
    "buckets": {
     "overhead:main": {
-     "calls": 2,
-     "in": 4,
-     "cw": 34407,
-     "cr": 56355,
-     "out": 713,
-     "peak_ctx": 46359,
-     "median_ctx": 45383,
-     "tok_eq": 52213
+     "calls": 6,
+     "in": 12,
+     "cw": 38041,
+     "cr": 1009381,
+     "out": 5479,
+     "peak_ctx": 240230,
+     "median_ctx": 238189,
+     "tok_eq": 175896
     },
     "loop": {
-     "calls": 72,
-     "in": 144,
-     "cw": 144388,
-     "cr": 8978160,
-     "out": 57870,
-     "peak_ctx": 190747,
-     "median_ctx": 128674,
-     "tok_eq": 1367795
+     "calls": 88,
+     "in": 176,
+     "cw": 190237,
+     "cr": 12421246,
+     "out": 70983,
+     "peak_ctx": 236596,
+     "median_ctx": 139590,
+     "tok_eq": 1835012
+    }
+   }
+  },
+  {
+   "session": "206ddd0d-83a5-4f12-9d27-4eedaa2f50ed",
+   "start": "2026-12-03T04:24:44Z",
+   "end": "2026-12-03T14:12:08Z",
+   "cost_usd_whole_session": 228.29,
+   "compactions": 0,
+   "commands": {
+    "/ticket:auto": 1
+   },
+   "tools": {
+    "Bash": 151,
+    "Agent": 20,
+    "Write": 10,
+    "Edit": 5,
+    "Read": 2,
+    "ToolSearch": 1,
+    "PushNotification": 1
+   },
+   "tool_wait_s": {
+    "Agent": 33356,
+    "Bash": 1506
+   },
+   "tool_errors": 16,
+   "buckets": {
+    "overhead:main": {
+     "calls": 53,
+     "in": 106,
+     "cw": 116906,
+     "cr": 5680351,
+     "out": 38674,
+     "peak_ctx": 182325,
+     "median_ctx": 114138,
+     "tok_eq": 907644
+    },
+    "overhead:tech/HE-4-layers-blending": {
+     "calls": 6,
+     "in": 12,
+     "cw": 51740,
+     "cr": 319005,
+     "out": 3916,
+     "peak_ctx": 67589,
+     "median_ctx": 59618,
+     "tok_eq": 116168
+    },
+    "overhead:tech/HE-5-transforms-part-motion": {
+     "calls": 4,
+     "in": 8,
+     "cw": 70188,
+     "cr": 257338,
+     "out": 3897,
+     "peak_ctx": 87609,
+     "median_ctx": 81964,
+     "tok_eq": 132962
+    },
+    "overhead:tech/HE-6-batching-depth-rigs": {
+     "calls": 8,
+     "in": 16,
+     "cw": 109149,
+     "cr": 799429,
+     "out": 9372,
+     "peak_ctx": 134598,
+     "median_ctx": 108149,
+     "tok_eq": 263255
+    },
+    "overhead:tech/HE-27-headless-harness-frame-report": {
+     "calls": 5,
+     "in": 10,
+     "cw": 147714,
+     "cr": 584684,
+     "out": 8097,
+     "peak_ctx": 152544,
+     "median_ctx": 145559,
+     "tok_eq": 283606
+    }
+   }
+  },
+  {
+   "session": "2487c97e-4c17-4d33-9623-021a2550a256",
+   "start": "2026-12-03T02:59:16Z",
+   "end": "2026-12-03T03:25:24Z",
+   "cost_usd_whole_session": 2.91,
+   "compactions": 0,
+   "commands": {
+    "/ticket:auto": 1
+   },
+   "tools": {
+    "Bash": 40,
+    "Write": 3,
+    "TaskStop": 2,
+    "Agent": 2,
+    "Read": 2,
+    "ToolSearch": 1,
+    "Edit": 1
+   },
+   "tool_wait_s": {
+    "Bash": 1425,
+    "Agent": 90
+   },
+   "tool_errors": 4,
+   "buckets": {
+    "overhead:main": {
+     "calls": 4,
+     "in": 8,
+     "cw": 33169,
+     "cr": 179044,
+     "out": 1594,
+     "peak_ctx": 71664,
+     "median_ctx": 46914,
+     "tok_eq": 67344
+    },
+    "loop": {
+     "calls": 28,
+     "in": 56,
+     "cw": 23129,
+     "cr": 1555630,
+     "out": 11140,
+     "peak_ctx": 70096,
+     "median_ctx": 52790,
+     "tok_eq": 240230
     }
    }
   },
@@ -842,6 +1473,96 @@
      "peak_ctx": 49618,
      "median_ctx": 46525,
      "tok_eq": 96150
+    }
+   }
+  },
+  {
+   "session": "62f783fb-0573-4a91-befe-b5fbb12ab261",
+   "start": "2026-12-02T23:22:03Z",
+   "end": "2026-12-03T02:58:40Z",
+   "cost_usd_whole_session": 42.2,
+   "compactions": 0,
+   "commands": {
+    "/ticket:auto": 1
+   },
+   "tools": {
+    "Bash": 107,
+    "Agent": 13,
+    "Read": 5,
+    "Write": 5,
+    "Edit": 1
+   },
+   "tool_wait_s": {
+    "Agent": 11473,
+    "Bash": 1300
+   },
+   "tool_errors": 7,
+   "buckets": {
+    "overhead:main": {
+     "calls": 3,
+     "in": 6,
+     "cw": 34048,
+     "cr": 180326,
+     "out": 1991,
+     "peak_ctx": 120234,
+     "median_ctx": 47350,
+     "tok_eq": 70554
+    },
+    "loop": {
+     "calls": 63,
+     "in": 126,
+     "cw": 70820,
+     "cr": 5039810,
+     "out": 32456,
+     "peak_ctx": 118170,
+     "median_ctx": 80034,
+     "tok_eq": 754912
+    }
+   }
+  },
+  {
+   "session": "659cee43-a9df-4886-8a5e-0db9280be9fe",
+   "start": "2026-12-04T02:04:42Z",
+   "end": "2026-12-04T07:47:52Z",
+   "cost_usd_whole_session": 123.28,
+   "compactions": 0,
+   "commands": {
+    "/ticket:auto": 1
+   },
+   "tools": {
+    "Bash": 147,
+    "Write": 18,
+    "Agent": 16,
+    "Read": 8,
+    "Edit": 3,
+    "ToolSearch": 1,
+    "PushNotification": 1
+   },
+   "tool_wait_s": {
+    "Agent": 18305,
+    "Bash": 2423
+   },
+   "tool_errors": 7,
+   "buckets": {
+    "overhead:main": {
+     "calls": 4,
+     "in": 8,
+     "cw": 37950,
+     "cr": 471422,
+     "out": 5809,
+     "peak_ctx": 208221,
+     "median_ctx": 126678,
+     "tok_eq": 123633
+    },
+    "loop": {
+     "calls": 69,
+     "in": 138,
+     "cw": 317626,
+     "cr": 7670810,
+     "out": 70388,
+     "peak_ctx": 203131,
+     "median_ctx": 109066,
+     "tok_eq": 1516192
     }
    }
   },
@@ -910,6 +1631,102 @@
      "peak_ctx": 51548,
      "median_ctx": 47671,
      "tok_eq": 96401
+    }
+   }
+  },
+  {
+   "session": "7e03bce2-3fbd-4814-8e70-ab7ec7f74aa7",
+   "start": "2026-12-03T14:14:19Z",
+   "end": "2026-12-03T21:36:26Z",
+   "cost_usd_whole_session": 133.26,
+   "compactions": 0,
+   "commands": {
+    "/ticket:auto": 1
+   },
+   "tools": {
+    "Bash": 148,
+    "Agent": 16,
+    "Write": 10,
+    "Read": 3,
+    "ToolSearch": 1,
+    "PushNotification": 1
+   },
+   "tool_wait_s": {
+    "Agent": 24714,
+    "Bash": 1645,
+    "Read": 600
+   },
+   "tool_errors": 15,
+   "buckets": {
+    "overhead:main": {
+     "calls": 46,
+     "in": 92,
+     "cw": 101583,
+     "cr": 4203941,
+     "out": 35647,
+     "peak_ctx": 158235,
+     "median_ctx": 86448,
+     "tok_eq": 725700
+    },
+    "overhead:tech/HE-27-headless-harness-frame-report": {
+     "calls": 5,
+     "in": 10,
+     "cw": 6153,
+     "cr": 343899,
+     "out": 2585,
+     "peak_ctx": 74026,
+     "median_ctx": 67896,
+     "tok_eq": 55016
+    },
+    "overhead:tech/HE-22-grid-projection": {
+     "calls": 3,
+     "in": 6,
+     "cw": 67584,
+     "cr": 169550,
+     "out": 2262,
+     "peak_ctx": 79536,
+     "median_ctx": 79113,
+     "tok_eq": 112751
+    },
+    "overhead:tech/HE-28-proof-rules": {
+     "calls": 6,
+     "in": 12,
+     "cw": 85499,
+     "cr": 502879,
+     "out": 4969,
+     "peak_ctx": 105416,
+     "median_ctx": 98099,
+     "tok_eq": 182019
+    },
+    "overhead:docs/HE-52-approval-record-writer": {
+     "calls": 3,
+     "in": 6,
+     "cw": 4047,
+     "cr": 342400,
+     "out": 2363,
+     "peak_ctx": 115907,
+     "median_ctx": 115585,
+     "tok_eq": 51120
+    },
+    "overhead:fix/HE-61-alpha-mip-clamp-and-minified-check": {
+     "calls": 3,
+     "in": 6,
+     "cw": 4103,
+     "cr": 376981,
+     "out": 2582,
+     "peak_ctx": 127488,
+     "median_ctx": 127155,
+     "tok_eq": 55743
+    },
+    "overhead:fix/HE-83-done-check-ids-at-head": {
+     "calls": 7,
+     "in": 14,
+     "cw": 13093,
+     "cr": 982306,
+     "out": 7194,
+     "peak_ctx": 147141,
+     "median_ctx": 142263,
+     "tok_eq": 150581
     }
    }
   },
@@ -1114,6 +1931,50 @@
    }
   },
   {
+   "session": "b052ceca-fdcd-4f0b-90d4-7d4a9a986f03",
+   "start": "2026-12-04T07:49:33Z",
+   "end": "2026-12-04T08:48:22Z",
+   "cost_usd_whole_session": null,
+   "compactions": 0,
+   "commands": {
+    "/ticket:auto": 1
+   },
+   "tools": {
+    "Bash": 77,
+    "Agent": 7,
+    "Write": 7,
+    "Read": 3,
+    "Edit": 2
+   },
+   "tool_wait_s": {
+    "Agent": 3034,
+    "Bash": 384
+   },
+   "tool_errors": 4,
+   "buckets": {
+    "overhead:main": {
+     "calls": 1,
+     "in": 2,
+     "cw": 32509,
+     "cr": 15364,
+     "out": 407,
+     "peak_ctx": 47875,
+     "median_ctx": 47875,
+     "tok_eq": 44210
+    },
+    "loop": {
+     "calls": 42,
+     "in": 84,
+     "cw": 72287,
+     "cr": 3427439,
+     "out": 29431,
+     "peak_ctx": 120162,
+     "median_ctx": 82912,
+     "tok_eq": 580342
+    }
+   }
+  },
+  {
    "session": "b47b4e2d-e300-4485-b645-527ac7a9c477",
    "start": "2026-12-02T07:03:16Z",
    "end": "2026-12-02T07:09:37Z",
@@ -1205,6 +2066,138 @@
    }
   },
   {
+   "session": "ca5b3e35-f44c-4ed1-88cb-04f65ba97634",
+   "start": "2026-12-03T21:39:02Z",
+   "end": "2026-12-04T02:03:10Z",
+   "cost_usd_whole_session": 57.7,
+   "compactions": 0,
+   "commands": {
+    "/ticket:auto": 1
+   },
+   "tools": {
+    "Bash": 155,
+    "Agent": 21,
+    "Read": 15,
+    "Write": 12,
+    "Edit": 2,
+    "ToolSearch": 1,
+    "PushNotification": 1
+   },
+   "tool_wait_s": {
+    "Agent": 13577,
+    "Bash": 3688
+   },
+   "tool_errors": 5,
+   "buckets": {
+    "overhead:main": {
+     "calls": 69,
+     "in": 138,
+     "cw": 211895,
+     "cr": 9393451,
+     "out": 73564,
+     "peak_ctx": 254265,
+     "median_ctx": 120621,
+     "tok_eq": 1572172
+    },
+    "overhead:fix/HE-87-urls-bound-to-staging-run": {
+     "calls": 2,
+     "in": 4,
+     "cw": 3766,
+     "cr": 132590,
+     "out": 1730,
+     "peak_ctx": 68638,
+     "median_ctx": 68180,
+     "tok_eq": 26620
+    },
+    "overhead:docs/HE-43-atlas-contract": {
+     "calls": 5,
+     "in": 10,
+     "cw": 11976,
+     "cr": 392711,
+     "out": 5867,
+     "peak_ctx": 85447,
+     "median_ctx": 80812,
+     "tok_eq": 83586
+    },
+    "overhead:fix/HE-72-onscreen-ring-readback": {
+     "calls": 2,
+     "in": 4,
+     "cw": 3554,
+     "cr": 185007,
+     "out": 2099,
+     "peak_ctx": 94739,
+     "median_ctx": 94282,
+     "tok_eq": 33442
+    },
+    "overhead:tech/HE-82-control-gaps-and-d18-decider": {
+     "calls": 2,
+     "in": 4,
+     "cw": 3725,
+     "cr": 204189,
+     "out": 2115,
+     "peak_ctx": 104428,
+     "median_ctx": 103959,
+     "tok_eq": 35654
+    },
+    "overhead:docs/HE-90-d22-rule-1-names-the-approval-check": {
+     "calls": 2,
+     "in": 4,
+     "cw": 3983,
+     "cr": 225194,
+     "out": 2096,
+     "peak_ctx": 115067,
+     "median_ctx": 114590,
+     "tok_eq": 37982
+    }
+   }
+  },
+  {
+   "session": "e40a1817-3575-4988-8281-3197b1ef8584",
+   "start": "2026-12-02T19:30:44Z",
+   "end": "2026-12-02T23:19:06Z",
+   "cost_usd_whole_session": 54.61,
+   "compactions": 0,
+   "commands": {
+    "/ticket:auto": 1
+   },
+   "tools": {
+    "Bash": 152,
+    "Agent": 16,
+    "Write": 16,
+    "Read": 9,
+    "Edit": 1,
+    "ToolSearch": 1,
+    "PushNotification": 1
+   },
+   "tool_wait_s": {
+    "Agent": 10843,
+    "Bash": 2661
+   },
+   "tool_errors": 13,
+   "buckets": {
+    "overhead:main": {
+     "calls": 7,
+     "in": 14,
+     "cw": 37184,
+     "cr": 880797,
+     "out": 5561,
+     "peak_ctx": 197221,
+     "median_ctx": 193555,
+     "tok_eq": 162379
+    },
+    "loop": {
+     "calls": 79,
+     "in": 158,
+     "cw": 210022,
+     "cr": 8159815,
+     "out": 66783,
+     "peak_ctx": 192804,
+     "median_ctx": 104841,
+     "tok_eq": 1412582
+    }
+   }
+  },
+  {
    "session": "e7cdf21b-4265-4094-9bfc-5867abb70324",
    "start": "2026-12-02T00:55:47Z",
    "end": "2026-12-02T00:56:09Z",
@@ -1255,6 +2248,52 @@
      "peak_ctx": 41014,
      "median_ctx": 37864,
      "tok_eq": 68818
+    }
+   }
+  },
+  {
+   "session": "f03dc986-b4c0-4cc8-9d5b-3e3c9fcb3ef9",
+   "start": "2026-12-03T03:26:47Z",
+   "end": "2026-12-03T04:24:15Z",
+   "cost_usd_whole_session": 12.88,
+   "compactions": 0,
+   "commands": {
+    "/ticket:auto": 1
+   },
+   "tools": {
+    "Bash": 57,
+    "Read": 6,
+    "Write": 5,
+    "Agent": 4,
+    "Edit": 1,
+    "ToolSearch": 1,
+    "PushNotification": 1
+   },
+   "tool_wait_s": {
+    "Agent": 2253,
+    "Bash": 1072
+   },
+   "tool_errors": 0,
+   "buckets": {
+    "overhead:main": {
+     "calls": 5,
+     "in": 10,
+     "cw": 3040,
+     "cr": 390457,
+     "out": 1998,
+     "peak_ctx": 100301,
+     "median_ctx": 99464,
+     "tok_eq": 52846
+    },
+    "loop": {
+     "calls": 29,
+     "in": 58,
+     "cw": 50531,
+     "cr": 1876799,
+     "out": 20728,
+     "peak_ctx": 97391,
+     "median_ctx": 59359,
+     "tok_eq": 354542
     }
    }
   },
@@ -1354,16 +2393,24 @@
   }
  ],
  "overhead_by_branch": {
-  "main": 1069820,
-  "docs/d25-d19": 30560,
-  "process/loop-permissions": 12909,
-  "tooling/loop-log": 8812
+  "main": 4919985,
+  "tech/HE-27-headless-harness-frame-report": 338622,
+  "tech/HE-6-batching-depth-rigs": 263255,
+  "tech/HE-28-proof-rules": 182019,
+  "fix/HE-83-done-check-ids-at-head": 150581,
+  "tech/HE-5-transforms-part-motion": 132962,
+  "tech/HE-4-layers-blending": 116168,
+  "tech/HE-22-grid-projection": 112751,
+  "docs/HE-43-atlas-contract": 83586,
+  "fix/HE-61-alpha-mip-clamp-and-minified-check": 55743,
+  "docs/HE-52-approval-record-writer": 51120,
+  "docs/HE-90-d22-rule-1-names-the-approval-check": 37982
  },
  "test_runs": {
-  "n": 190,
-  "full": 47,
-  "red": 76,
-  "wall_s": 33410,
+  "n": 359,
+  "full": 99,
+  "red": 144,
+  "wall_s": 121178,
   "runs": [
    {
     "steps_s": {},
@@ -5159,6 +6206,3493 @@
     "full": true,
     "filters": "full",
     "head": "c20d1f15"
+   },
+   {
+    "steps_s": {
+     "build": 9,
+     "test": 85,
+     "validation": 226,
+     "repeat": 101,
+     "tsan": 479,
+     "ios": 5,
+     "perf": 64
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": null,
+    "run": "20261202-203241",
+    "start": "2026-12-02T19:32:41Z",
+    "wall_s": 984,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "be89f149"
+   },
+   {
+    "steps_s": {
+     "build": 2,
+     "test": 79,
+     "validation": 156,
+     "repeat": 80,
+     "tsan": 538,
+     "ios": 3,
+     "perf": 6
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": 100.0,
+    "ticket": "50",
+    "run": "20261202-204949",
+    "start": "2026-12-02T19:49:50Z",
+    "wall_s": 876,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "de8698c6"
+   },
+   {
+    "steps_s": {
+     "build": 18,
+     "test": 79
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "66",
+    "run": "20261202-211949",
+    "start": "2026-12-02T20:19:49Z",
+    "wall_s": 98,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "de8698c6"
+   },
+   {
+    "steps_s": {
+     "build": 2,
+     "test": 79,
+     "validation": 160,
+     "repeat": 79,
+     "tsan": 554,
+     "ios": 6,
+     "mutation": 81,
+     "perf": 124
+    },
+    "failed_steps": [
+     "mutation"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": 100.0,
+    "ticket": "66",
+    "run": "20261202-212211",
+    "start": "2026-12-02T20:22:11Z",
+    "wall_s": 1096,
+    "exit": "1",
+    "full": true,
+    "filters": "full",
+    "head": "84215c83"
+   },
+   {
+    "steps_s": {
+     "build": 1,
+     "test": 114,
+     "validation": 203,
+     "repeat": 78,
+     "tsan": 507,
+     "ios": 3,
+     "mutation": 691,
+     "perf": 8
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": 100.0,
+    "ticket": "66",
+    "run": "20261202-214052",
+    "start": "2026-12-02T20:40:52Z",
+    "wall_s": 1619,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "84215c83"
+   },
+   {
+    "steps_s": {
+     "build": 24,
+     "test": 77
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "59",
+    "run": "20261202-221804",
+    "start": "2026-12-02T21:18:04Z",
+    "wall_s": 102,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "de8698c6"
+   },
+   {
+    "steps_s": {
+     "build": 2,
+     "test": 88,
+     "validation": 150,
+     "repeat": 79,
+     "tsan": 437,
+     "ios": 4,
+     "perf": 71
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": 100.0,
+    "ticket": "59",
+    "run": "20261202-222001",
+    "start": "2026-12-02T21:20:01Z",
+    "wall_s": 851,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "8a5ed185"
+   },
+   {
+    "steps_s": {
+     "build": 13,
+     "test": 75
+    },
+    "failed_steps": [
+     "test",
+     "trace"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "66",
+    "run": "20261202-224152",
+    "start": "2026-12-02T21:41:52Z",
+    "wall_s": 88,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "a0c2a6cc"
+   },
+   {
+    "steps_s": {
+     "build": 5,
+     "test": 73
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "66",
+    "run": "20261202-224428",
+    "start": "2026-12-02T21:44:28Z",
+    "wall_s": 79,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "a0c2a6cc"
+   },
+   {
+    "steps_s": {
+     "build": 1,
+     "test": 73,
+     "validation": 150,
+     "repeat": 73,
+     "tsan": 369,
+     "ios": 5,
+     "mutation": 691,
+     "perf": 75
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": 100.0,
+    "ticket": "66",
+    "run": "20261202-224600",
+    "start": "2026-12-02T21:46:01Z",
+    "wall_s": 1447,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "2408dd05"
+   },
+   {
+    "steps_s": {
+     "build": 4
+    },
+    "failed_steps": [
+     "build"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "62",
+    "run": "20261202-231710",
+    "start": "2026-12-02T22:17:10Z",
+    "wall_s": 5,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "2408dd05"
+   },
+   {
+    "steps_s": {
+     "build": 7,
+     "test": 86
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "62",
+    "run": "20261202-231722",
+    "start": "2026-12-02T22:17:22Z",
+    "wall_s": 94,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "2408dd05"
+   },
+   {
+    "steps_s": {
+     "build": 4,
+     "test": 107
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "62",
+    "run": "20261202-231918",
+    "start": "2026-12-02T22:19:18Z",
+    "wall_s": 112,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "2408dd05"
+   },
+   {
+    "steps_s": {
+     "build": 7,
+     "test": 115
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "62",
+    "run": "20261202-232121",
+    "start": "2026-12-02T22:21:22Z",
+    "wall_s": 122,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "2408dd05"
+   },
+   {
+    "steps_s": {
+     "build": 19,
+     "test": 84
+    },
+    "failed_steps": [
+     "test",
+     "trace"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "62",
+    "run": "20261202-232724",
+    "start": "2026-12-02T22:27:24Z",
+    "wall_s": 104,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "2408dd05"
+   },
+   {
+    "steps_s": {
+     "build": 5,
+     "test": 100
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "62",
+    "run": "20261202-232945",
+    "start": "2026-12-02T22:29:45Z",
+    "wall_s": 106,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "6b4ffd82"
+   },
+   {
+    "steps_s": {
+     "build": 4,
+     "test": 106
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "62",
+    "run": "20261202-233142",
+    "start": "2026-12-02T22:31:42Z",
+    "wall_s": 110,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "6b4ffd82"
+   },
+   {
+    "steps_s": {
+     "build": 1,
+     "test": 79,
+     "validation": 187,
+     "repeat": 84,
+     "tsan": 409,
+     "ios": 4,
+     "perf": 71
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": 100.0,
+    "ticket": "62",
+    "run": "20261202-233349",
+    "start": "2026-12-02T22:33:49Z",
+    "wall_s": 853,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "9f5aab11"
+   },
+   {
+    "steps_s": {
+     "build": 7,
+     "test": 89,
+     "validation": 163,
+     "repeat": 77,
+     "tsan": 387,
+     "ios": 3,
+     "perf": 65
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": 100.0,
+    "ticket": "55",
+    "run": "20261202-235306",
+    "start": "2026-12-02T22:53:06Z",
+    "wall_s": 807,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "0aecd043"
+   },
+   {
+    "steps_s": {
+     "build": 2,
+     "test": 103,
+     "validation": 203,
+     "repeat": 80,
+     "tsan": 538,
+     "ios": 4,
+     "perf": 6
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": null,
+    "run": "20261203-002332",
+    "start": "2026-12-02T23:23:32Z",
+    "wall_s": 950,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "0aecd043"
+   },
+   {
+    "steps_s": {
+     "build": 27,
+     "test": 103
+    },
+    "failed_steps": [
+     "test"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "75",
+    "run": "20261203-004945",
+    "start": "2026-12-02T23:49:46Z",
+    "wall_s": 130,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "0aecd043"
+   },
+   {
+    "steps_s": {
+     "build": 11,
+     "test": 88
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "75",
+    "run": "20261203-005337",
+    "start": "2026-12-02T23:53:37Z",
+    "wall_s": 100,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "3ab55e89"
+   },
+   {
+    "steps_s": {
+     "build": 2,
+     "test": 85,
+     "validation": 167,
+     "repeat": 80,
+     "tsan": 472,
+     "ios": 5,
+     "mutation": 691,
+     "perf": 85
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": 100.0,
+    "ticket": "75",
+    "run": "20261203-005541",
+    "start": "2026-12-02T23:55:41Z",
+    "wall_s": 1605,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "d83f5143"
+   },
+   {
+    "steps_s": {
+     "build": 1,
+     "test": 81
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "75",
+    "run": "20261203-012319",
+    "start": "2026-12-03T00:23:20Z",
+    "wall_s": 83,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "d83f5143"
+   },
+   {
+    "steps_s": {
+     "build": 9,
+     "test": 103
+    },
+    "failed_steps": [
+     "test",
+     "trace"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "75",
+    "run": "20261203-013015",
+    "start": "2026-12-03T00:30:15Z",
+    "wall_s": 112,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "d83f5143"
+   },
+   {
+    "steps_s": {
+     "build": 3,
+     "test": 105
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "75",
+    "run": "20261203-013229",
+    "start": "2026-12-03T00:32:29Z",
+    "wall_s": 108,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "b1994c1e"
+   },
+   {
+    "steps_s": {
+     "build": 2,
+     "test": 117,
+     "validation": 193,
+     "repeat": 86,
+     "tsan": 530,
+     "ios": 5,
+     "mutation": 763,
+     "perf": 98
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": 100.0,
+    "ticket": "75",
+    "run": "20261203-013423",
+    "start": "2026-12-03T00:34:23Z",
+    "wall_s": 1806,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "3607f93c"
+   },
+   {
+    "steps_s": {
+     "build": 10,
+     "test": 111
+    },
+    "failed_steps": [
+     "test"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "76",
+    "run": "20261203-021200",
+    "start": "2026-12-03T01:12:01Z",
+    "wall_s": 121,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "3607f93c"
+   },
+   {
+    "steps_s": {
+     "build": 6,
+     "test": 105
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "76",
+    "run": "20261203-021556",
+    "start": "2026-12-03T01:15:56Z",
+    "wall_s": 112,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "fb48b368"
+   },
+   {
+    "steps_s": {
+     "build": 2,
+     "test": 103,
+     "validation": 210,
+     "repeat": 88,
+     "tsan": 565,
+     "ios": 4,
+     "perf": 91
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": 100.0,
+    "ticket": "76",
+    "run": "20261203-021804",
+    "start": "2026-12-03T01:18:04Z",
+    "wall_s": 1081,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "09ce4047"
+   },
+   {
+    "steps_s": {
+     "build": 7,
+     "test": 102
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "76",
+    "run": "20261203-024059",
+    "start": "2026-12-03T01:41:00Z",
+    "wall_s": 109,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "09ce4047"
+   },
+   {
+    "steps_s": {
+     "build": 1,
+     "test": 102,
+     "validation": 214,
+     "repeat": 87,
+     "tsan": 536,
+     "ios": 6,
+     "perf": 120
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": 100.0,
+    "ticket": "76",
+    "run": "20261203-024256",
+    "start": "2026-12-03T01:42:56Z",
+    "wall_s": 1083,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "1f2ed744"
+   },
+   {
+    "steps_s": {
+     "build": 7,
+     "test": 87
+    },
+    "failed_steps": [
+     "test",
+     "trace"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "77",
+    "run": "20261203-030709",
+    "start": "2026-12-03T02:07:09Z",
+    "wall_s": 95,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "ce111af4"
+   },
+   {
+    "steps_s": {
+     "build": 6,
+     "test": 86
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "77",
+    "run": "20261203-030909",
+    "start": "2026-12-03T02:09:09Z",
+    "wall_s": 93,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "ce111af4"
+   },
+   {
+    "steps_s": {
+     "build": 2,
+     "test": 88,
+     "validation": 190,
+     "repeat": 87,
+     "tsan": 533,
+     "ios": 4,
+     "perf": 90
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": 100.0,
+    "ticket": "77",
+    "run": "20261203-031051",
+    "start": "2026-12-03T02:10:51Z",
+    "wall_s": 1013,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "db422f00"
+   },
+   {
+    "steps_s": {
+     "build": 5,
+     "test": 115
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "77",
+    "run": "20261203-033241",
+    "start": "2026-12-03T02:32:41Z",
+    "wall_s": 121,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "db422f00"
+   },
+   {
+    "steps_s": {
+     "build": 2,
+     "test": 91,
+     "validation": 169,
+     "repeat": 82,
+     "tsan": 596,
+     "ios": 3,
+     "perf": 78
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": 100.0,
+    "ticket": "77",
+    "run": "20261203-033449",
+    "start": "2026-12-03T02:34:49Z",
+    "wall_s": 1039,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "d41d8c70"
+   },
+   {
+    "steps_s": {
+     "build": 7,
+     "test": 104,
+     "validation": 222,
+     "repeat": 88,
+     "tsan": 477,
+     "ios": 4,
+     "perf": 74
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": null,
+    "run": "20261203-040457",
+    "start": "2026-12-03T03:04:57Z",
+    "wall_s": 992,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "d41d8c70"
+   },
+   {
+    "steps_s": {
+     "build": 2,
+     "test": 82,
+     "validation": 231,
+     "repeat": 85,
+     "tsan": 446,
+     "ios": 4,
+     "perf": 5
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": null,
+    "run": "20261203-042754",
+    "start": "2026-12-03T03:27:54Z",
+    "wall_s": 868,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "d41d8c70"
+   },
+   {
+    "steps_s": {
+     "build": 11,
+     "test": 91
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "81",
+    "run": "20261203-045105",
+    "start": "2026-12-03T03:51:05Z",
+    "wall_s": 103,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "9d70e0df"
+   },
+   {
+    "steps_s": {
+     "build": 1,
+     "test": 122,
+     "validation": 196,
+     "repeat": 115,
+     "tsan": 599,
+     "ios": 5,
+     "perf": 108
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": 100.0,
+    "ticket": "81",
+    "run": "20261203-045306",
+    "start": "2026-12-03T03:53:06Z",
+    "wall_s": 1162,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "9d70e0df"
+   },
+   {
+    "steps_s": {
+     "build": 6,
+     "test": 85,
+     "validation": 175,
+     "repeat": 82,
+     "tsan": 504,
+     "ios": 3,
+     "perf": 72
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": null,
+    "run": "20261203-052613",
+    "start": "2026-12-03T04:26:13Z",
+    "wall_s": 942,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "9d70e0df"
+   },
+   {
+    "steps_s": {
+     "build": 14
+    },
+    "failed_steps": [
+     "build"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "4",
+    "run": "20261203-055112",
+    "start": "2026-12-03T04:51:12Z",
+    "wall_s": 15,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "9d70e0df"
+   },
+   {
+    "steps_s": {
+     "build": 20,
+     "test": 6
+    },
+    "failed_steps": [
+     "test",
+     "trace"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "4",
+    "run": "20261203-055135",
+    "start": "2026-12-03T04:51:35Z",
+    "wall_s": 27,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "9d70e0df"
+   },
+   {
+    "steps_s": {
+     "build": 5,
+     "test": 81
+    },
+    "failed_steps": [
+     "test",
+     "trace"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "4",
+    "run": "20261203-055212",
+    "start": "2026-12-03T04:52:12Z",
+    "wall_s": 88,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "9d70e0df"
+   },
+   {
+    "steps_s": {
+     "build": 20,
+     "test": 131
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "4",
+    "run": "20261203-055516",
+    "start": "2026-12-03T04:55:17Z",
+    "wall_s": 151,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "1f46e305"
+   },
+   {
+    "steps_s": {
+     "build": 7,
+     "test": 85
+    },
+    "failed_steps": [
+     "test",
+     "trace"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "4",
+    "run": "20261203-060144",
+    "start": "2026-12-03T05:01:44Z",
+    "wall_s": 93,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "c5632a76"
+   },
+   {
+    "steps_s": {
+     "build": 23,
+     "test": 83
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "4",
+    "run": "20261203-060344",
+    "start": "2026-12-03T05:03:44Z",
+    "wall_s": 107,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "1f452804"
+   },
+   {
+    "steps_s": {
+     "build": 7,
+     "test": 81
+    },
+    "failed_steps": [
+     "test"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "4",
+    "run": "20261203-060839",
+    "start": "2026-12-03T05:08:39Z",
+    "wall_s": 88,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "494e360e"
+   },
+   {
+    "steps_s": {
+     "build": 22,
+     "test": 82
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "4",
+    "run": "20261203-061101",
+    "start": "2026-12-03T05:11:01Z",
+    "wall_s": 105,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "6cce628e"
+   },
+   {
+    "steps_s": {
+     "build": 6,
+     "test": 108
+    },
+    "failed_steps": [
+     "test",
+     "trace"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "4",
+    "run": "20261203-061405",
+    "start": "2026-12-03T05:14:05Z",
+    "wall_s": 115,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "b00c428d"
+   },
+   {
+    "steps_s": {
+     "build": 11,
+     "test": 118
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "4",
+    "run": "20261203-061609",
+    "start": "2026-12-03T05:16:09Z",
+    "wall_s": 130,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "b00c428d"
+   },
+   {
+    "steps_s": {
+     "build": 7,
+     "test": 115,
+     "validation": 208,
+     "repeat": 83,
+     "tsan": 545,
+     "ios": 9,
+     "mutation": 810,
+     "perf": 123
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": 100.0,
+    "ticket": "4",
+    "run": "20261203-061848",
+    "start": "2026-12-03T05:18:48Z",
+    "wall_s": 1918,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "1513d7fe"
+   },
+   {
+    "steps_s": {
+     "build": 24,
+     "test": 96
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "4",
+    "run": "20261203-065648",
+    "start": "2026-12-03T05:56:48Z",
+    "wall_s": 121,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "1513d7fe"
+   },
+   {
+    "steps_s": {
+     "build": 1,
+     "test": 84,
+     "validation": 231,
+     "repeat": 86,
+     "tsan": 615,
+     "ios": 5,
+     "mutation": 762,
+     "perf": 166
+    },
+    "failed_steps": [],
+    "survivors": 1,
+    "flaky": 0,
+    "diffcov": 100.0,
+    "ticket": "4",
+    "run": "20261203-065857",
+    "start": "2026-12-03T05:58:57Z",
+    "wall_s": 1965,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "b1ce88b5"
+   },
+   {
+    "steps_s": {
+     "build": 28
+    },
+    "failed_steps": [
+     "build"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "5",
+    "run": "20261203-075419",
+    "start": "2026-12-03T06:54:19Z",
+    "wall_s": 28,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "b1ce88b5"
+   },
+   {
+    "steps_s": {
+     "build": 12
+    },
+    "failed_steps": [
+     "build"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "5",
+    "run": "20261203-075855",
+    "start": "2026-12-03T06:58:55Z",
+    "wall_s": 13,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "b1ce88b5"
+   },
+   {
+    "steps_s": {
+     "build": 20,
+     "test": 84
+    },
+    "failed_steps": [
+     "test",
+     "trace"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "5",
+    "run": "20261203-075925",
+    "start": "2026-12-03T06:59:25Z",
+    "wall_s": 105,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "b1ce88b5"
+   },
+   {
+    "steps_s": {
+     "build": 6,
+     "test": 120
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "5",
+    "run": "20261203-080120",
+    "start": "2026-12-03T07:01:20Z",
+    "wall_s": 126,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "b1ce88b5"
+   },
+   {
+    "steps_s": {
+     "build": 2,
+     "test": 85,
+     "validation": 262,
+     "repeat": 84,
+     "tsan": 585,
+     "ios": 8,
+     "mutation": 739,
+     "perf": 180
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": 100.0,
+    "ticket": "5",
+    "run": "20261203-080455",
+    "start": "2026-12-03T07:04:55Z",
+    "wall_s": 1966,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "94398460"
+   },
+   {
+    "steps_s": {
+     "build": 18,
+     "test": 76
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "5",
+    "run": "20261203-084714",
+    "start": "2026-12-03T07:47:14Z",
+    "wall_s": 94,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "94398460"
+   },
+   {
+    "steps_s": {
+     "build": 1,
+     "test": 79,
+     "validation": 167,
+     "repeat": 78,
+     "tsan": 479,
+     "ios": 8,
+     "mutation": 755,
+     "perf": 143
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": 100.0,
+    "ticket": "5",
+    "run": "20261203-084921",
+    "start": "2026-12-03T07:49:21Z",
+    "wall_s": 1723,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "85c30eaf"
+   },
+   {
+    "steps_s": {
+     "build": 18,
+     "test": 80
+    },
+    "failed_steps": [
+     "test",
+     "trace"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "6",
+    "run": "20261203-094225",
+    "start": "2026-12-03T08:42:25Z",
+    "wall_s": 100,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "85c30eaf"
+   },
+   {
+    "steps_s": {
+     "build": 9,
+     "test": 117
+    },
+    "failed_steps": [
+     "trace"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "6",
+    "run": "20261203-094610",
+    "start": "2026-12-03T08:46:10Z",
+    "wall_s": 127,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "85c30eaf"
+   },
+   {
+    "steps_s": {
+     "build": 14
+    },
+    "failed_steps": [
+     "build"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "6",
+    "run": "20261203-095113",
+    "start": "2026-12-03T08:51:13Z",
+    "wall_s": 15,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "f4232317"
+   },
+   {
+    "steps_s": {
+     "build": 15,
+     "test": 80
+    },
+    "failed_steps": [
+     "trace"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "6",
+    "run": "20261203-095137",
+    "start": "2026-12-03T08:51:37Z",
+    "wall_s": 96,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "f4232317"
+   },
+   {
+    "steps_s": {
+     "build": 10,
+     "test": 111
+    },
+    "failed_steps": [
+     "test",
+     "trace"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "6",
+    "run": "20261203-095711",
+    "start": "2026-12-03T08:57:11Z",
+    "wall_s": 123,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "c0c031cc"
+   },
+   {
+    "steps_s": {
+     "build": 21
+    },
+    "failed_steps": [
+     "build"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "6",
+    "run": "20261203-100419",
+    "start": "2026-12-03T09:04:19Z",
+    "wall_s": 22,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "c4746208"
+   },
+   {
+    "steps_s": {
+     "build": 18,
+     "test": 82
+    },
+    "failed_steps": [
+     "test",
+     "trace"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "6",
+    "run": "20261203-100449",
+    "start": "2026-12-03T09:04:49Z",
+    "wall_s": 102,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "c4746208"
+   },
+   {
+    "steps_s": {
+     "build": 5,
+     "test": 79
+    },
+    "failed_steps": [
+     "test",
+     "trace"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "6",
+    "run": "20261203-100640",
+    "start": "2026-12-03T09:06:40Z",
+    "wall_s": 85,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "c4746208"
+   },
+   {
+    "steps_s": {
+     "build": 17,
+     "test": 115
+    },
+    "failed_steps": [
+     "trace"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "6",
+    "run": "20261203-100827",
+    "start": "2026-12-03T09:08:27Z",
+    "wall_s": 133,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "c4746208"
+   },
+   {
+    "steps_s": {
+     "build": 18,
+     "test": 106
+    },
+    "failed_steps": [
+     "test",
+     "trace"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "6",
+    "run": "20261203-101223",
+    "start": "2026-12-03T09:12:23Z",
+    "wall_s": 125,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "d6c25506"
+   },
+   {
+    "steps_s": {
+     "build": 3
+    },
+    "failed_steps": [
+     "build"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "6",
+    "run": "20261203-101858",
+    "start": "2026-12-03T09:18:58Z",
+    "wall_s": 4,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "d6c25506"
+   },
+   {
+    "steps_s": {
+     "build": 5
+    },
+    "failed_steps": [
+     "build"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "6",
+    "run": "20261203-101906",
+    "start": "2026-12-03T09:19:06Z",
+    "wall_s": 6,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "d6c25506"
+   },
+   {
+    "steps_s": {
+     "build": 7,
+     "test": 83
+    },
+    "failed_steps": [
+     "test",
+     "trace"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "6",
+    "run": "20261203-101917",
+    "start": "2026-12-03T09:19:17Z",
+    "wall_s": 91,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "d6c25506"
+   },
+   {
+    "steps_s": {
+     "build": 11,
+     "test": 86
+    },
+    "failed_steps": [
+     "test"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "6",
+    "run": "20261203-102332",
+    "start": "2026-12-03T09:23:32Z",
+    "wall_s": 98,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "300b425c"
+   },
+   {
+    "steps_s": {
+     "build": 6,
+     "test": 92
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "6",
+    "run": "20261203-102523",
+    "start": "2026-12-03T09:25:23Z",
+    "wall_s": 99,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "300b425c"
+   },
+   {
+    "steps_s": {
+     "build": 2,
+     "test": 104,
+     "validation": 194,
+     "repeat": 83,
+     "tsan": 398,
+     "ios": 6,
+     "mutation": 717,
+     "perf": 13
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": 100.0,
+    "ticket": "6",
+    "run": "20261203-103009",
+    "start": "2026-12-03T09:30:09Z",
+    "wall_s": 1535,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "4b1a6886"
+   },
+   {
+    "steps_s": {
+     "build": 14,
+     "test": 81
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "6",
+    "run": "20261203-110552",
+    "start": "2026-12-03T10:05:52Z",
+    "wall_s": 95,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "4b1a6886"
+   },
+   {
+    "steps_s": {
+     "build": 1,
+     "test": 90,
+     "validation": 213,
+     "repeat": 92,
+     "tsan": 485,
+     "ios": 5,
+     "mutation": 703,
+     "perf": 21
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": 100.0,
+    "ticket": "6",
+    "run": "20261203-110941",
+    "start": "2026-12-03T10:09:41Z",
+    "wall_s": 1622,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "18637723"
+   },
+   {
+    "steps_s": {
+     "build": 3
+    },
+    "failed_steps": [
+     "build"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "27",
+    "run": "20261203-121024",
+    "start": "2026-12-03T11:10:24Z",
+    "wall_s": 3,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "6f4e4e06"
+   },
+   {
+    "steps_s": {
+     "build": 22,
+     "test": 82
+    },
+    "failed_steps": [
+     "test",
+     "trace"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "27",
+    "run": "20261203-121032",
+    "start": "2026-12-03T11:10:32Z",
+    "wall_s": 105,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "6f4e4e06"
+   },
+   {
+    "steps_s": {
+     "build": 6,
+     "test": 86
+    },
+    "failed_steps": [
+     "trace"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "27",
+    "run": "20261203-121253",
+    "start": "2026-12-03T11:12:53Z",
+    "wall_s": 93,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "6f4e4e06"
+   },
+   {
+    "steps_s": {
+     "build": 25,
+     "test": 87
+    },
+    "failed_steps": [
+     "trace"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "27",
+    "run": "20261203-122512",
+    "start": "2026-12-03T11:25:12Z",
+    "wall_s": 113,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "73f3be66"
+   },
+   {
+    "steps_s": {
+     "build": 11,
+     "test": 2
+    },
+    "failed_steps": [
+     "test",
+     "trace"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "27",
+    "run": "20261203-123357",
+    "start": "2026-12-03T11:33:57Z",
+    "wall_s": 14,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "73f3be66"
+   },
+   {
+    "steps_s": {
+     "build": 8,
+     "test": 262
+    },
+    "failed_steps": [
+     "test",
+     "trace"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "27",
+    "run": "20261203-123436",
+    "start": "2026-12-03T11:34:36Z",
+    "wall_s": 271,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "73f3be66"
+   },
+   {
+    "steps_s": {
+     "build": 5
+    },
+    "failed_steps": [
+     "build"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "27",
+    "run": "20261203-124523",
+    "start": "2026-12-03T11:45:23Z",
+    "wall_s": 6,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "73f3be66"
+   },
+   {
+    "steps_s": {
+     "build": 7,
+     "test": 213
+    },
+    "failed_steps": [
+     "test",
+     "trace"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "27",
+    "run": "20261203-124542",
+    "start": "2026-12-03T11:45:42Z",
+    "wall_s": 221,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "73f3be66"
+   },
+   {
+    "steps_s": {
+     "build": 15,
+     "test": 138
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "27",
+    "run": "20261203-125120",
+    "start": "2026-12-03T11:51:20Z",
+    "wall_s": 154,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "73f3be66"
+   },
+   {
+    "steps_s": {
+     "build": 7,
+     "test": 163
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "27",
+    "run": "20261203-125525",
+    "start": "2026-12-03T11:55:25Z",
+    "wall_s": 171,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "11e874e0"
+   },
+   {
+    "steps_s": {
+     "build": 11,
+     "test": 129
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "27",
+    "run": "20261203-125859",
+    "start": "2026-12-03T11:58:59Z",
+    "wall_s": 142,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "11e874e0"
+   },
+   {
+    "steps_s": {
+     "build": 2,
+     "test": 143,
+     "validation": 250,
+     "repeat": 126,
+     "tsan": 626,
+     "ios": 10,
+     "mutation": 843,
+     "perf": 24
+    },
+    "failed_steps": [
+     "diffcov"
+    ],
+    "survivors": 1,
+    "flaky": 0,
+    "diffcov": 100.0,
+    "ticket": "27",
+    "run": "20261203-130428",
+    "start": "2026-12-03T12:04:28Z",
+    "wall_s": 2045,
+    "exit": "1",
+    "full": true,
+    "filters": "full",
+    "head": "da2e249d"
+   },
+   {
+    "steps_s": {
+     "build": 3
+    },
+    "failed_steps": [
+     "build"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "27",
+    "run": "20261203-133923",
+    "start": "2026-12-03T12:39:23Z",
+    "wall_s": 4,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "da2e249d"
+   },
+   {
+    "steps_s": {
+     "build": 7,
+     "test": 136
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "27",
+    "run": "20261203-133945",
+    "start": "2026-12-03T12:39:45Z",
+    "wall_s": 144,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "da2e249d"
+   },
+   {
+    "steps_s": {
+     "build": 2,
+     "test": 133,
+     "validation": 331,
+     "repeat": 158,
+     "tsan": 543,
+     "ios": 7,
+     "mutation": 753,
+     "perf": 152
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": 100.0,
+    "ticket": "27",
+    "run": "20261203-134237",
+    "start": "2026-12-03T12:42:38Z",
+    "wall_s": 2101,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "2be0b7e6"
+   },
+   {
+    "steps_s": {
+     "build": 7,
+     "test": 128,
+     "validation": 239,
+     "repeat": 131,
+     "tsan": 543,
+     "ios": 6,
+     "mutation": 790,
+     "perf": 164
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": 100.0,
+    "ticket": "27",
+    "run": "20261203-141813",
+    "start": "2026-12-03T13:18:13Z",
+    "wall_s": 2019,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "0b14b25f"
+   },
+   {
+    "steps_s": {
+     "build": 4,
+     "test": 105
+    },
+    "failed_steps": [
+     "test",
+     "trace"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "27",
+    "run": "20261203-145230",
+    "start": "2026-12-03T13:52:30Z",
+    "wall_s": 109,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "0b14b25f"
+   },
+   {
+    "steps_s": {
+     "build": 20,
+     "test": 78,
+     "validation": 173,
+     "repeat": 76,
+     "tsan": 364,
+     "ios": 6,
+     "perf": 125
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": null,
+    "run": "20261203-151602",
+    "start": "2026-12-03T14:16:02Z",
+    "wall_s": 854,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "0ec20f71"
+   },
+   {
+    "steps_s": {
+     "build": 23,
+     "test": 125
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "27",
+    "run": "20261203-153906",
+    "start": "2026-12-03T14:39:06Z",
+    "wall_s": 148,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "bd4e589f"
+   },
+   {
+    "steps_s": {
+     "build": 1,
+     "test": 127,
+     "validation": 248,
+     "repeat": 124,
+     "tsan": 528,
+     "ios": 7,
+     "mutation": 832,
+     "perf": 167
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": 100.0,
+    "ticket": "27",
+    "run": "20261203-154151",
+    "start": "2026-12-03T14:41:51Z",
+    "wall_s": 2046,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "9fe15140"
+   },
+   {
+    "steps_s": {
+     "build": 26,
+     "test": 121
+    },
+    "failed_steps": [
+     "trace"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "22",
+    "run": "20261203-163417",
+    "start": "2026-12-03T15:34:17Z",
+    "wall_s": 148,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "208bfc07"
+   },
+   {
+    "steps_s": {
+     "build": 25
+    },
+    "failed_steps": [
+     "build"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "22",
+    "run": "20261203-164409",
+    "start": "2026-12-03T15:44:09Z",
+    "wall_s": 25,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "1d49ee82"
+   },
+   {
+    "steps_s": {
+     "build": 20,
+     "test": 127
+    },
+    "failed_steps": [
+     "test"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "22",
+    "run": "20261203-164439",
+    "start": "2026-12-03T15:44:39Z",
+    "wall_s": 147,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "1d49ee82"
+   },
+   {
+    "steps_s": {
+     "build": 8,
+     "test": 124
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "22",
+    "run": "20261203-164738",
+    "start": "2026-12-03T15:47:38Z",
+    "wall_s": 133,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "1d49ee82"
+   },
+   {
+    "steps_s": {
+     "build": 22,
+     "test": 131
+    },
+    "failed_steps": [
+     "test"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "22",
+    "run": "20261203-165332",
+    "start": "2026-12-03T15:53:32Z",
+    "wall_s": 154,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "5a4d38b7"
+   },
+   {
+    "steps_s": {
+     "build": 7,
+     "test": 133
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "22",
+    "run": "20261203-165616",
+    "start": "2026-12-03T15:56:16Z",
+    "wall_s": 141,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "5a4d38b7"
+   },
+   {
+    "steps_s": {
+     "build": 7
+    },
+    "failed_steps": [
+     "build"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "22",
+    "run": "20261203-170300",
+    "start": "2026-12-03T16:03:00Z",
+    "wall_s": 8,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "5f67497d"
+   },
+   {
+    "steps_s": {
+     "build": 8,
+     "test": 131
+    },
+    "failed_steps": [
+     "test"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "22",
+    "run": "20261203-170320",
+    "start": "2026-12-03T16:03:20Z",
+    "wall_s": 140,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "5f67497d"
+   },
+   {
+    "steps_s": {
+     "build": 7,
+     "test": 129
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "22",
+    "run": "20261203-170549",
+    "start": "2026-12-03T16:05:49Z",
+    "wall_s": 136,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "5f67497d"
+   },
+   {
+    "steps_s": {
+     "build": 7,
+     "test": 132,
+     "validation": 276,
+     "repeat": 130,
+     "tsan": 621,
+     "ios": 11,
+     "mutation": 792,
+     "perf": 16
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": 100.0,
+    "ticket": "22",
+    "run": "20261203-171151",
+    "start": "2026-12-03T16:11:51Z",
+    "wall_s": 1997,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "c569e5a6"
+   },
+   {
+    "steps_s": {
+     "build": 22
+    },
+    "failed_steps": [
+     "build"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "28",
+    "run": "20261203-180625",
+    "start": "2026-12-03T17:06:26Z",
+    "wall_s": 22,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "c569e5a6"
+   },
+   {
+    "steps_s": {
+     "build": 23,
+     "test": 157,
+     "receipt": 1
+    },
+    "failed_steps": [
+     "test",
+     "trace",
+     "receipt"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "28",
+    "run": "20261203-181629",
+    "start": "2026-12-03T17:16:29Z",
+    "wall_s": 183,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "c569e5a6"
+   },
+   {
+    "steps_s": {
+     "build": 7,
+     "test": 147,
+     "receipt": 1
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "28",
+    "run": "20261203-182104",
+    "start": "2026-12-03T17:21:04Z",
+    "wall_s": 156,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "c569e5a6"
+   },
+   {
+    "steps_s": {
+     "build": 14,
+     "test": 147,
+     "receipt": 1
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "28",
+    "run": "20261203-182454",
+    "start": "2026-12-03T17:24:54Z",
+    "wall_s": 163,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "c569e5a6"
+   },
+   {
+    "steps_s": {
+     "build": 1,
+     "test": 170,
+     "receipt": 1,
+     "validation": 286,
+     "repeat": 142,
+     "tsan": 751,
+     "ios": 6,
+     "mutation": 746,
+     "perf": 191
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": 100.0,
+    "ticket": "28",
+    "run": "20261203-182759",
+    "start": "2026-12-03T17:27:59Z",
+    "wall_s": 2309,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "3f609a31"
+   },
+   {
+    "steps_s": {
+     "build": 10,
+     "test": 141
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "28",
+    "run": "20261203-191559",
+    "start": "2026-12-03T18:15:59Z",
+    "wall_s": 154,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "3f609a31"
+   },
+   {
+    "steps_s": {
+     "build": 1,
+     "test": 143,
+     "validation": 287,
+     "repeat": 141,
+     "tsan": 575,
+     "ios": 4,
+     "mutation": 755,
+     "perf": 177
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": 100.0,
+    "ticket": "28",
+    "run": "20261203-191914",
+    "start": "2026-12-03T18:19:14Z",
+    "wall_s": 2097,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "5877c4cd"
+   },
+   {
+    "steps_s": {
+     "build": 9,
+     "test": 144,
+     "validation": 287,
+     "repeat": 141,
+     "tsan": 573,
+     "ios": 4,
+     "perf": 171
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": 100.0,
+    "ticket": "52",
+    "run": "20261203-195856",
+    "start": "2026-12-03T18:58:56Z",
+    "wall_s": 1342,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "05a47087"
+   },
+   {
+    "steps_s": {
+     "build": 9,
+     "test": 146
+    },
+    "failed_steps": [
+     "test",
+     "receipt"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "61",
+    "run": "20261203-202934",
+    "start": "2026-12-03T19:29:34Z",
+    "wall_s": 157,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "05a47087"
+   },
+   {
+    "steps_s": {
+     "build": 3,
+     "test": 146
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "61",
+    "run": "20261203-203232",
+    "start": "2026-12-03T19:32:32Z",
+    "wall_s": 151,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "2731f151"
+   },
+   {
+    "steps_s": {
+     "build": 7,
+     "test": 146,
+     "validation": 289,
+     "repeat": 144,
+     "tsan": 743,
+     "ios": 5,
+     "mutation": 870,
+     "perf": 185
+    },
+    "failed_steps": [],
+    "survivors": 1,
+    "flaky": 0,
+    "diffcov": 100.0,
+    "ticket": "61",
+    "run": "20261203-203526",
+    "start": "2026-12-03T19:35:26Z",
+    "wall_s": 2404,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "78980bf8"
+   },
+   {
+    "steps_s": {
+     "build": 10,
+     "test": 144
+    },
+    "failed_steps": [
+     "test",
+     "receipt"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "83",
+    "run": "20261203-212409",
+    "start": "2026-12-03T20:24:09Z",
+    "wall_s": 156,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "ce2cfc07"
+   },
+   {
+    "steps_s": {
+     "build": 9,
+     "test": 147
+    },
+    "failed_steps": [
+     "test",
+     "trace",
+     "receipt"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "83",
+    "run": "20261203-212904",
+    "start": "2026-12-03T20:29:04Z",
+    "wall_s": 160,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "ebd5b04a"
+   },
+   {
+    "steps_s": {
+     "build": 8,
+     "test": 159
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "83",
+    "run": "20261203-213204",
+    "start": "2026-12-03T20:32:04Z",
+    "wall_s": 175,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "7127def3"
+   },
+   {
+    "steps_s": {
+     "build": 3,
+     "test": 152,
+     "validation": 440,
+     "repeat": 143,
+     "tsan": 565,
+     "ios": 4,
+     "perf": 180
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": 100.0,
+    "ticket": "83",
+    "run": "20261203-213510",
+    "start": "2026-12-03T20:35:10Z",
+    "wall_s": 1507,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "7127def3"
+   },
+   {
+    "steps_s": {
+     "build": 8,
+     "test": 142
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "83",
+    "run": "20261203-220628",
+    "start": "2026-12-03T21:06:28Z",
+    "wall_s": 154,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "7127def3"
+   },
+   {
+    "steps_s": {
+     "build": 2,
+     "test": 138,
+     "validation": 294,
+     "repeat": 155,
+     "tsan": 583,
+     "ios": 3,
+     "perf": 156
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": 100.0,
+    "ticket": "83",
+    "run": "20261203-220912",
+    "start": "2026-12-03T21:09:12Z",
+    "wall_s": 1349,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "150551de"
+   },
+   {
+    "steps_s": {
+     "build": 8,
+     "test": 174,
+     "validation": 536,
+     "repeat": 143,
+     "tsan": 568,
+     "ios": 4,
+     "perf": 162
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": null,
+    "run": "20261203-224022",
+    "start": "2026-12-03T21:40:22Z",
+    "wall_s": 1608,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "150551de"
+   },
+   {
+    "steps_s": {
+     "build": 9,
+     "test": 142
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "87",
+    "run": "20261203-231403",
+    "start": "2026-12-03T22:14:03Z",
+    "wall_s": 155,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "afcc9177"
+   },
+   {
+    "steps_s": {
+     "build": 2,
+     "test": 143,
+     "validation": 300,
+     "repeat": 170,
+     "tsan": 583,
+     "ios": 4,
+     "perf": 157
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": 100.0,
+    "ticket": "87",
+    "run": "20261203-231652",
+    "start": "2026-12-03T22:16:52Z",
+    "wall_s": 1375,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "afcc9177"
+   },
+   {
+    "steps_s": {
+     "build": 8,
+     "test": 159,
+     "validation": 451,
+     "repeat": 241,
+     "tsan": 725,
+     "ios": 3,
+     "perf": 168
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": 100.0,
+    "ticket": "43",
+    "run": "20261203-234612",
+    "start": "2026-12-03T22:46:12Z",
+    "wall_s": 1769,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "0ee2c1c1"
+   },
+   {
+    "steps_s": {
+     "build": 3,
+     "test": 134
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "43",
+    "run": "20261204-002003",
+    "start": "2026-12-03T23:20:03Z",
+    "wall_s": 140,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "bc804bc9"
+   },
+   {
+    "steps_s": {
+     "build": 20
+    },
+    "failed_steps": [
+     "build"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "72",
+    "run": "20261204-003150",
+    "start": "2026-12-03T23:31:50Z",
+    "wall_s": 20,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "bc804bc9"
+   },
+   {
+    "steps_s": {
+     "build": 22,
+     "test": 134
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "72",
+    "run": "20261204-003214",
+    "start": "2026-12-03T23:32:14Z",
+    "wall_s": 160,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "bc804bc9"
+   },
+   {
+    "steps_s": {
+     "build": 1,
+     "test": 136,
+     "validation": 300,
+     "repeat": 158,
+     "tsan": 735,
+     "ios": 7,
+     "mutation": 930,
+     "perf": 202
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": 100.0,
+    "ticket": "72",
+    "run": "20261204-003519",
+    "start": "2026-12-03T23:35:19Z",
+    "wall_s": 2489,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "ceb54788"
+   },
+   {
+    "steps_s": {
+     "build": 23,
+     "test": 138,
+     "receipt": 1
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "82",
+    "run": "20261204-012510",
+    "start": "2026-12-04T00:25:10Z",
+    "wall_s": 164,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "ceb54788"
+   },
+   {
+    "steps_s": {
+     "build": 10,
+     "test": 138
+    },
+    "failed_steps": [
+     "test",
+     "receipt"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "82",
+    "run": "20261204-012804",
+    "start": "2026-12-04T00:28:04Z",
+    "wall_s": 151,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "ceb54788"
+   },
+   {
+    "steps_s": {
+     "build": 10,
+     "test": 135,
+     "validation": 318,
+     "repeat": 143,
+     "tsan": 566,
+     "ios": 4,
+     "perf": 175
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": 100.0,
+    "ticket": "82",
+    "run": "20261204-013057",
+    "start": "2026-12-04T00:30:57Z",
+    "wall_s": 1369,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "1d65acb4"
+   },
+   {
+    "steps_s": {
+     "build": 9,
+     "test": 155
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "90",
+    "run": "20261204-015918",
+    "start": "2026-12-04T00:59:18Z",
+    "wall_s": 167,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "446cd881"
+   },
+   {
+    "steps_s": {
+     "build": 2,
+     "test": 262,
+     "validation": 441,
+     "repeat": 141,
+     "tsan": 569,
+     "ios": 3,
+     "perf": 180
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": 100.0,
+    "ticket": "90",
+    "run": "20261204-020208",
+    "start": "2026-12-04T01:02:08Z",
+    "wall_s": 1615,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "446cd881"
+   },
+   {
+    "steps_s": {
+     "build": 4,
+     "test": 158,
+     "validation": 415,
+     "repeat": 139,
+     "tsan": 569,
+     "ios": 5,
+     "perf": 6
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": null,
+    "run": "20261204-030859",
+    "start": "2026-12-04T02:08:59Z",
+    "wall_s": 1311,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "06652e44"
+   },
+   {
+    "steps_s": {
+     "build": 18
+    },
+    "failed_steps": [
+     "build"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "35",
+    "run": "20261204-035123",
+    "start": "2026-12-04T02:51:23Z",
+    "wall_s": 19,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "c6ea2ac9"
+   },
+   {
+    "steps_s": {
+     "build": 29,
+     "test": 154,
+     "receipt": 1
+    },
+    "failed_steps": [
+     "test",
+     "trace",
+     "receipt"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "35",
+    "run": "20261204-035218",
+    "start": "2026-12-04T02:52:18Z",
+    "wall_s": 187,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "c6ea2ac9"
+   },
+   {
+    "steps_s": {
+     "build": 6
+    },
+    "failed_steps": [
+     "build"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "35",
+    "run": "20261204-041006",
+    "start": "2026-12-04T03:10:06Z",
+    "wall_s": 7,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "d9fe4f76"
+   },
+   {
+    "steps_s": {
+     "build": 32,
+     "test": 269
+    },
+    "failed_steps": [
+     "test",
+     "trace",
+     "receipt"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "35",
+    "run": "20261204-041029",
+    "start": "2026-12-04T03:10:29Z",
+    "wall_s": 304,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "d9fe4f76"
+   },
+   {
+    "steps_s": {
+     "build": 11,
+     "test": 184
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "35",
+    "run": "20261204-041644",
+    "start": "2026-12-04T03:16:44Z",
+    "wall_s": 198,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "d9fe4f76"
+   },
+   {
+    "steps_s": {
+     "build": 3,
+     "test": 158,
+     "validation": 329,
+     "repeat": 160,
+     "tsan": 611,
+     "ios": 6,
+     "mutation": 811,
+     "perf": 196
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": 100.0,
+    "ticket": "35",
+    "run": "20261204-042112",
+    "start": "2026-12-04T03:21:12Z",
+    "wall_s": 2291,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "25bdb0c3"
+   },
+   {
+    "steps_s": {
+     "build": 61,
+     "test": 244
+    },
+    "failed_steps": [
+     "lint",
+     "test",
+     "trace",
+     "receipt"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "63",
+    "run": "20261204-051424",
+    "start": "2026-12-04T04:14:24Z",
+    "wall_s": 308,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "25bdb0c3"
+   },
+   {
+    "steps_s": {
+     "build": 9,
+     "test": 155
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "63",
+    "run": "20261204-052501",
+    "start": "2026-12-04T04:25:01Z",
+    "wall_s": 167,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "f850b947"
+   },
+   {
+    "steps_s": {
+     "build": 2,
+     "test": 156
+    },
+    "failed_steps": [
+     "test",
+     "trace",
+     "receipt"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "63",
+    "run": "20261204-052907",
+    "start": "2026-12-04T04:29:07Z",
+    "wall_s": 178,
+    "exit": "1",
+    "full": true,
+    "filters": "full",
+    "head": "af4e6d46"
+   },
+   {
+    "steps_s": {
+     "build": 2,
+     "test": 154,
+     "validation": 360,
+     "repeat": 160,
+     "tsan": 609,
+     "ios": 5,
+     "perf": 206
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": 100.0,
+    "ticket": "63",
+    "run": "20261204-053311",
+    "start": "2026-12-04T04:33:11Z",
+    "wall_s": 1515,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "fbe39230"
+   },
+   {
+    "steps_s": {
+     "build": 15,
+     "test": 74
+    },
+    "failed_steps": [
+     "trace",
+     "receipt"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "49",
+    "run": "20261204-062344",
+    "start": "2026-12-04T05:23:44Z",
+    "wall_s": 92,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "fbe39230"
+   },
+   {
+    "steps_s": {
+     "build": 9,
+     "test": 73
+    },
+    "failed_steps": [
+     "trace",
+     "receipt"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "49",
+    "run": "20261204-062535",
+    "start": "2026-12-04T05:25:35Z",
+    "wall_s": 86,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "fbe39230"
+   },
+   {
+    "steps_s": {
+     "build": 11,
+     "test": 71
+    },
+    "failed_steps": [
+     "trace",
+     "receipt"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "49",
+    "run": "20261204-062834",
+    "start": "2026-12-04T05:28:35Z",
+    "wall_s": 84,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "fbe39230"
+   },
+   {
+    "steps_s": {
+     "build": 8
+    },
+    "failed_steps": [
+     "build"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "49",
+    "run": "20261204-063734",
+    "start": "2026-12-04T05:37:34Z",
+    "wall_s": 9,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "fbe39230"
+   },
+   {
+    "steps_s": {
+     "build": 12,
+     "test": 293
+    },
+    "failed_steps": [
+     "test",
+     "trace",
+     "receipt"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "49",
+    "run": "20261204-063758",
+    "start": "2026-12-04T05:37:58Z",
+    "wall_s": 309,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "fbe39230"
+   },
+   {
+    "steps_s": {
+     "build": 5
+    },
+    "failed_steps": [
+     "build"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "49",
+    "run": "20261204-064338",
+    "start": "2026-12-04T05:43:38Z",
+    "wall_s": 6,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "fbe39230"
+   },
+   {
+    "steps_s": {
+     "build": 8,
+     "test": 158
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "49",
+    "run": "20261204-064353",
+    "start": "2026-12-04T05:43:53Z",
+    "wall_s": 169,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "fbe39230"
+   },
+   {
+    "steps_s": {
+     "build": 10,
+     "test": 64
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "49",
+    "run": "20261204-064753",
+    "start": "2026-12-04T05:47:53Z",
+    "wall_s": 77,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "fbe39230"
+   },
+   {
+    "steps_s": {
+     "build": 9,
+     "test": 61
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "49",
+    "run": "20261204-065042",
+    "start": "2026-12-04T05:50:42Z",
+    "wall_s": 73,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "fbe39230"
+   },
+   {
+    "steps_s": {
+     "build": 1,
+     "test": 75,
+     "validation": 289,
+     "repeat": 70,
+     "tsan": 382,
+     "ios": 6,
+     "mutation": 768,
+     "perf": 257
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": 100.0,
+    "ticket": "49",
+    "run": "20261204-065229",
+    "start": "2026-12-04T05:52:29Z",
+    "wall_s": 1868,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "5267d5c4"
+   },
+   {
+    "steps_s": {
+     "build": 28,
+     "test": 66
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "86",
+    "run": "20261204-073938",
+    "start": "2026-12-04T06:39:38Z",
+    "wall_s": 98,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "5267d5c4"
+   },
+   {
+    "steps_s": {
+     "build": 2,
+     "test": 66,
+     "validation": 230,
+     "repeat": 67,
+     "tsan": 277,
+     "ios": 6,
+     "mutation": 71,
+     "perf": 228
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": 100.0,
+    "ticket": "86",
+    "run": "20261204-074132",
+    "start": "2026-12-04T06:41:32Z",
+    "wall_s": 969,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "9921ff4b"
+   },
+   {
+    "steps_s": {
+     "build": 23,
+     "test": 63,
+     "validation": 242,
+     "repeat": 230,
+     "tsan": 387,
+     "ios": 4,
+     "perf": 236
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": 100.0,
+    "ticket": "85",
+    "run": "20261204-080936",
+    "start": "2026-12-04T07:09:36Z",
+    "wall_s": 1205,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "6fe68718"
+   },
+   {
+    "steps_s": {
+     "build": 3,
+     "test": 62
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "125",
+    "run": "20261204-085317",
+    "start": "2026-12-04T07:53:17Z",
+    "wall_s": 68,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "0928f989"
+   },
+   {
+    "steps_s": {
+     "build": 2,
+     "test": 66,
+     "validation": 225,
+     "repeat": 64,
+     "tsan": 238,
+     "ios": 4,
+     "perf": 5
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": 100.0,
+    "ticket": "125",
+    "run": "20261204-085429",
+    "start": "2026-12-04T07:54:29Z",
+    "wall_s": 624,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "0928f989"
+   },
+   {
+    "steps_s": {
+     "build": 22,
+     "test": 62
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "86",
+    "run": "20261204-090904",
+    "start": "2026-12-04T08:09:04Z",
+    "wall_s": 87,
+    "exit": "0",
+    "full": false,
+    "filters": "fast",
+    "head": "a610a3e3"
+   },
+   {
+    "steps_s": {
+     "build": 1,
+     "test": 61,
+     "validation": 225,
+     "repeat": 97,
+     "tsan": 258,
+     "ios": 4,
+     "mutation": 67,
+     "perf": 195
+    },
+    "failed_steps": [],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": 100.0,
+    "ticket": "86",
+    "run": "20261204-091034",
+    "start": "2026-12-04T08:10:34Z",
+    "wall_s": 928,
+    "exit": "0",
+    "full": true,
+    "filters": "full",
+    "head": "a610a3e3"
+   },
+   {
+    "steps_s": {
+     "build": 10,
+     "test": 67
+    },
+    "failed_steps": [
+     "test",
+     "trace",
+     "receipt"
+    ],
+    "survivors": 0,
+    "flaky": 0,
+    "diffcov": null,
+    "ticket": "113",
+    "run": "20261204-093530",
+    "start": "2026-12-04T08:35:30Z",
+    "wall_s": 81,
+    "exit": "1",
+    "full": false,
+    "filters": "fast",
+    "head": "a610a3e3"
    }
   ]
  },
@@ -7391,6 +11925,4274 @@
    "out": 11234,
    "peak_ctx": 43983,
    "tok_eq": 119545,
+   "track": "loop"
+  },
+  {
+   "agent_id": "a8bac94142964bc18",
+   "type": "ticket-reviewer",
+   "description": "Review HE-50 round 3",
+   "ticket": "HE-50",
+   "start": "2026-12-02T20:04:37Z",
+   "end": "2026-12-02T20:05:55Z",
+   "wall_s": 78,
+   "turns": 1,
+   "tool_calls": 21,
+   "tools": {
+    "Bash": 17,
+    "Read": 4
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "scripts/tickets show": 3,
+    "git diff": 3,
+    "grep -n": 3,
+    "git log": 2,
+    "git show": 2,
+    "git rev-parse": 1,
+    "git status": 1,
+    "scripts/gate --covers": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 5,
+   "in": 10,
+   "cw": 97231,
+   "cr": 209096,
+   "out": 7682,
+   "peak_ctx": 97233,
+   "tok_eq": 180868,
+   "track": "loop"
+  },
+  {
+   "agent_id": "afad49a3601a46bd2",
+   "type": "ticket-implementer",
+   "description": "Implement HE-66",
+   "ticket": "HE-66",
+   "start": "2026-12-02T20:07:26Z",
+   "end": "2026-12-02T21:09:09Z",
+   "wall_s": 3703,
+   "turns": 1,
+   "tool_calls": 105,
+   "tools": {
+    "Bash": 51,
+    "Edit": 27,
+    "Read": 19,
+    "Write": 8
+   },
+   "tool_errors": 1,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 16,
+    "python3 -I": 4,
+    "scripts/tickets section": 4,
+    "git commit": 3,
+    "scripts/gate --wait": 3,
+    "git switch": 2,
+    "grep -rn": 2,
+    "git status": 2
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 51,
+   "in": 102,
+   "cw": 1455983,
+   "cr": 8545365,
+   "out": 97967,
+   "peak_ctx": 254281,
+   "tok_eq": 3164452,
+   "track": "loop"
+  },
+  {
+   "agent_id": "a7e5ea3dbb883cc08",
+   "type": "ticket-reviewer",
+   "description": "Review HE-66 round 1",
+   "ticket": "HE-66",
+   "start": "2026-12-02T21:09:29Z",
+   "end": "2026-12-02T21:12:49Z",
+   "wall_s": 201,
+   "turns": 1,
+   "tool_calls": 38,
+   "tools": {
+    "Bash": 25,
+    "Read": 13
+   },
+   "tool_errors": 1,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 10,
+    "git diff": 4,
+    "grep -rn": 4,
+    "git rev-parse": 1,
+    "git status": 1,
+    "scripts/gate --covers": 1,
+    "scripts/tickets show": 1,
+    "git log": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 9,
+   "in": 18,
+   "cw": 113893,
+   "cr": 588982,
+   "out": 19226,
+   "peak_ctx": 113895,
+   "tok_eq": 297412,
+   "track": "loop"
+  },
+  {
+   "agent_id": "aa1b0c3e9b1dd76f4",
+   "type": "ticket-implementer",
+   "description": "Implement HE-59",
+   "ticket": "HE-59",
+   "start": "2026-12-02T21:14:03Z",
+   "end": "2026-12-02T21:34:41Z",
+   "wall_s": 1238,
+   "turns": 1,
+   "tool_calls": 64,
+   "tools": {
+    "Bash": 35,
+    "Read": 19,
+    "Edit": 6,
+    "Write": 4
+   },
+   "tool_errors": 1,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 12,
+    "grep -rn": 4,
+    "scripts/tickets section": 3,
+    "git commit": 3,
+    "git switch": 2,
+    "git status": 2,
+    "scripts/gate --wait": 2,
+    "ls Tests/HearthEngineTests": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 1,
+   "calls": 34,
+   "in": 68,
+   "cw": 201278,
+   "cr": 2591457,
+   "out": 28871,
+   "peak_ctx": 102208,
+   "tok_eq": 655166,
+   "track": "loop"
+  },
+  {
+   "agent_id": "a664506995b69cb34",
+   "type": "ticket-reviewer",
+   "description": "Review HE-59 round 1",
+   "ticket": "HE-59",
+   "start": "2026-12-02T21:34:58Z",
+   "end": "2026-12-02T21:36:21Z",
+   "wall_s": 82,
+   "turns": 1,
+   "tool_calls": 22,
+   "tools": {
+    "Bash": 13,
+    "Read": 9
+   },
+   "tool_errors": 2,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 4,
+    "git diff": 2,
+    "git rev-parse": 1,
+    "git status": 1,
+    "scripts/gate --covers": 1,
+    "scripts/tickets show": 1,
+    "git log": 1,
+    "grep -rn": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 1,
+   "calls": 5,
+   "in": 10,
+   "cw": 51556,
+   "cr": 126962,
+   "out": 8422,
+   "peak_ctx": 51558,
+   "tok_eq": 119261,
+   "track": "loop"
+  },
+  {
+   "agent_id": "a4289e9e87f7d5343",
+   "type": "ticket-implementer",
+   "description": "Fix HE-59 round 1",
+   "ticket": "HE-59",
+   "start": "2026-12-02T21:37:06Z",
+   "end": "2026-12-02T21:37:26Z",
+   "wall_s": 20,
+   "turns": 1,
+   "tool_calls": 10,
+   "tools": {
+    "Bash": 7,
+    "Read": 2,
+    "Edit": 1
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "git switch": 1,
+    "grep -n": 1,
+    "git commit": 1,
+    "scripts/gate --covers": 1,
+    "git status": 1,
+    "grep -rh": 1,
+    "git log": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 5,
+   "in": 10,
+   "cw": 19456,
+   "cr": 107436,
+   "out": 2143,
+   "peak_ctx": 27207,
+   "tok_eq": 45789,
+   "track": "loop"
+  },
+  {
+   "agent_id": "a37cdd4b2576f8557",
+   "type": "ticket-reviewer",
+   "description": "Review HE-59 round 2",
+   "ticket": "HE-59",
+   "start": "2026-12-02T21:37:47Z",
+   "end": "2026-12-02T21:38:44Z",
+   "wall_s": 57,
+   "turns": 1,
+   "tool_calls": 14,
+   "tools": {
+    "Bash": 11,
+    "Read": 3
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "git diff": 4,
+    "grep -n": 2,
+    "git rev-parse": 1,
+    "git status": 1,
+    "scripts/gate --covers": 1,
+    "scripts/tickets show": 1,
+    "git log": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 4,
+   "in": 8,
+   "cw": 19432,
+   "cr": 58870,
+   "out": 5904,
+   "peak_ctx": 25000,
+   "tok_eq": 59705,
+   "track": "loop"
+  },
+  {
+   "agent_id": "af1831fe7d8b06fa1",
+   "type": "ticket-implementer",
+   "description": "Fix HE-66 round 1",
+   "ticket": "HE-66",
+   "start": "2026-12-02T21:40:30Z",
+   "end": "2026-12-02T22:11:11Z",
+   "wall_s": 1841,
+   "turns": 1,
+   "tool_calls": 58,
+   "tools": {
+    "Bash": 26,
+    "Edit": 19,
+    "Read": 12,
+    "Write": 1
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -rn": 4,
+    "git status": 3,
+    "scripts/gate --wait": 3,
+    "git log": 2,
+    "scripts/gate fast": 2,
+    "git commit": 2,
+    "git rebase": 1,
+    "scripts/tickets show": 1
+   },
+   "repeated_commands": 1,
+   "reread_files": 1,
+   "calls": 24,
+   "in": 48,
+   "cw": 308656,
+   "cr": 1813775,
+   "out": 25293,
+   "peak_ctx": 110896,
+   "tok_eq": 693710,
+   "track": "loop"
+  },
+  {
+   "agent_id": "aaeb8986f8c87e241",
+   "type": "ticket-reviewer",
+   "description": "Review HE-66 round 2",
+   "ticket": "HE-66",
+   "start": "2026-12-02T22:11:32Z",
+   "end": "2026-12-02T22:13:00Z",
+   "wall_s": 87,
+   "turns": 1,
+   "tool_calls": 29,
+   "tools": {
+    "Bash": 22,
+    "Read": 7
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "git diff": 4,
+    "grep -n": 4,
+    "git rev-parse": 2,
+    "git status": 1,
+    "scripts/gate --covers": 1,
+    "git log": 1,
+    "scripts/tickets show": 1,
+    "git merge-base": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 9,
+   "in": 18,
+   "cw": 92960,
+   "cr": 495179,
+   "out": 8289,
+   "peak_ctx": 92962,
+   "tok_eq": 207181,
+   "track": "loop"
+  },
+  {
+   "agent_id": "a21f34ca1a64dab08",
+   "type": "ticket-implementer",
+   "description": "Implement HE-62",
+   "ticket": "HE-62",
+   "start": "2026-12-02T22:14:22Z",
+   "end": "2026-12-02T22:48:47Z",
+   "wall_s": 2065,
+   "turns": 1,
+   "tool_calls": 81,
+   "tools": {
+    "Bash": 48,
+    "Read": 14,
+    "Edit": 14,
+    "Write": 5
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "scripts/gate fast": 7,
+    "grep -hE": 6,
+    "grep -rhE": 4,
+    "grep -nE": 4,
+    "grep -rn": 3,
+    "grep -rnE": 3,
+    "scripts/tickets section": 3,
+    "git switch": 2
+   },
+   "repeated_commands": 1,
+   "reread_files": 0,
+   "calls": 48,
+   "in": 96,
+   "cw": 272701,
+   "cr": 4517145,
+   "out": 54578,
+   "peak_ctx": 142667,
+   "tok_eq": 1065577,
+   "track": "loop"
+  },
+  {
+   "agent_id": "ad5330f17b6f0130f",
+   "type": "ticket-reviewer",
+   "description": "Review HE-62 round 1",
+   "ticket": "HE-62",
+   "start": "2026-12-02T22:49:09Z",
+   "end": "2026-12-02T22:50:53Z",
+   "wall_s": 104,
+   "turns": 1,
+   "tool_calls": 25,
+   "tools": {
+    "Bash": 18,
+    "Read": 7
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 5,
+    "grep -c": 2,
+    "git show": 2,
+    "git rev-parse": 1,
+    "git status": 1,
+    "scripts/gate --covers": 1,
+    "scripts/tickets show": 1,
+    "git diff": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 7,
+   "in": 14,
+   "cw": 75068,
+   "cr": 268191,
+   "out": 10764,
+   "peak_ctx": 75070,
+   "tok_eq": 174488,
+   "track": "loop"
+  },
+  {
+   "agent_id": "ab3747a56668221c2",
+   "type": "ticket-implementer",
+   "description": "Fix HE-55 round 1",
+   "ticket": "HE-55",
+   "start": "2026-12-02T22:52:21Z",
+   "end": "2026-12-02T23:07:15Z",
+   "wall_s": 893,
+   "turns": 1,
+   "tool_calls": 25,
+   "tools": {
+    "Bash": 19,
+    "Read": 3,
+    "Edit": 2,
+    "Write": 1
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 4,
+    "git status": 2,
+    "scripts/tickets section": 2,
+    "git rebase": 1,
+    "scripts/tickets show": 1,
+    "git log": 1,
+    "ls .build/tickets": 1,
+    "git diff": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 16,
+   "in": 32,
+   "cw": 81814,
+   "cr": 539726,
+   "out": 7521,
+   "peak_ctx": 46919,
+   "tok_eq": 193877,
+   "track": "loop"
+  },
+  {
+   "agent_id": "a3b8b150b2c50d91d",
+   "type": "ticket-reviewer",
+   "description": "Review HE-55 round 2",
+   "ticket": "HE-55",
+   "start": "2026-12-02T23:07:32Z",
+   "end": "2026-12-02T23:08:08Z",
+   "wall_s": 36,
+   "turns": 1,
+   "tool_calls": 16,
+   "tools": {
+    "Bash": 13,
+    "Read": 3
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 3,
+    "git rev-parse": 2,
+    "git diff": 2,
+    "git status": 1,
+    "scripts/gate --covers": 1,
+    "scripts/tickets show": 1,
+    "git log": 1,
+    "git merge-base": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 3,
+   "in": 6,
+   "cw": 30912,
+   "cr": 34424,
+   "out": 3969,
+   "peak_ctx": 30914,
+   "tok_eq": 61933,
+   "track": "loop"
+  },
+  {
+   "agent_id": "a4b23ff4037793801",
+   "type": "engine-auditor",
+   "description": "Audit milestone engine-01",
+   "ticket": null,
+   "start": "2026-12-02T23:09:25Z",
+   "end": "2026-12-02T23:13:11Z",
+   "wall_s": 227,
+   "turns": 1,
+   "tool_calls": 35,
+   "tools": {
+    "Bash": 25,
+    "Read": 10
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 9,
+    "grep -rn": 6,
+    "git diff": 3,
+    "git log": 2,
+    "ls .build/auto-loop/followups": 1,
+    "ls Sources/HearthHarness/Golden": 1,
+    "head -n": 1,
+    "git ls-files": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 12,
+   "in": 24,
+   "cw": 105977,
+   "cr": 668975,
+   "out": 22768,
+   "peak_ctx": 108533,
+   "tok_eq": 313233,
+   "track": "loop"
+  },
+  {
+   "agent_id": "a06223160a1c68039",
+   "type": "followup-filer",
+   "description": "Verify follow-up drafts batch A",
+   "ticket": null,
+   "start": "2026-12-02T23:14:33Z",
+   "end": "2026-12-02T23:16:21Z",
+   "wall_s": 108,
+   "turns": 1,
+   "tool_calls": 29,
+   "tools": {
+    "Bash": 19,
+    "Read": 5,
+    "Write": 5
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 9,
+    "scripts/tickets show": 3,
+    "sed -n": 2,
+    "scripts/tickets search": 2,
+    "grep -rn": 2,
+    "python3 -I": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 8,
+   "in": 16,
+   "cw": 47802,
+   "cr": 182735,
+   "out": 10937,
+   "peak_ctx": 47804,
+   "tok_eq": 132727,
+   "track": "loop"
+  },
+  {
+   "agent_id": "a984783bb13fa493c",
+   "type": "followup-filer",
+   "description": "Verify follow-up drafts batch B",
+   "ticket": null,
+   "start": "2026-12-02T23:14:44Z",
+   "end": "2026-12-02T23:16:25Z",
+   "wall_s": 101,
+   "turns": 1,
+   "tool_calls": 25,
+   "tools": {
+    "Bash": 13,
+    "Read": 9,
+    "Write": 3
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 8,
+    "scripts/tickets search": 3,
+    "grep -c": 1,
+    "grep -rn": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 8,
+   "in": 16,
+   "cw": 31255,
+   "cr": 165865,
+   "out": 8372,
+   "peak_ctx": 35586,
+   "tok_eq": 97531,
+   "track": "loop"
+  },
+  {
+   "agent_id": "ab36f18509c66f75b",
+   "type": "ticket-implementer",
+   "description": "Implement HE-75",
+   "ticket": "HE-75",
+   "start": "2026-12-02T23:40:26Z",
+   "end": "2026-12-03T00:25:50Z",
+   "wall_s": 2724,
+   "turns": 1,
+   "tool_calls": 104,
+   "tools": {
+    "Bash": 51,
+    "Edit": 25,
+    "Read": 20,
+    "Write": 8
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "python3 -I": 7,
+    "grep -rn": 5,
+    "grep -n": 5,
+    "scripts/tickets section": 5,
+    "git commit": 5,
+    "scripts/gate fast": 3,
+    "git status": 3,
+    "git switch": 2
+   },
+   "repeated_commands": 1,
+   "reread_files": 1,
+   "calls": 54,
+   "in": 108,
+   "cw": 774106,
+   "cr": 8023519,
+   "out": 85116,
+   "peak_ctx": 210164,
+   "tok_eq": 2195672,
+   "track": "loop"
+  },
+  {
+   "agent_id": "aadbe3a89a2681d14",
+   "type": "ticket-reviewer",
+   "description": "Review HE-75 round 1",
+   "ticket": "HE-75",
+   "start": "2026-12-03T00:26:06Z",
+   "end": "2026-12-03T00:28:51Z",
+   "wall_s": 165,
+   "turns": 1,
+   "tool_calls": 30,
+   "tools": {
+    "Bash": 20,
+    "Read": 10
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 6,
+    "git diff": 3,
+    "grep -rn": 2,
+    "python3 -I": 2,
+    "git rev-parse": 1,
+    "git status": 1,
+    "scripts/gate --covers": 1,
+    "scripts/tickets show": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 7,
+   "in": 14,
+   "cw": 93078,
+   "cr": 379162,
+   "out": 15902,
+   "peak_ctx": 93080,
+   "tok_eq": 233788,
+   "track": "loop"
+  },
+  {
+   "agent_id": "a9fe301dc9e81ad16",
+   "type": "ticket-implementer",
+   "description": "Fix HE-75 round 1",
+   "ticket": "HE-75",
+   "start": "2026-12-03T00:29:05Z",
+   "end": "2026-12-03T01:05:23Z",
+   "wall_s": 2178,
+   "turns": 1,
+   "tool_calls": 44,
+   "tools": {
+    "Bash": 18,
+    "Edit": 15,
+    "Read": 9,
+    "Write": 2
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -rn": 2,
+    "grep -n": 2,
+    "scripts/gate fast": 2,
+    "git commit": 2,
+    "scripts/gate --wait": 2,
+    "scripts/tickets section": 2,
+    "git switch": 1,
+    "ls .build/auto-loop/followups": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 19,
+   "in": 38,
+   "cw": 308980,
+   "cr": 1014556,
+   "out": 17590,
+   "peak_ctx": 84893,
+   "tok_eq": 575669,
+   "track": "loop"
+  },
+  {
+   "agent_id": "add5f9e412a431ae6",
+   "type": "ticket-reviewer",
+   "description": "Review HE-75 round 2",
+   "ticket": "HE-75",
+   "start": "2026-12-03T01:05:39Z",
+   "end": "2026-12-03T01:06:45Z",
+   "wall_s": 66,
+   "turns": 1,
+   "tool_calls": 21,
+   "tools": {
+    "Bash": 12,
+    "Read": 9
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "git diff": 3,
+    "git rev-parse": 1,
+    "git status": 1,
+    "scripts/gate --covers": 1,
+    "scripts/tickets show": 1,
+    "git log": 1,
+    "ls -la": 1,
+    "ls .build/auto-loop/followups": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 6,
+   "in": 12,
+   "cw": 72154,
+   "cr": 224493,
+   "out": 6559,
+   "peak_ctx": 72156,
+   "tok_eq": 145449,
+   "track": "loop"
+  },
+  {
+   "agent_id": "a73ab3fdbdf6d96d1",
+   "type": "ticket-implementer",
+   "description": "Implement HE-76",
+   "ticket": "HE-76",
+   "start": "2026-12-03T01:07:51Z",
+   "end": "2026-12-03T01:37:02Z",
+   "wall_s": 1751,
+   "turns": 1,
+   "tool_calls": 72,
+   "tools": {
+    "Bash": 38,
+    "Edit": 17,
+    "Read": 11,
+    "Write": 6
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 7,
+    "grep -rn": 4,
+    "scripts/tickets section": 4,
+    "git commit": 4,
+    "git status": 3,
+    "python3 -I": 3,
+    "git switch": 2,
+    "scripts/gate fast": 2
+   },
+   "repeated_commands": 0,
+   "reread_files": 1,
+   "calls": 37,
+   "in": 74,
+   "cw": 323259,
+   "cr": 2808904,
+   "out": 44500,
+   "peak_ctx": 114822,
+   "tok_eq": 907538,
+   "track": "loop"
+  },
+  {
+   "agent_id": "a44682785fdf033d6",
+   "type": "ticket-reviewer",
+   "description": "Review HE-76 round 1",
+   "ticket": "HE-76",
+   "start": "2026-12-03T01:37:18Z",
+   "end": "2026-12-03T01:39:14Z",
+   "wall_s": 116,
+   "turns": 1,
+   "tool_calls": 21,
+   "tools": {
+    "Bash": 15,
+    "Read": 6
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 4,
+    "git diff": 3,
+    "grep -c": 2,
+    "git rev-parse": 1,
+    "git status": 1,
+    "scripts/gate --covers": 1,
+    "scripts/tickets show": 1,
+    "git log": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 5,
+   "in": 10,
+   "cw": 52453,
+   "cr": 117511,
+   "out": 11084,
+   "peak_ctx": 52455,
+   "tok_eq": 132747,
+   "track": "loop"
+  },
+  {
+   "agent_id": "a9687f46507fa57cd",
+   "type": "ticket-implementer",
+   "description": "Fix HE-76 round 1",
+   "ticket": "HE-76",
+   "start": "2026-12-03T01:39:29Z",
+   "end": "2026-12-03T02:01:27Z",
+   "wall_s": 1318,
+   "turns": 1,
+   "tool_calls": 40,
+   "tools": {
+    "Bash": 20,
+    "Edit": 14,
+    "Read": 5,
+    "Write": 1
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 2,
+    "grep -rn": 2,
+    "python3 -I": 2,
+    "git commit": 2,
+    "scripts/gate --wait": 2,
+    "git switch": 1,
+    "grep -rln": 1,
+    "scripts/gate fast": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 15,
+   "in": 30,
+   "cw": 188203,
+   "cr": 666068,
+   "out": 13893,
+   "peak_ctx": 68287,
+   "tok_eq": 371356,
+   "track": "loop"
+  },
+  {
+   "agent_id": "a922426fa93a74533",
+   "type": "ticket-reviewer",
+   "description": "Review HE-76 round 2",
+   "ticket": "HE-76",
+   "start": "2026-12-03T02:01:43Z",
+   "end": "2026-12-03T02:02:38Z",
+   "wall_s": 55,
+   "turns": 1,
+   "tool_calls": 18,
+   "tools": {
+    "Bash": 15,
+    "Read": 3
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "git diff": 5,
+    "grep -rn": 2,
+    "git rev-parse": 1,
+    "git status": 1,
+    "scripts/gate --covers": 1,
+    "scripts/tickets show": 1,
+    "git log": 1,
+    "git grep": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 6,
+   "in": 12,
+   "cw": 48299,
+   "cr": 152840,
+   "out": 5364,
+   "peak_ctx": 48301,
+   "tok_eq": 102490,
+   "track": "loop"
+  },
+  {
+   "agent_id": "a583cdf570faeb316",
+   "type": "ticket-implementer",
+   "description": "Implement HE-77",
+   "ticket": "HE-77",
+   "start": "2026-12-03T02:03:41Z",
+   "end": "2026-12-03T02:28:29Z",
+   "wall_s": 1488,
+   "turns": 1,
+   "tool_calls": 34,
+   "tools": {
+    "Bash": 19,
+    "Edit": 8,
+    "Read": 4,
+    "Write": 3
+   },
+   "tool_errors": 1,
+   "sleeps": 0,
+   "bash_heads": {
+    "scripts/tickets section": 4,
+    "grep -rn": 2,
+    "git switch": 2,
+    "git commit": 2,
+    "scripts/gate fast": 2,
+    "scripts/tickets claim": 1,
+    "grep -n": 1,
+    "git merge-base": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 22,
+   "in": 44,
+   "cw": 255264,
+   "cr": 1382361,
+   "out": 27887,
+   "peak_ctx": 91334,
+   "tok_eq": 596795,
+   "track": "loop"
+  },
+  {
+   "agent_id": "ab840098f88d0e7d0",
+   "type": "ticket-reviewer",
+   "description": "Review HE-77 round 1",
+   "ticket": "HE-77",
+   "start": "2026-12-03T02:28:46Z",
+   "end": "2026-12-03T02:30:47Z",
+   "wall_s": 121,
+   "turns": 1,
+   "tool_calls": 15,
+   "tools": {
+    "Bash": 12,
+    "Read": 3
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 3,
+    "git diff": 2,
+    "git rev-parse": 1,
+    "git status": 1,
+    "scripts/gate --covers": 1,
+    "scripts/tickets show": 1,
+    "git log": 1,
+    "grep -c": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 4,
+   "in": 8,
+   "cw": 51706,
+   "cr": 81658,
+   "out": 11805,
+   "peak_ctx": 51708,
+   "tok_eq": 131831,
+   "track": "loop"
+  },
+  {
+   "agent_id": "aaa14b9824a7a67c1",
+   "type": "ticket-implementer",
+   "description": "Fix HE-77 round 1",
+   "ticket": "HE-77",
+   "start": "2026-12-03T02:31:02Z",
+   "end": "2026-12-03T02:52:56Z",
+   "wall_s": 1314,
+   "turns": 1,
+   "tool_calls": 33,
+   "tools": {
+    "Bash": 15,
+    "Edit": 11,
+    "Read": 5,
+    "Write": 2
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 2,
+    "git status": 2,
+    "scripts/gate --wait": 2,
+    "scripts/tickets section": 2,
+    "git switch": 1,
+    "scripts/tickets show": 1,
+    "ls .build/auto-loop/followups": 1,
+    "scripts/gate fast": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 17,
+   "in": 34,
+   "cw": 211629,
+   "cr": 880642,
+   "out": 17216,
+   "peak_ctx": 77093,
+   "tok_eq": 438714,
+   "track": "loop"
+  },
+  {
+   "agent_id": "a848b516f72dffe65",
+   "type": "ticket-reviewer",
+   "description": "Review HE-77 round 2",
+   "ticket": "HE-77",
+   "start": "2026-12-03T02:53:14Z",
+   "end": "2026-12-03T02:54:24Z",
+   "wall_s": 69,
+   "turns": 1,
+   "tool_calls": 17,
+   "tools": {
+    "Bash": 13,
+    "Read": 4
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "git diff": 3,
+    "grep -rn": 2,
+    "git rev-parse": 1,
+    "git status": 1,
+    "scripts/gate --covers": 1,
+    "scripts/tickets show": 1,
+    "git log": 1,
+    "ls .build/auto-loop/followups/": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 5,
+   "in": 10,
+   "cw": 39380,
+   "cr": 105908,
+   "out": 6915,
+   "peak_ctx": 39382,
+   "tok_eq": 94401,
+   "track": "loop"
+  },
+  {
+   "agent_id": "ab3d08e6b89a8c6b5",
+   "type": "followup-filer",
+   "description": "Verify follow-up drafts",
+   "ticket": null,
+   "start": "2026-12-03T02:55:25Z",
+   "end": "2026-12-03T02:57:12Z",
+   "wall_s": 107,
+   "turns": 1,
+   "tool_calls": 27,
+   "tools": {
+    "Bash": 14,
+    "Read": 9,
+    "Write": 4
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 8,
+    "scripts/tickets search": 3,
+    "scripts/tickets show": 1,
+    "grep -rn": 1,
+    "python3 -I": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 10,
+   "in": 20,
+   "cw": 34457,
+   "cr": 192714,
+   "out": 8899,
+   "peak_ctx": 34459,
+   "tok_eq": 106858,
+   "track": "loop"
+  },
+  {
+   "agent_id": "a21b9adb9bf762b11",
+   "type": "ticket-implementer",
+   "description": "Implement HE-81",
+   "ticket": "HE-81",
+   "start": "2026-12-03T03:22:18Z",
+   "end": "2026-12-03T03:23:35Z",
+   "wall_s": 77,
+   "turns": 1,
+   "tool_calls": 12,
+   "tools": {
+    "Bash": 9,
+    "Read": 3
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -rnE": 3,
+    "scripts/tickets show": 2,
+    "git log": 2,
+    "grep -rn": 1,
+    "grep -nE": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 6,
+   "in": 12,
+   "cw": 77798,
+   "cr": 262168,
+   "out": 6833,
+   "peak_ctx": 77800,
+   "tok_eq": 157641,
+   "track": "loop"
+  },
+  {
+   "agent_id": "abb49dcd876924159",
+   "type": "followup-filer",
+   "description": "Verify HE-81 follow-up draft",
+   "ticket": "HE-81",
+   "start": "2026-12-03T03:24:44Z",
+   "end": "2026-12-03T03:24:57Z",
+   "wall_s": 13,
+   "turns": 1,
+   "tool_calls": 5,
+   "tools": {
+    "Bash": 3,
+    "Read": 1,
+    "Write": 1
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "scripts/tickets show": 2,
+    "grep -n": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 4,
+   "in": 8,
+   "cw": 14668,
+   "cr": 36423,
+   "out": 1100,
+   "peak_ctx": 14670,
+   "tok_eq": 27485,
+   "track": "loop"
+  },
+  {
+   "agent_id": "a04db4084c4e4d103",
+   "type": "ticket-implementer",
+   "description": "Implement HE-81",
+   "ticket": "HE-81",
+   "start": "2026-12-03T03:42:52Z",
+   "end": "2026-12-03T04:13:14Z",
+   "wall_s": 1822,
+   "turns": 1,
+   "tool_calls": 86,
+   "tools": {
+    "Edit": 38,
+    "Bash": 34,
+    "Read": 9,
+    "Write": 5
+   },
+   "tool_errors": 2,
+   "sleeps": 0,
+   "bash_heads": {
+    "python3 -I": 7,
+    "git commit": 5,
+    "grep -n": 4,
+    "grep -rn": 3,
+    "scripts/tickets section": 3,
+    "git switch": 2,
+    "scripts/tickets show": 1,
+    "scripts/tickets claim": 1
+   },
+   "repeated_commands": 1,
+   "reread_files": 0,
+   "calls": 40,
+   "in": 80,
+   "cw": 418279,
+   "cr": 3933043,
+   "out": 55421,
+   "peak_ctx": 143297,
+   "tok_eq": 1193338,
+   "track": "loop"
+  },
+  {
+   "agent_id": "a933f153ef8482108",
+   "type": "ticket-reviewer",
+   "description": "Review HE-81 round 1",
+   "ticket": "HE-81",
+   "start": "2026-12-03T04:13:31Z",
+   "end": "2026-12-03T04:15:37Z",
+   "wall_s": 126,
+   "turns": 1,
+   "tool_calls": 25,
+   "tools": {
+    "Bash": 17,
+    "Read": 8
+   },
+   "tool_errors": 1,
+   "sleeps": 0,
+   "bash_heads": {
+    "git diff": 4,
+    "grep -n": 4,
+    "git rev-parse": 2,
+    "git log": 2,
+    "git status": 1,
+    "scripts/gate --covers": 1,
+    "scripts/tickets show": 1,
+    "python3 -I": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 7,
+   "in": 14,
+   "cw": 77825,
+   "cr": 252069,
+   "out": 11694,
+   "peak_ctx": 77827,
+   "tok_eq": 180972,
+   "track": "loop"
+  },
+  {
+   "agent_id": "a9dc6a1106ab87e0c",
+   "type": "engine-auditor",
+   "description": "Audit engine-01 third pass",
+   "ticket": null,
+   "start": "2026-12-03T04:17:03Z",
+   "end": "2026-12-03T04:20:26Z",
+   "wall_s": 203,
+   "turns": 1,
+   "tool_calls": 35,
+   "tools": {
+    "Bash": 25,
+    "Read": 10
+   },
+   "tool_errors": 2,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 9,
+    "grep -rn": 5,
+    "git diff": 4,
+    "head -40": 2,
+    "git log": 1,
+    "ls /Users/elmoritz/Developer/game-factor": 1,
+    "git ls-files": 1,
+    "python3 -I": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 1,
+   "calls": 14,
+   "in": 28,
+   "cw": 106737,
+   "cr": 891945,
+   "out": 19774,
+   "peak_ctx": 109293,
+   "tok_eq": 321514,
+   "track": "loop"
+  },
+  {
+   "agent_id": "aaa997226c3b717ec",
+   "type": "followup-filer",
+   "description": "File follow-up drafts batch",
+   "ticket": null,
+   "start": "2026-12-03T04:21:12Z",
+   "end": "2026-12-03T04:22:53Z",
+   "wall_s": 101,
+   "turns": 1,
+   "tool_calls": 20,
+   "tools": {
+    "Bash": 12,
+    "Read": 6,
+    "Write": 2
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 5,
+    "scripts/tickets search": 4,
+    "scripts/tickets show": 3
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 7,
+   "in": 14,
+   "cw": 29534,
+   "cr": 115438,
+   "out": 5382,
+   "peak_ctx": 29536,
+   "tok_eq": 75385,
+   "track": "loop"
+  },
+  {
+   "agent_id": "a99ac91f494a12e2c",
+   "type": "ticket-implementer",
+   "description": "Implement HE-4",
+   "ticket": "HE-4",
+   "start": "2026-12-03T04:42:39Z",
+   "end": "2026-12-03T05:52:07Z",
+   "wall_s": 4168,
+   "turns": 1,
+   "tool_calls": 200,
+   "tools": {
+    "Edit": 102,
+    "Bash": 61,
+    "Read": 29,
+    "Write": 8
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 13,
+    "scripts/gate fast": 10,
+    "git commit": 10,
+    "grep -rn": 4,
+    "scripts/tickets section": 4,
+    "git add": 4,
+    "scripts/gate --wait": 3,
+    "git switch": 2
+   },
+   "repeated_commands": 2,
+   "reread_files": 1,
+   "calls": 77,
+   "in": 154,
+   "cw": 1274910,
+   "cr": 16836605,
+   "out": 152874,
+   "peak_ctx": 329089,
+   "tok_eq": 4041822,
+   "track": "attended"
+  },
+  {
+   "agent_id": "a124ba37bc7e016a1",
+   "type": "ticket-reviewer",
+   "description": "Review HE-4 round 1",
+   "ticket": "HE-4",
+   "start": "2026-12-03T05:52:26Z",
+   "end": "2026-12-03T05:55:04Z",
+   "wall_s": 157,
+   "turns": 1,
+   "tool_calls": 25,
+   "tools": {
+    "Bash": 14,
+    "Read": 11
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "git diff": 5,
+    "grep -n": 3,
+    "git rev-parse": 1,
+    "git status": 1,
+    "scripts/gate --covers": 1,
+    "scripts/tickets show": 1,
+    "git log": 1,
+    "git show": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 7,
+   "in": 14,
+   "cw": 122255,
+   "cr": 273618,
+   "out": 15064,
+   "peak_ctx": 122257,
+   "tok_eq": 255515,
+   "track": "attended"
+  },
+  {
+   "agent_id": "ab9baa5294f1d5c61",
+   "type": "ticket-implementer",
+   "description": "Fix HE-4 round 1",
+   "ticket": "HE-4",
+   "start": "2026-12-03T05:55:20Z",
+   "end": "2026-12-03T06:32:39Z",
+   "wall_s": 2239,
+   "turns": 1,
+   "tool_calls": 38,
+   "tools": {
+    "Bash": 22,
+    "Read": 8,
+    "Edit": 6,
+    "Write": 2
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "git status": 4,
+    "scripts/gate --wait": 3,
+    "git commit": 2,
+    "git diff": 2,
+    "git switch": 1,
+    "grep -rn": 1,
+    "git log": 1,
+    "scripts/tickets show": 1
+   },
+   "repeated_commands": 2,
+   "reread_files": 0,
+   "calls": 21,
+   "in": 42,
+   "cw": 278933,
+   "cr": 1065142,
+   "out": 18310,
+   "peak_ctx": 79265,
+   "tok_eq": 546772,
+   "track": "attended"
+  },
+  {
+   "agent_id": "af351a75723ac306b",
+   "type": "ticket-reviewer",
+   "description": "Review HE-4 round 2",
+   "ticket": "HE-4",
+   "start": "2026-12-03T06:32:55Z",
+   "end": "2026-12-03T06:34:34Z",
+   "wall_s": 100,
+   "turns": 1,
+   "tool_calls": 22,
+   "tools": {
+    "Bash": 14,
+    "Read": 8
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "git diff": 7,
+    "git log": 2,
+    "git rev-parse": 1,
+    "git status": 1,
+    "scripts/gate --covers": 1,
+    "scripts/tickets show": 1,
+    "python3 -I": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 7,
+   "in": 14,
+   "cw": 126568,
+   "cr": 283295,
+   "out": 9618,
+   "peak_ctx": 126570,
+   "tok_eq": 234644,
+   "track": "attended"
+  },
+  {
+   "agent_id": "acc254845c910c781",
+   "type": "ticket-implementer",
+   "description": "Implement HE-5",
+   "ticket": "HE-5",
+   "start": "2026-12-03T06:35:48Z",
+   "end": "2026-12-03T07:39:08Z",
+   "wall_s": 3800,
+   "turns": 1,
+   "tool_calls": 149,
+   "tools": {
+    "Edit": 55,
+    "Bash": 52,
+    "Read": 30,
+    "Write": 12
+   },
+   "tool_errors": 1,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 17,
+    "grep -rn": 4,
+    "scripts/tickets section": 4,
+    "scripts/gate fast": 4,
+    "git add": 4,
+    "git commit": 4,
+    "scripts/gate --wait": 3,
+    "git switch": 2
+   },
+   "repeated_commands": 1,
+   "reread_files": 1,
+   "calls": 83,
+   "in": 166,
+   "cw": 1393669,
+   "cr": 19855508,
+   "out": 170589,
+   "peak_ctx": 359666,
+   "tok_eq": 4580748,
+   "track": "attended"
+  },
+  {
+   "agent_id": "aaecc99eef7f28127",
+   "type": "ticket-reviewer",
+   "description": "Review HE-5 round 1",
+   "ticket": "HE-5",
+   "start": "2026-12-03T07:39:24Z",
+   "end": "2026-12-03T07:43:10Z",
+   "wall_s": 226,
+   "turns": 1,
+   "tool_calls": 22,
+   "tools": {
+    "Bash": 11,
+    "Read": 11
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "git diff": 3,
+    "git rev-parse": 2,
+    "git status": 1,
+    "scripts/gate --covers": 1,
+    "scripts/tickets show": 1,
+    "git log": 1,
+    "ls -la": 1,
+    "grep -n": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 7,
+   "in": 14,
+   "cw": 152914,
+   "cr": 399990,
+   "out": 21199,
+   "peak_ctx": 152916,
+   "tok_eq": 337150,
+   "track": "attended"
+  },
+  {
+   "agent_id": "a9369607ff44eb212",
+   "type": "ticket-implementer",
+   "description": "Fix HE-5 round 1",
+   "ticket": "HE-5",
+   "start": "2026-12-03T07:43:32Z",
+   "end": "2026-12-03T08:18:54Z",
+   "wall_s": 2122,
+   "turns": 1,
+   "tool_calls": 62,
+   "tools": {
+    "Edit": 26,
+    "Bash": 21,
+    "Read": 14,
+    "Write": 1
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -rnE": 3,
+    "grep -nE": 2,
+    "git status": 2,
+    "git commit": 2,
+    "scripts/gate --wait": 2,
+    "scripts/tickets section": 2,
+    "git switch": 1,
+    "grep -rn": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 1,
+   "calls": 21,
+   "in": 42,
+   "cw": 505445,
+   "cr": 1693469,
+   "out": 32610,
+   "peak_ctx": 133462,
+   "tok_eq": 964245,
+   "track": "attended"
+  },
+  {
+   "agent_id": "a34e5bce5e67475e9",
+   "type": "ticket-reviewer",
+   "description": "Review HE-5 round 2",
+   "ticket": "HE-5",
+   "start": "2026-12-03T08:19:09Z",
+   "end": "2026-12-03T08:22:08Z",
+   "wall_s": 179,
+   "turns": 1,
+   "tool_calls": 33,
+   "tools": {
+    "Bash": 20,
+    "Read": 13
+   },
+   "tool_errors": 1,
+   "sleeps": 0,
+   "bash_heads": {
+    "git diff": 7,
+    "grep -n": 3,
+    "grep -rn": 3,
+    "git rev-parse": 2,
+    "git status": 1,
+    "scripts/gate --covers": 1,
+    "scripts/tickets show": 1,
+    "git log": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 9,
+   "in": 18,
+   "cw": 156492,
+   "cr": 720483,
+   "out": 17294,
+   "peak_ctx": 156494,
+   "tok_eq": 354151,
+   "track": "attended"
+  },
+  {
+   "agent_id": "a29b3c2f05c0d58da",
+   "type": "ticket-implementer",
+   "description": "Plan HE-6",
+   "ticket": "HE-6",
+   "start": "2026-12-03T08:23:35Z",
+   "end": "2026-12-03T08:31:33Z",
+   "wall_s": 479,
+   "turns": 1,
+   "tool_calls": 45,
+   "tools": {
+    "Bash": 23,
+    "Read": 19,
+    "Write": 2,
+    "Edit": 1
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -rn": 8,
+    "grep -n": 7,
+    "git switch": 2,
+    "scripts/tickets section": 2,
+    "wc -l": 1,
+    "scripts/tickets claim": 1,
+    "ls Tests/HearthEngineTests": 1,
+    "ls Tests/HearthEngineTests/Support": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 14,
+   "in": 28,
+   "cw": 175709,
+   "cr": 1427385,
+   "out": 43548,
+   "peak_ctx": 183512,
+   "tok_eq": 580143,
+   "track": "attended"
+  },
+  {
+   "agent_id": "ad210c9d69afb7ba2",
+   "type": "design-challenger",
+   "description": "Challenge HE-6 plan",
+   "ticket": "HE-6",
+   "start": "2026-12-03T08:31:44Z",
+   "end": "2026-12-03T08:35:33Z",
+   "wall_s": 230,
+   "turns": 1,
+   "tool_calls": 20,
+   "tools": {
+    "Bash": 11,
+    "Read": 9
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 7,
+    "scripts/tickets show": 3,
+    "grep -rn": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 7,
+   "in": 14,
+   "cw": 95263,
+   "cr": 330818,
+   "out": 21087,
+   "peak_ctx": 95265,
+   "tok_eq": 257610,
+   "track": "attended"
+  },
+  {
+   "agent_id": "a9f7aa39802979d1d",
+   "type": "ticket-implementer",
+   "description": "Build HE-6",
+   "ticket": "HE-6",
+   "start": "2026-12-03T08:35:54Z",
+   "end": "2026-12-03T09:57:29Z",
+   "wall_s": 4895,
+   "turns": 1,
+   "tool_calls": 316,
+   "tools": {
+    "Edit": 166,
+    "Bash": 79,
+    "Read": 56,
+    "Write": 15
+   },
+   "tool_errors": 4,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -nE": 15,
+    "scripts/gate fast": 15,
+    "git add": 8,
+    "grep -rnE": 7,
+    "git commit": 7,
+    "git status": 4,
+    "wc -l": 3,
+    "grep -n": 3
+   },
+   "repeated_commands": 1,
+   "reread_files": 6,
+   "calls": 108,
+   "in": 216,
+   "cw": 1810104,
+   "cr": 31818013,
+   "out": 227480,
+   "peak_ctx": 466061,
+   "tok_eq": 6582047,
+   "track": "attended"
+  },
+  {
+   "agent_id": "ad95b0712262e3a72",
+   "type": "ticket-reviewer",
+   "description": "Review HE-6 round 1",
+   "ticket": "HE-6",
+   "start": "2026-12-03T09:57:57Z",
+   "end": "2026-12-03T10:03:28Z",
+   "wall_s": 331,
+   "turns": 1,
+   "tool_calls": 43,
+   "tools": {
+    "Bash": 23,
+    "Read": 20
+   },
+   "tool_errors": 1,
+   "sleeps": 0,
+   "bash_heads": {
+    "git diff": 8,
+    "grep -n": 4,
+    "git rev-parse": 2,
+    "git status": 1,
+    "scripts/gate --covers": 1,
+    "scripts/tickets show": 1,
+    "git log": 1,
+    "ls .build/auto-loop/followups/": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 13,
+   "in": 26,
+   "cw": 223774,
+   "cr": 1515620,
+   "out": 31726,
+   "peak_ctx": 223776,
+   "tok_eq": 589936,
+   "track": "attended"
+  },
+  {
+   "agent_id": "a9df3e0e4cb6ab702",
+   "type": "ticket-implementer",
+   "description": "Fix HE-6 round 1",
+   "ticket": "HE-6",
+   "start": "2026-12-03T10:04:07Z",
+   "end": "2026-12-03T10:38:13Z",
+   "wall_s": 2046,
+   "turns": 1,
+   "tool_calls": 62,
+   "tools": {
+    "Bash": 28,
+    "Read": 19,
+    "Edit": 13,
+    "Write": 2
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 6,
+    "grep -rn": 5,
+    "git commit": 3,
+    "git status": 2,
+    "scripts/gate --wait": 2,
+    "scripts/tickets section": 2,
+    "git switch": 1,
+    "ls .build/tickets": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 1,
+   "calls": 30,
+   "in": 60,
+   "cw": 417944,
+   "cr": 2276722,
+   "out": 23021,
+   "peak_ctx": 112876,
+   "tok_eq": 865267,
+   "track": "attended"
+  },
+  {
+   "agent_id": "aa386d92ba92b8194",
+   "type": "ticket-reviewer",
+   "description": "Review HE-6 round 2",
+   "ticket": "HE-6",
+   "start": "2026-12-03T10:38:32Z",
+   "end": "2026-12-03T10:40:59Z",
+   "wall_s": 147,
+   "turns": 1,
+   "tool_calls": 37,
+   "tools": {
+    "Bash": 23,
+    "Read": 14
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "git diff": 11,
+    "grep -n": 3,
+    "grep -rn": 3,
+    "git rev-parse": 1,
+    "git status": 1,
+    "scripts/gate --covers": 1,
+    "scripts/tickets show": 1,
+    "git log": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 11,
+   "in": 22,
+   "cw": 218225,
+   "cr": 1167015,
+   "out": 14218,
+   "peak_ctx": 218227,
+   "tok_eq": 460595,
+   "track": "attended"
+  },
+  {
+   "agent_id": "a62e3aa3021dcd347",
+   "type": "ticket-implementer",
+   "description": "Plan HE-27",
+   "ticket": "HE-27",
+   "start": "2026-12-03T10:42:38Z",
+   "end": "2026-12-03T10:53:06Z",
+   "wall_s": 628,
+   "turns": 1,
+   "tool_calls": 50,
+   "tools": {
+    "Read": 24,
+    "Bash": 23,
+    "Write": 3
+   },
+   "tool_errors": 1,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 11,
+    "scripts/tickets show": 3,
+    "git switch": 2,
+    "scripts/tickets section": 2,
+    "scripts/tickets claim": 1,
+    "git ls-files": 1,
+    "scripts/tickets --help": 1,
+    "scripts/tickets list": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 19,
+   "in": 38,
+   "cw": 197825,
+   "cr": 2104565,
+   "out": 55113,
+   "peak_ctx": 205628,
+   "tok_eq": 733341,
+   "track": "attended"
+  },
+  {
+   "agent_id": "a327920758c395967",
+   "type": "design-challenger",
+   "description": "Challenge HE-27 plan",
+   "ticket": "HE-27",
+   "start": "2026-12-03T10:53:22Z",
+   "end": "2026-12-03T10:57:23Z",
+   "wall_s": 242,
+   "turns": 1,
+   "tool_calls": 21,
+   "tools": {
+    "Bash": 11,
+    "Read": 10
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 6,
+    "grep -rn": 3,
+    "scripts/tickets show": 2
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 7,
+   "in": 14,
+   "cw": 97262,
+   "cr": 337744,
+   "out": 22311,
+   "peak_ctx": 97264,
+   "tok_eq": 266921,
+   "track": "attended"
+  },
+  {
+   "agent_id": "a5d5ccc2f83142ae6",
+   "type": "ticket-implementer",
+   "description": "Build HE-27",
+   "ticket": "HE-27",
+   "start": "2026-12-03T10:57:45Z",
+   "end": "2026-12-03T13:55:50Z",
+   "wall_s": 10684,
+   "turns": 1,
+   "tool_calls": 312,
+   "tools": {
+    "Edit": 150,
+    "Bash": 92,
+    "Read": 43,
+    "Write": 27
+   },
+   "tool_errors": 2,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 16,
+    "scripts/gate fast": 14,
+    "scripts/gate --wait": 9,
+    "git add": 8,
+    "git commit": 8,
+    "grep -rn": 5,
+    "git status": 4,
+    "grep -E": 3
+   },
+   "repeated_commands": 6,
+   "reread_files": 1,
+   "calls": 121,
+   "in": 242,
+   "cw": 6102825,
+   "cr": 48297004,
+   "out": 337696,
+   "peak_ctx": 639286,
+   "tok_eq": 14146954,
+   "track": "attended"
+  },
+  {
+   "agent_id": "addb4af80d19f6eeb",
+   "type": "ticket-reviewer",
+   "description": "Review HE-27 round 1",
+   "ticket": "HE-27",
+   "start": "2026-12-03T13:56:18Z",
+   "end": "2026-12-03T14:01:06Z",
+   "wall_s": 288,
+   "turns": 1,
+   "tool_calls": 48,
+   "tools": {
+    "Read": 29,
+    "Bash": 19
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 5,
+    "git diff": 4,
+    "git rev-parse": 2,
+    "git status": 1,
+    "scripts/gate --covers": 1,
+    "scripts/tickets show": 1,
+    "git log": 1,
+    "ls .build/auto-loop/followups": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 17,
+   "in": 34,
+   "cw": 284883,
+   "cr": 2660421,
+   "out": 26642,
+   "peak_ctx": 284885,
+   "tok_eq": 755390,
+   "track": "attended"
+  },
+  {
+   "agent_id": "a1c7b0a8ee8cf8126",
+   "type": "ticket-implementer",
+   "description": "Implement HE-22",
+   "ticket": "HE-22",
+   "start": "2026-12-03T14:02:29Z",
+   "end": "2026-12-03T14:08:23Z",
+   "wall_s": 354,
+   "turns": 1,
+   "tool_calls": 23,
+   "tools": {
+    "Read": 14,
+    "Bash": 9
+   },
+   "tool_errors": 1,
+   "sleeps": 0,
+   "bash_heads": {
+    "git switch": 2,
+    "grep -rn": 2,
+    "grep -n": 2,
+    "scripts/tickets claim": 1,
+    "git ls-files": 1,
+    "wc -l": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 9,
+   "in": 18,
+   "cw": 162007,
+   "cr": 558414,
+   "out": 31060,
+   "peak_ctx": 162009,
+   "tok_eq": 413668,
+   "track": "attended"
+  },
+  {
+   "agent_id": "a8921c27a7a2722a1",
+   "type": "ticket-implementer",
+   "description": "Implement HE-52",
+   "ticket": "HE-52",
+   "start": "2026-12-03T14:09:41Z",
+   "end": "2026-12-03T14:10:19Z",
+   "wall_s": 38,
+   "turns": 1,
+   "tool_calls": 9,
+   "tools": {
+    "Bash": 5,
+    "Read": 4
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 2,
+    "scripts/tickets show": 2,
+    "scripts/tickets --help": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 5,
+   "in": 10,
+   "cw": 52179,
+   "cr": 195417,
+   "out": 3639,
+   "peak_ctx": 59982,
+   "tok_eq": 102970,
+   "track": "attended"
+  },
+  {
+   "agent_id": "a4812478063cbfc17",
+   "type": "ticket-implementer",
+   "description": "Fix HE-27 round 1",
+   "ticket": "HE-27",
+   "start": "2026-12-03T14:32:00Z",
+   "end": "2026-12-03T15:17:35Z",
+   "wall_s": 2735,
+   "turns": 1,
+   "tool_calls": 104,
+   "tools": {
+    "Bash": 43,
+    "Edit": 39,
+    "Read": 21,
+    "Write": 1
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 14,
+    "grep -rn": 8,
+    "git status": 3,
+    "git commit": 3,
+    "scripts/gate --wait": 3,
+    "grep -o": 2,
+    "git switch": 1,
+    "git merge-base": 1
+   },
+   "repeated_commands": 2,
+   "reread_files": 1,
+   "calls": 47,
+   "in": 94,
+   "cw": 769478,
+   "cr": 6016095,
+   "out": 57956,
+   "peak_ctx": 202204,
+   "tok_eq": 1853331,
+   "track": "attended"
+  },
+  {
+   "agent_id": "aabe2a7916db6bdf7",
+   "type": "ticket-reviewer",
+   "description": "Review HE-27 round 2",
+   "ticket": "HE-27",
+   "start": "2026-12-03T15:17:53Z",
+   "end": "2026-12-03T15:18:57Z",
+   "wall_s": 64,
+   "turns": 1,
+   "tool_calls": 21,
+   "tools": {
+    "Bash": 17,
+    "Read": 4
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 4,
+    "git diff": 4,
+    "git log": 2,
+    "git rev-parse": 1,
+    "git status": 1,
+    "scripts/gate --covers": 1,
+    "scripts/tickets show": 1,
+    "grep -rn": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 7,
+   "in": 14,
+   "cw": 65263,
+   "cr": 212225,
+   "out": 6261,
+   "peak_ctx": 65265,
+   "tok_eq": 134120,
+   "track": "attended"
+  },
+  {
+   "agent_id": "a5acedefb1909510c",
+   "type": "ticket-implementer",
+   "description": "Implement HE-22",
+   "ticket": "HE-22",
+   "start": "2026-12-03T15:20:45Z",
+   "end": "2026-12-03T16:47:01Z",
+   "wall_s": 5176,
+   "turns": 1,
+   "tool_calls": 208,
+   "tools": {
+    "Edit": 95,
+    "Bash": 62,
+    "Read": 39,
+    "Write": 12
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 12,
+    "scripts/gate fast": 9,
+    "grep -rn": 8,
+    "git commit": 6,
+    "scripts/tickets section": 4,
+    "git add": 4,
+    "scripts/gate --wait": 3,
+    "git switch": 2
+   },
+   "repeated_commands": 2,
+   "reread_files": 3,
+   "calls": 105,
+   "in": 210,
+   "cw": 1903733,
+   "cr": 33324209,
+   "out": 220990,
+   "peak_ctx": 488555,
+   "tok_eq": 6817247,
+   "track": "attended"
+  },
+  {
+   "agent_id": "aa57488af6738dde6",
+   "type": "ticket-reviewer",
+   "description": "Review HE-22 round 1",
+   "ticket": "HE-22",
+   "start": "2026-12-03T16:47:20Z",
+   "end": "2026-12-03T16:51:45Z",
+   "wall_s": 265,
+   "turns": 1,
+   "tool_calls": 36,
+   "tools": {
+    "Bash": 20,
+    "Read": 16
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "git diff": 6,
+    "grep -n": 6,
+    "git rev-parse": 1,
+    "git status": 1,
+    "scripts/gate --covers": 1,
+    "scripts/tickets show": 1,
+    "git log": 1,
+    "ls .build/gate/20261203-171151": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 10,
+   "in": 20,
+   "cw": 179849,
+   "cr": 913777,
+   "out": 25026,
+   "peak_ctx": 179851,
+   "tok_eq": 441339,
+   "track": "attended"
+  },
+  {
+   "agent_id": "abfcdc93676a9077e",
+   "type": "ticket-implementer",
+   "description": "Implement HE-28",
+   "ticket": "HE-28",
+   "start": "2026-12-03T16:53:14Z",
+   "end": "2026-12-03T18:08:03Z",
+   "wall_s": 4489,
+   "turns": 1,
+   "tool_calls": 215,
+   "tools": {
+    "Edit": 81,
+    "Bash": 76,
+    "Read": 41,
+    "Write": 17
+   },
+   "tool_errors": 1,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 21,
+    "grep -rn": 15,
+    "python3 -I": 5,
+    "scripts/tickets section": 4,
+    "scripts/gate fast": 4,
+    "git add": 4,
+    "git commit": 4,
+    "git status": 3
+   },
+   "repeated_commands": 3,
+   "reread_files": 1,
+   "calls": 104,
+   "in": 208,
+   "cw": 2317752,
+   "cr": 33985581,
+   "out": 181830,
+   "peak_ctx": 474935,
+   "tok_eq": 7205106,
+   "track": "attended"
+  },
+  {
+   "agent_id": "a9519e056c8ec2570",
+   "type": "ticket-reviewer",
+   "description": "Review HE-28 round 1",
+   "ticket": "HE-28",
+   "start": "2026-12-03T18:08:23Z",
+   "end": "2026-12-03T18:12:27Z",
+   "wall_s": 244,
+   "turns": 1,
+   "tool_calls": 52,
+   "tools": {
+    "Bash": 41,
+    "Read": 11
+   },
+   "tool_errors": 3,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 13,
+    "grep -rn": 11,
+    "git diff": 7,
+    "scripts/tickets show": 2,
+    "git rev-parse": 1,
+    "git status": 1,
+    "scripts/gate --covers": 1,
+    "git log": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 16,
+   "in": 32,
+   "cw": 165704,
+   "cr": 1695616,
+   "out": 22921,
+   "peak_ctx": 165706,
+   "tok_eq": 491329,
+   "track": "attended"
+  },
+  {
+   "agent_id": "ad6f89e6068431ea9",
+   "type": "ticket-implementer",
+   "description": "Fix HE-28 round 1",
+   "ticket": "HE-28",
+   "start": "2026-12-03T18:12:58Z",
+   "end": "2026-12-03T18:55:04Z",
+   "wall_s": 2526,
+   "turns": 1,
+   "tool_calls": 81,
+   "tools": {
+    "Edit": 33,
+    "Bash": 31,
+    "Read": 17
+   },
+   "tool_errors": 2,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -rn": 8,
+    "git status": 3,
+    "grep -n": 3,
+    "scripts/gate --wait": 3,
+    "scripts/tickets section": 3,
+    "grep -rln": 2,
+    "git commit": 2,
+    "git switch": 1
+   },
+   "repeated_commands": 2,
+   "reread_files": 1,
+   "calls": 33,
+   "in": 66,
+   "cw": 492572,
+   "cr": 2683769,
+   "out": 30716,
+   "peak_ctx": 130871,
+   "tok_eq": 1037738,
+   "track": "attended"
+  },
+  {
+   "agent_id": "a6c58c0e0e2760344",
+   "type": "ticket-reviewer",
+   "description": "Review HE-28 round 2",
+   "ticket": "HE-28",
+   "start": "2026-12-03T18:55:24Z",
+   "end": "2026-12-03T18:56:23Z",
+   "wall_s": 59,
+   "turns": 1,
+   "tool_calls": 24,
+   "tools": {
+    "Bash": 19,
+    "Read": 5
+   },
+   "tool_errors": 1,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 6,
+    "git diff": 4,
+    "git ls-files": 2,
+    "git rev-parse": 1,
+    "git status": 1,
+    "scripts/gate --covers": 1,
+    "scripts/tickets show": 1,
+    "git log": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 7,
+   "in": 14,
+   "cw": 70131,
+   "cr": 265825,
+   "out": 5904,
+   "peak_ctx": 70133,
+   "tok_eq": 143780,
+   "track": "attended"
+  },
+  {
+   "agent_id": "ab8b031778f35f285",
+   "type": "ticket-implementer",
+   "description": "Implement HE-52",
+   "ticket": "HE-52",
+   "start": "2026-12-03T18:57:43Z",
+   "end": "2026-12-03T19:21:46Z",
+   "wall_s": 1443,
+   "turns": 1,
+   "tool_calls": 36,
+   "tools": {
+    "Bash": 23,
+    "Read": 6,
+    "Write": 4,
+    "Edit": 3
+   },
+   "tool_errors": 1,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 6,
+    "scripts/tickets section": 3,
+    "grep -rn": 2,
+    "git switch": 2,
+    "scripts/gate --wait": 2,
+    "scripts/tickets show": 1,
+    "scripts/tickets claim": 1,
+    "git commit": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 20,
+   "in": 40,
+   "cw": 166504,
+   "cr": 882440,
+   "out": 9839,
+   "peak_ctx": 63431,
+   "tok_eq": 345609,
+   "track": "attended"
+  },
+  {
+   "agent_id": "a928e86e23899ffe6",
+   "type": "ticket-reviewer",
+   "description": "Review HE-52 round 1",
+   "ticket": "HE-52",
+   "start": "2026-12-03T19:22:05Z",
+   "end": "2026-12-03T19:23:10Z",
+   "wall_s": 65,
+   "turns": 1,
+   "tool_calls": 28,
+   "tools": {
+    "Bash": 21,
+    "Read": 7
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "git grep": 12,
+    "git diff": 3,
+    "scripts/tickets show": 2,
+    "git rev-parse": 1,
+    "git status": 1,
+    "scripts/gate --covers": 1,
+    "git log": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 6,
+   "in": 12,
+   "cw": 53607,
+   "cr": 148926,
+   "out": 6876,
+   "peak_ctx": 53609,
+   "tok_eq": 116293,
+   "track": "attended"
+  },
+  {
+   "agent_id": "a8af755ccf7c82851",
+   "type": "ticket-implementer",
+   "description": "Implement HE-61",
+   "ticket": "HE-61",
+   "start": "2026-12-03T19:24:37Z",
+   "end": "2026-12-03T20:16:20Z",
+   "wall_s": 3103,
+   "turns": 1,
+   "tool_calls": 58,
+   "tools": {
+    "Bash": 30,
+    "Edit": 12,
+    "Read": 11,
+    "Write": 5
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 5,
+    "grep -rn": 4,
+    "scripts/tickets section": 4,
+    "git commit": 3,
+    "scripts/gate --wait": 3,
+    "git switch": 2,
+    "scripts/gate fast": 2,
+    "scripts/tickets claim": 1
+   },
+   "repeated_commands": 1,
+   "reread_files": 0,
+   "calls": 39,
+   "in": 78,
+   "cw": 677613,
+   "cr": 3865306,
+   "out": 39017,
+   "peak_ctx": 143199,
+   "tok_eq": 1428710,
+   "track": "attended"
+  },
+  {
+   "agent_id": "a532211f4938cd0a9",
+   "type": "ticket-reviewer",
+   "description": "Review HE-61 round 1",
+   "ticket": "HE-61",
+   "start": "2026-12-03T20:16:41Z",
+   "end": "2026-12-03T20:18:25Z",
+   "wall_s": 105,
+   "turns": 1,
+   "tool_calls": 29,
+   "tools": {
+    "Bash": 20,
+    "Read": 9
+   },
+   "tool_errors": 2,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 7,
+    "git diff": 4,
+    "git rev-parse": 1,
+    "git status": 1,
+    "scripts/gate --covers": 1,
+    "scripts/tickets show": 1,
+    "git log": 1,
+    "grep -rn": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 8,
+   "in": 16,
+   "cw": 67422,
+   "cr": 288354,
+   "out": 10514,
+   "peak_ctx": 67424,
+   "tok_eq": 165699,
+   "track": "attended"
+  },
+  {
+   "agent_id": "a8a353252304c5452",
+   "type": "ticket-implementer",
+   "description": "Implement HE-83",
+   "ticket": "HE-83",
+   "start": "2026-12-03T20:19:42Z",
+   "end": "2026-12-03T21:00:59Z",
+   "wall_s": 2477,
+   "turns": 1,
+   "tool_calls": 72,
+   "tools": {
+    "Bash": 32,
+    "Edit": 24,
+    "Read": 11,
+    "Write": 5
+   },
+   "tool_errors": 2,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -rn": 5,
+    "scripts/tickets section": 4,
+    "git commit": 4,
+    "scripts/gate fast": 3,
+    "git switch": 2,
+    "python3 -I": 2,
+    "git status": 2,
+    "scripts/gate --wait": 2
+   },
+   "repeated_commands": 1,
+   "reread_files": 0,
+   "calls": 38,
+   "in": 76,
+   "cw": 435247,
+   "cr": 4086942,
+   "out": 51396,
+   "peak_ctx": 151294,
+   "tok_eq": 1209809,
+   "track": "attended"
+  },
+  {
+   "agent_id": "a993bf38831b269eb",
+   "type": "ticket-reviewer",
+   "description": "Review HE-83 round 1",
+   "ticket": "HE-83",
+   "start": "2026-12-03T21:01:20Z",
+   "end": "2026-12-03T21:03:15Z",
+   "wall_s": 114,
+   "turns": 1,
+   "tool_calls": 27,
+   "tools": {
+    "Bash": 14,
+    "Read": 13
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 4,
+    "git diff": 2,
+    "git rev-parse": 1,
+    "git status": 1,
+    "scripts/gate --covers": 1,
+    "scripts/tickets show": 1,
+    "git log": 1,
+    "git grep": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 8,
+   "in": 16,
+   "cw": 76510,
+   "cr": 313106,
+   "out": 11332,
+   "peak_ctx": 76512,
+   "tok_eq": 183624,
+   "track": "attended"
+  },
+  {
+   "agent_id": "a370eeced936f0634",
+   "type": "ticket-implementer",
+   "description": "Fix HE-83 round 1",
+   "ticket": "HE-83",
+   "start": "2026-12-03T21:03:31Z",
+   "end": "2026-12-03T21:32:29Z",
+   "wall_s": 1738,
+   "turns": 1,
+   "tool_calls": 52,
+   "tools": {
+    "Bash": 24,
+    "Edit": 18,
+    "Read": 8,
+    "Write": 2
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "git status": 3,
+    "grep -n": 3,
+    "git diff": 2,
+    "grep -rn": 2,
+    "python3 -I": 2,
+    "scripts/gate --wait": 2,
+    "git branch": 1,
+    "git log": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 1,
+   "calls": 25,
+   "in": 50,
+   "cw": 301847,
+   "cr": 1703755,
+   "out": 26945,
+   "peak_ctx": 112893,
+   "tok_eq": 682459,
+   "track": "attended"
+  },
+  {
+   "agent_id": "accffeb1f1d059922",
+   "type": "ticket-reviewer",
+   "description": "Review HE-83 round 2",
+   "ticket": "HE-83",
+   "start": "2026-12-03T21:32:49Z",
+   "end": "2026-12-03T21:34:36Z",
+   "wall_s": 107,
+   "turns": 1,
+   "tool_calls": 22,
+   "tools": {
+    "Bash": 14,
+    "Read": 8
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "git diff": 5,
+    "grep -n": 2,
+    "git rev-parse": 1,
+    "git status": 1,
+    "scripts/gate --covers": 1,
+    "scripts/tickets show": 1,
+    "git log": 1,
+    "grep -rn": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 6,
+   "in": 12,
+   "cw": 79079,
+   "cr": 219777,
+   "out": 10020,
+   "peak_ctx": 79081,
+   "tok_eq": 170938,
+   "track": "attended"
+  },
+  {
+   "agent_id": "ad575033b6fc0c6a3",
+   "type": "ticket-implementer",
+   "description": "Implement HE-87",
+   "ticket": "HE-87",
+   "start": "2026-12-03T22:07:41Z",
+   "end": "2026-12-03T22:40:21Z",
+   "wall_s": 1961,
+   "turns": 1,
+   "tool_calls": 69,
+   "tools": {
+    "Edit": 31,
+    "Bash": 26,
+    "Read": 8,
+    "Write": 4
+   },
+   "tool_errors": 2,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 3,
+    "scripts/tickets section": 3,
+    "python3 -I": 3,
+    "git commit": 3,
+    "git switch": 2,
+    "scripts/gate --wait": 2,
+    "grep -rn": 1,
+    "grep -rln": 1
+   },
+   "repeated_commands": 1,
+   "reread_files": 0,
+   "calls": 36,
+   "in": 72,
+   "cw": 471566,
+   "cr": 4268607,
+   "out": 43762,
+   "peak_ctx": 160876,
+   "tok_eq": 1235200,
+   "track": "attended"
+  },
+  {
+   "agent_id": "adeb6df0749d5fa5d",
+   "type": "ticket-reviewer",
+   "description": "Review HE-87 round 1",
+   "ticket": "HE-87",
+   "start": "2026-12-03T22:40:36Z",
+   "end": "2026-12-03T22:42:31Z",
+   "wall_s": 115,
+   "turns": 1,
+   "tool_calls": 29,
+   "tools": {
+    "Bash": 22,
+    "Read": 7
+   },
+   "tool_errors": 2,
+   "sleeps": 0,
+   "bash_heads": {
+    "git diff": 4,
+    "grep -n": 4,
+    "grep -rn": 3,
+    "git rev-parse": 1,
+    "git status": 1,
+    "scripts/gate --covers": 1,
+    "scripts/tickets show": 1,
+    "git log": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 9,
+   "in": 18,
+   "cw": 68214,
+   "cr": 341974,
+   "out": 11012,
+   "peak_ctx": 68216,
+   "tok_eq": 174543,
+   "track": "attended"
+  },
+  {
+   "agent_id": "af537119348535db4",
+   "type": "ticket-implementer",
+   "description": "Implement HE-43",
+   "ticket": "HE-43",
+   "start": "2026-12-03T22:43:39Z",
+   "end": "2026-12-03T23:16:28Z",
+   "wall_s": 1969,
+   "turns": 1,
+   "tool_calls": 50,
+   "tools": {
+    "Bash": 27,
+    "Read": 17,
+    "Write": 4,
+    "Edit": 2
+   },
+   "tool_errors": 1,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -rn": 6,
+    "grep -n": 4,
+    "scripts/tickets section": 3,
+    "git switch": 2,
+    "scripts/gate --wait": 2,
+    "scripts/tickets show": 1,
+    "scripts/tickets claim": 1,
+    "ls .build/auto-loop/followups": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 29,
+   "in": 58,
+   "cw": 409417,
+   "cr": 2162751,
+   "out": 17728,
+   "peak_ctx": 107464,
+   "tok_eq": 816744,
+   "track": "attended"
+  },
+  {
+   "agent_id": "a7843b1a1dfd513bc",
+   "type": "ticket-reviewer",
+   "description": "Review HE-43 round 1",
+   "ticket": "HE-43",
+   "start": "2026-12-03T23:16:43Z",
+   "end": "2026-12-03T23:18:38Z",
+   "wall_s": 115,
+   "turns": 1,
+   "tool_calls": 32,
+   "tools": {
+    "Bash": 17,
+    "Read": 15
+   },
+   "tool_errors": 1,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -rn": 5,
+    "grep -n": 4,
+    "scripts/tickets show": 2,
+    "git diff": 2,
+    "git rev-parse": 1,
+    "git status": 1,
+    "scripts/gate --covers": 1,
+    "git log": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 7,
+   "in": 14,
+   "cw": 66626,
+   "cr": 225604,
+   "out": 12151,
+   "peak_ctx": 66628,
+   "tok_eq": 166612,
+   "track": "attended"
+  },
+  {
+   "agent_id": "adfc931ab7bfcb5a8",
+   "type": "ticket-implementer",
+   "description": "Fix HE-43 round 1",
+   "ticket": "HE-43",
+   "start": "2026-12-03T23:18:54Z",
+   "end": "2026-12-03T23:23:06Z",
+   "wall_s": 252,
+   "turns": 1,
+   "tool_calls": 41,
+   "tools": {
+    "Bash": 20,
+    "Read": 10,
+    "Edit": 9,
+    "Write": 2
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 5,
+    "git status": 2,
+    "git diff": 2,
+    "grep -rn": 2,
+    "ls .build/auto-loop/followups": 1,
+    "git log": 1,
+    "git branch": 1,
+    "git switch": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 17,
+   "in": 34,
+   "cw": 50737,
+   "cr": 683363,
+   "out": 12867,
+   "peak_ctx": 58592,
+   "tok_eq": 196127,
+   "track": "attended"
+  },
+  {
+   "agent_id": "ad9f6a4bf979d63ff",
+   "type": "ticket-reviewer",
+   "description": "Review HE-43 round 2",
+   "ticket": "HE-43",
+   "start": "2026-12-03T23:23:20Z",
+   "end": "2026-12-03T23:24:16Z",
+   "wall_s": 56,
+   "turns": 1,
+   "tool_calls": 26,
+   "tools": {
+    "Bash": 14,
+    "Read": 12
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "scripts/tickets show": 2,
+    "git diff": 2,
+    "git grep": 2,
+    "grep -n": 2,
+    "git rev-parse": 1,
+    "git status": 1,
+    "scripts/gate --covers": 1,
+    "git log": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 6,
+   "in": 12,
+   "cw": 52090,
+   "cr": 179671,
+   "out": 6159,
+   "peak_ctx": 57712,
+   "tok_eq": 113887,
+   "track": "attended"
+  },
+  {
+   "agent_id": "a3e2211b8f3b199ac",
+   "type": "ticket-implementer",
+   "description": "Implement HE-72",
+   "ticket": "HE-72",
+   "start": "2026-12-03T23:25:04Z",
+   "end": "2026-12-04T00:17:47Z",
+   "wall_s": 3164,
+   "turns": 1,
+   "tool_calls": 84,
+   "tools": {
+    "Bash": 47,
+    "Read": 18,
+    "Edit": 12,
+    "Write": 7
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -rn": 10,
+    "grep -n": 6,
+    "scripts/tickets section": 4,
+    "scripts/gate --wait": 3,
+    "git switch": 2,
+    "scripts/tickets show": 2,
+    "scripts/gate fast": 2,
+    "git add": 2
+   },
+   "repeated_commands": 1,
+   "reread_files": 0,
+   "calls": 48,
+   "in": 96,
+   "cw": 889143,
+   "cr": 6236773,
+   "out": 49881,
+   "peak_ctx": 186181,
+   "tok_eq": 1984607,
+   "track": "attended"
+  },
+  {
+   "agent_id": "a9f05bf6c358e028f",
+   "type": "ticket-reviewer",
+   "description": "Review HE-72 round 1",
+   "ticket": "HE-72",
+   "start": "2026-12-04T00:18:04Z",
+   "end": "2026-12-04T00:20:56Z",
+   "wall_s": 172,
+   "turns": 1,
+   "tool_calls": 32,
+   "tools": {
+    "Bash": 21,
+    "Read": 11
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 7,
+    "grep -rn": 4,
+    "git diff": 2,
+    "scripts/tickets show": 1,
+    "git rev-parse": 1,
+    "git status": 1,
+    "scripts/gate --covers": 1,
+    "git log": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 7,
+   "in": 14,
+   "cw": 97531,
+   "cr": 379218,
+   "out": 16969,
+   "peak_ctx": 97533,
+   "tok_eq": 244695,
+   "track": "attended"
+  },
+  {
+   "agent_id": "aa930d8aae1edaef2",
+   "type": "ticket-implementer",
+   "description": "Implement HE-82",
+   "ticket": "HE-82",
+   "start": "2026-12-04T00:21:40Z",
+   "end": "2026-12-04T00:55:04Z",
+   "wall_s": 2003,
+   "turns": 1,
+   "tool_calls": 77,
+   "tools": {
+    "Bash": 37,
+    "Edit": 20,
+    "Read": 16,
+    "Write": 4
+   },
+   "tool_errors": 1,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 7,
+    "grep -rn": 6,
+    "scripts/tickets section": 3,
+    "scripts/tickets show": 2,
+    "git switch": 2,
+    "scripts/gate fast": 2,
+    "git commit": 2,
+    "git status": 2
+   },
+   "repeated_commands": 0,
+   "reread_files": 1,
+   "calls": 39,
+   "in": 78,
+   "cw": 376940,
+   "cr": 3576580,
+   "out": 29356,
+   "peak_ctx": 131939,
+   "tok_eq": 975691,
+   "track": "attended"
+  },
+  {
+   "agent_id": "a53291818993559e4",
+   "type": "ticket-reviewer",
+   "description": "Review HE-82 round 1",
+   "ticket": "HE-82",
+   "start": "2026-12-04T00:55:23Z",
+   "end": "2026-12-04T00:56:59Z",
+   "wall_s": 96,
+   "turns": 1,
+   "tool_calls": 24,
+   "tools": {
+    "Bash": 17,
+    "Read": 7
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "git grep": 4,
+    "git diff": 3,
+    "scripts/tickets show": 2,
+    "grep -n": 2,
+    "git rev-parse": 1,
+    "git status": 1,
+    "scripts/gate --covers": 1,
+    "git log": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 7,
+   "in": 14,
+   "cw": 56602,
+   "cr": 187770,
+   "out": 7985,
+   "peak_ctx": 56604,
+   "tok_eq": 129468,
+   "track": "attended"
+  },
+  {
+   "agent_id": "ad496e123cf50e7f8",
+   "type": "ticket-implementer",
+   "description": "Implement HE-90",
+   "ticket": "HE-90",
+   "start": "2026-12-04T00:58:14Z",
+   "end": "2026-12-04T01:29:41Z",
+   "wall_s": 1886,
+   "turns": 1,
+   "tool_calls": 37,
+   "tools": {
+    "Bash": 23,
+    "Read": 6,
+    "Write": 4,
+    "Edit": 4
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -rn": 3,
+    "scripts/tickets section": 3,
+    "grep -n": 2,
+    "git switch": 2,
+    "scripts/gate --wait": 2,
+    "scripts/tickets claim": 1,
+    "git commit": 1,
+    "git merge-base": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 19,
+   "in": 38,
+   "cw": 202353,
+   "cr": 675842,
+   "out": 10411,
+   "peak_ctx": 56476,
+   "tok_eq": 372618,
+   "track": "attended"
+  },
+  {
+   "agent_id": "a27f89d0571d1c0f4",
+   "type": "ticket-reviewer",
+   "description": "Review HE-90 round 1",
+   "ticket": "HE-90",
+   "start": "2026-12-04T01:29:58Z",
+   "end": "2026-12-04T01:31:09Z",
+   "wall_s": 71,
+   "turns": 1,
+   "tool_calls": 28,
+   "tools": {
+    "Bash": 17,
+    "Read": 11
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -rn": 5,
+    "grep -n": 4,
+    "git diff": 2,
+    "git rev-parse": 1,
+    "git status": 1,
+    "scripts/gate --covers": 1,
+    "scripts/tickets show": 1,
+    "git log": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 6,
+   "in": 12,
+   "cw": 43686,
+   "cr": 125766,
+   "out": 7439,
+   "peak_ctx": 43688,
+   "tok_eq": 104391,
+   "track": "attended"
+  },
+  {
+   "agent_id": "a508c9895cfe1a906",
+   "type": "engine-auditor",
+   "description": "Audit milestone engine-02",
+   "ticket": null,
+   "start": "2026-12-04T01:32:15Z",
+   "end": "2026-12-04T01:40:41Z",
+   "wall_s": 506,
+   "turns": 1,
+   "tool_calls": 72,
+   "tools": {
+    "Bash": 43,
+    "Read": 29
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 19,
+    "grep -rn": 12,
+    "git diff": 4,
+    "python3 -I": 2,
+    "git grep": 2,
+    "ls .build/auto-loop/followups/": 1,
+    "grep -hoE": 1,
+    "git ls-files": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 25,
+   "in": 50,
+   "cw": 228037,
+   "cr": 3648606,
+   "out": 47157,
+   "peak_ctx": 230593,
+   "tok_eq": 885742,
+   "track": "attended"
+  },
+  {
+   "agent_id": "a404c671aeff32f44",
+   "type": "general-purpose",
+   "description": "Harvest repeated minor findings",
+   "ticket": null,
+   "start": "2026-12-04T01:41:57Z",
+   "end": "2026-12-04T01:44:17Z",
+   "wall_s": 140,
+   "turns": 1,
+   "tool_calls": 52,
+   "tools": {
+    "Bash": 38,
+    "Read": 11,
+    "Write": 3
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "scripts/tickets show": 14,
+    "grep -rnE": 9,
+    "grep -rliE": 7,
+    "grep -n": 6,
+    "ls /Users/elmoritz/Developer/game-factor": 1,
+    "grep -rn": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 13,
+   "in": 26,
+   "cw": 135887,
+   "cr": 1179005,
+   "out": 15550,
+   "peak_ctx": 135889,
+   "tok_eq": 365535,
+   "track": "attended"
+  },
+  {
+   "agent_id": "a158ae33869f361e6",
+   "type": "followup-filer",
+   "description": "File follow-ups batch A",
+   "ticket": null,
+   "start": "2026-12-04T01:44:34Z",
+   "end": "2026-12-04T01:48:03Z",
+   "wall_s": 209,
+   "turns": 1,
+   "tool_calls": 40,
+   "tools": {
+    "Bash": 21,
+    "Read": 13,
+    "Write": 6
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 10,
+    "scripts/tickets search": 7,
+    "scripts/tickets show": 3,
+    "ls /Users/elmoritz/Developer/game-factor": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 11,
+   "in": 22,
+   "cw": 62407,
+   "cr": 384562,
+   "out": 14866,
+   "peak_ctx": 62409,
+   "tok_eq": 190817,
+   "track": "attended"
+  },
+  {
+   "agent_id": "a976d52b408f863a4",
+   "type": "followup-filer",
+   "description": "File follow-ups batch B",
+   "ticket": null,
+   "start": "2026-12-04T01:44:44Z",
+   "end": "2026-12-04T01:49:08Z",
+   "wall_s": 265,
+   "turns": 1,
+   "tool_calls": 46,
+   "tools": {
+    "Bash": 26,
+    "Read": 12,
+    "Write": 8
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 11,
+    "scripts/tickets search": 8,
+    "scripts/tickets show": 6,
+    "grep -rn": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 12,
+   "in": 24,
+   "cw": 66967,
+   "cr": 445038,
+   "out": 19267,
+   "peak_ctx": 71298,
+   "tok_eq": 224572,
+   "track": "attended"
+  },
+  {
+   "agent_id": "aed863e40d33dd07c",
+   "type": "followup-filer",
+   "description": "File follow-ups batch C",
+   "ticket": null,
+   "start": "2026-12-04T01:44:53Z",
+   "end": "2026-12-04T01:48:21Z",
+   "wall_s": 208,
+   "turns": 1,
+   "tool_calls": 59,
+   "tools": {
+    "Bash": 40,
+    "Read": 14,
+    "Write": 5
+   },
+   "tool_errors": 1,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 19,
+    "grep -rn": 10,
+    "scripts/tickets show": 4,
+    "scripts/tickets search": 3,
+    "grep -c": 1,
+    "scripts/tickets list": 1,
+    "grep -rln": 1,
+    "python3 -I": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 22,
+   "in": 44,
+   "cw": 76035,
+   "cr": 995857,
+   "out": 20169,
+   "peak_ctx": 80366,
+   "tok_eq": 295518,
+   "track": "attended"
+  },
+  {
+   "agent_id": "a9c9805153a614492",
+   "type": "followup-filer",
+   "description": "File follow-ups batch D",
+   "ticket": null,
+   "start": "2026-12-04T01:49:20Z",
+   "end": "2026-12-04T01:51:52Z",
+   "wall_s": 152,
+   "turns": 1,
+   "tool_calls": 29,
+   "tools": {
+    "Bash": 16,
+    "Read": 8,
+    "Write": 5
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 10,
+    "scripts/tickets search": 4,
+    "scripts/tickets list": 1,
+    "scripts/tickets show": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 9,
+   "in": 18,
+   "cw": 29960,
+   "cr": 186414,
+   "out": 10877,
+   "peak_ctx": 34291,
+   "tok_eq": 110494,
+   "track": "attended"
+  },
+  {
+   "agent_id": "a487918767b574496",
+   "type": "followup-filer",
+   "description": "File follow-ups batch E",
+   "ticket": null,
+   "start": "2026-12-04T01:49:28Z",
+   "end": "2026-12-04T01:52:09Z",
+   "wall_s": 160,
+   "turns": 1,
+   "tool_calls": 33,
+   "tools": {
+    "Bash": 17,
+    "Read": 12,
+    "Write": 4
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 7,
+    "scripts/tickets search": 4,
+    "scripts/tickets show": 2,
+    "grep -rn": 2,
+    "scripts/tickets list": 1,
+    "grep -rln": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 11,
+   "in": 22,
+   "cw": 46619,
+   "cr": 337607,
+   "out": 11620,
+   "peak_ctx": 50950,
+   "tok_eq": 150156,
+   "track": "attended"
+  },
+  {
+   "agent_id": "acf0247f62ab22f52",
+   "type": "general-purpose",
+   "description": "Retro lead: implementer cost",
+   "ticket": null,
+   "start": "2026-12-04T01:58:35Z",
+   "end": "2026-12-04T01:59:09Z",
+   "wall_s": 33,
+   "turns": 1,
+   "tool_calls": 5,
+   "tools": {
+    "Bash": 5
+   },
+   "tool_errors": 1,
+   "sleeps": 0,
+   "bash_heads": {
+    "python3 -I": 4,
+    "grep -n": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 5,
+   "in": 10,
+   "cw": 36293,
+   "cr": 120782,
+   "out": 4393,
+   "peak_ctx": 36295,
+   "tok_eq": 79419,
+   "track": "attended"
+  },
+  {
+   "agent_id": "a43355b2c3c6e08c4",
+   "type": "general-purpose",
+   "description": "Retro lead: round-1 findings",
+   "ticket": null,
+   "start": "2026-12-04T01:58:50Z",
+   "end": "2026-12-04T01:59:30Z",
+   "wall_s": 40,
+   "turns": 1,
+   "tool_calls": 6,
+   "tools": {
+    "Read": 3,
+    "Bash": 3
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "python3 -I": 3
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 4,
+   "in": 8,
+   "cw": 61265,
+   "cr": 134769,
+   "out": 5028,
+   "peak_ctx": 69748,
+   "tok_eq": 115206,
+   "track": "attended"
+  },
+  {
+   "agent_id": "a3b4b3c3f5454aa41",
+   "type": "ticket-implementer",
+   "description": "Implement HE-35",
+   "ticket": "HE-35",
+   "start": "2026-12-04T02:32:00Z",
+   "end": "2026-12-04T04:00:36Z",
+   "wall_s": 5316,
+   "turns": 1,
+   "tool_calls": 225,
+   "tools": {
+    "Bash": 106,
+    "Edit": 51,
+    "Read": 48,
+    "Write": 20
+   },
+   "tool_errors": 4,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 26,
+    "grep -rn": 14,
+    "scripts/tickets section": 6,
+    "git commit": 6,
+    "env .build/debug/hearth-harness": 6,
+    "python3 -I": 5,
+    "scripts/gate fast": 5,
+    "git add": 5
+   },
+   "repeated_commands": 2,
+   "reread_files": 0,
+   "calls": 122,
+   "in": 244,
+   "cw": 2329772,
+   "cr": 33199532,
+   "out": 163043,
+   "peak_ctx": 408427,
+   "tok_eq": 7047627,
+   "track": "loop"
+  },
+  {
+   "agent_id": "a63043a3dda084dd5",
+   "type": "ticket-reviewer",
+   "description": "Review HE-35 round 1",
+   "ticket": "HE-35",
+   "start": "2026-12-04T04:00:55Z",
+   "end": "2026-12-04T04:05:08Z",
+   "wall_s": 252,
+   "turns": 1,
+   "tool_calls": 38,
+   "tools": {
+    "Read": 20,
+    "Bash": 18
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 5,
+    "grep -rn": 3,
+    "git diff": 2,
+    "git rev-parse": 1,
+    "git status": 1,
+    "scripts/gate --covers": 1,
+    "scripts/tickets show": 1,
+    "git log": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 8,
+   "in": 16,
+   "cw": 122486,
+   "cr": 505683,
+   "out": 24064,
+   "peak_ctx": 122488,
+   "tok_eq": 324012,
+   "track": "loop"
+  },
+  {
+   "agent_id": "ac8f390a610906414",
+   "type": "ticket-implementer",
+   "description": "Implement HE-63",
+   "ticket": "HE-63",
+   "start": "2026-12-04T04:07:52Z",
+   "end": "2026-12-04T04:59:32Z",
+   "wall_s": 3100,
+   "turns": 1,
+   "tool_calls": 134,
+   "tools": {
+    "Bash": 57,
+    "Edit": 54,
+    "Read": 17,
+    "Write": 6
+   },
+   "tool_errors": 1,
+   "sleeps": 0,
+   "bash_heads": {
+    "git commit": 6,
+    "grep -n": 5,
+    "scripts/tickets section": 4,
+    "scripts/gate --wait": 4,
+    "grep -rn": 3,
+    "scripts/tickets body": 3,
+    "scripts/gate --self-test": 3,
+    "scripts/loop-doctor --self-test": 3
+   },
+   "repeated_commands": 3,
+   "reread_files": 1,
+   "calls": 65,
+   "in": 130,
+   "cw": 827185,
+   "cr": 10553485,
+   "out": 92048,
+   "peak_ctx": 228861,
+   "tok_eq": 2549700,
+   "track": "loop"
+  },
+  {
+   "agent_id": "aa24bd0e99bd42f70",
+   "type": "ticket-reviewer",
+   "description": "Review HE-63 round 1",
+   "ticket": "HE-63",
+   "start": "2026-12-04T04:59:51Z",
+   "end": "2026-12-04T05:02:40Z",
+   "wall_s": 169,
+   "turns": 1,
+   "tool_calls": 26,
+   "tools": {
+    "Bash": 20,
+    "Read": 6
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 7,
+    "git diff": 5,
+    "grep -rn": 2,
+    "git rev-parse": 1,
+    "git status": 1,
+    "scripts/gate --covers": 1,
+    "scripts/tickets show": 1,
+    "git log": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 6,
+   "in": 12,
+   "cw": 81453,
+   "cr": 224379,
+   "out": 15399,
+   "peak_ctx": 81455,
+   "tok_eq": 201261,
+   "track": "loop"
+  },
+  {
+   "agent_id": "aea7d16867d0cc523",
+   "type": "ticket-implementer",
+   "description": "Plan HE-49",
+   "ticket": "HE-49",
+   "start": "2026-12-04T05:03:54Z",
+   "end": "2026-12-04T05:11:09Z",
+   "wall_s": 435,
+   "turns": 1,
+   "tool_calls": 38,
+   "tools": {
+    "Read": 18,
+    "Bash": 17,
+    "Write": 2,
+    "Edit": 1
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -rn": 3,
+    "scripts/tickets show": 2,
+    "grep -n": 2,
+    "git switch": 2,
+    "scripts/tickets section": 2,
+    "ls .build/auto-loop/followups": 1,
+    "ls -R": 1,
+    "ls .build/tickets": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 18,
+   "in": 36,
+   "cw": 168847,
+   "cr": 2177845,
+   "out": 37349,
+   "peak_ctx": 176702,
+   "tok_eq": 615624,
+   "track": "loop"
+  },
+  {
+   "agent_id": "a76d2920e5fc5cd6c",
+   "type": "design-challenger",
+   "description": "Challenge HE-49 plan",
+   "ticket": "HE-49",
+   "start": "2026-12-04T05:11:27Z",
+   "end": "2026-12-04T05:15:44Z",
+   "wall_s": 257,
+   "turns": 1,
+   "tool_calls": 27,
+   "tools": {
+    "Read": 17,
+    "Bash": 10
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -rn": 4,
+    "grep -n": 3,
+    "scripts/tickets show": 2,
+    "git ls-files": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 7,
+   "in": 14,
+   "cw": 113494,
+   "cr": 379812,
+   "out": 23757,
+   "peak_ctx": 113496,
+   "tok_eq": 298648,
+   "track": "loop"
+  },
+  {
+   "agent_id": "a93847b345280e962",
+   "type": "ticket-implementer",
+   "description": "Build HE-49",
+   "ticket": "HE-49",
+   "start": "2026-12-04T05:16:23Z",
+   "end": "2026-12-04T06:24:45Z",
+   "wall_s": 4102,
+   "turns": 1,
+   "tool_calls": 183,
+   "tools": {
+    "Bash": 71,
+    "Edit": 62,
+    "Read": 42,
+    "Write": 8
+   },
+   "tool_errors": 1,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 25,
+    "grep -rn": 11,
+    "scripts/gate fast": 9,
+    "scripts/gate --wait": 4,
+    "git status": 3,
+    "scripts/tickets section": 3,
+    "git add": 3,
+    "git commit": 3
+   },
+   "repeated_commands": 3,
+   "reread_files": 1,
+   "calls": 92,
+   "in": 184,
+   "cw": 1726588,
+   "cr": 23364205,
+   "out": 142896,
+   "peak_ctx": 364490,
+   "tok_eq": 5209320,
+   "track": "loop"
+  },
+  {
+   "agent_id": "ac037bd54b0df1346",
+   "type": "ticket-reviewer",
+   "description": "Review HE-49 round 1",
+   "ticket": "HE-49",
+   "start": "2026-12-04T06:25:05Z",
+   "end": "2026-12-04T06:28:28Z",
+   "wall_s": 203,
+   "turns": 1,
+   "tool_calls": 34,
+   "tools": {
+    "Bash": 21,
+    "Read": 13
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "git diff": 5,
+    "grep -n": 5,
+    "grep -rn": 4,
+    "git rev-parse": 1,
+    "git status": 1,
+    "scripts/gate --covers": 1,
+    "scripts/tickets show": 1,
+    "git log": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 8,
+   "in": 16,
+   "cw": 114944,
+   "cr": 487502,
+   "out": 19322,
+   "peak_ctx": 114946,
+   "tok_eq": 289056,
+   "track": "loop"
+  },
+  {
+   "agent_id": "afd035b3a38fdf3bb",
+   "type": "ticket-implementer",
+   "description": "Implement HE-86",
+   "ticket": "HE-86",
+   "start": "2026-12-04T06:29:57Z",
+   "end": "2026-12-04T06:58:16Z",
+   "wall_s": 1699,
+   "turns": 1,
+   "tool_calls": 89,
+   "tools": {
+    "Edit": 35,
+    "Bash": 31,
+    "Read": 18,
+    "Write": 5
+   },
+   "tool_errors": 1,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 6,
+    "grep -rn": 4,
+    "scripts/tickets section": 3,
+    "git switch": 2,
+    "python3 -I": 2,
+    "git status": 2,
+    "git commit": 2,
+    "scripts/gate --wait": 2
+   },
+   "repeated_commands": 0,
+   "reread_files": 1,
+   "calls": 42,
+   "in": 84,
+   "cw": 618699,
+   "cr": 5845250,
+   "out": 71579,
+   "peak_ctx": 208912,
+   "tok_eq": 1715878,
+   "track": "loop"
+  },
+  {
+   "agent_id": "a38fe149d1a9feef4",
+   "type": "ticket-reviewer",
+   "description": "Review HE-86 round 1",
+   "ticket": "HE-86",
+   "start": "2026-12-04T06:58:42Z",
+   "end": "2026-12-04T07:03:06Z",
+   "wall_s": 264,
+   "turns": 1,
+   "tool_calls": 31,
+   "tools": {
+    "Bash": 19,
+    "Read": 12
+   },
+   "tool_errors": 1,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 5,
+    "git diff": 4,
+    "scripts/tickets show": 2,
+    "grep -rn": 2,
+    "git rev-parse": 1,
+    "git status": 1,
+    "scripts/gate --covers": 1,
+    "git log": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 8,
+   "in": 16,
+   "cw": 129483,
+   "cr": 423385,
+   "out": 18023,
+   "peak_ctx": 129485,
+   "tok_eq": 294323,
+   "track": "loop"
+  },
+  {
+   "agent_id": "a6c179868093e93bb",
+   "type": "ticket-implementer",
+   "description": "Implement HE-85",
+   "ticket": "HE-85",
+   "start": "2026-12-04T07:04:26Z",
+   "end": "2026-12-04T07:30:23Z",
+   "wall_s": 1557,
+   "turns": 1,
+   "tool_calls": 54,
+   "tools": {
+    "Bash": 33,
+    "Read": 13,
+    "Write": 4,
+    "Edit": 4
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 7,
+    "scripts/tickets section": 4,
+    "git diff": 3,
+    "scripts/tickets show": 2,
+    "grep -rn": 2,
+    "git switch": 2,
+    "git status": 2,
+    "scripts/gate --wait": 2
+   },
+   "repeated_commands": 0,
+   "reread_files": 1,
+   "calls": 29,
+   "in": 58,
+   "cw": 380449,
+   "cr": 2563280,
+   "out": 31589,
+   "peak_ctx": 129844,
+   "tok_eq": 889892,
+   "track": "loop"
+  },
+  {
+   "agent_id": "a3f25e6fbcf91f400",
+   "type": "ticket-reviewer",
+   "description": "Review HE-85 round 1",
+   "ticket": "HE-85",
+   "start": "2026-12-04T07:30:43Z",
+   "end": "2026-12-04T07:33:12Z",
+   "wall_s": 149,
+   "turns": 1,
+   "tool_calls": 30,
+   "tools": {
+    "Bash": 20,
+    "Read": 10
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 6,
+    "git diff": 4,
+    "git rev-parse": 1,
+    "git status": 1,
+    "scripts/gate --covers": 1,
+    "scripts/tickets show": 1,
+    "ls .build/auto-loop/followups/": 1,
+    "git log": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 7,
+   "in": 14,
+   "cw": 63361,
+   "cr": 234515,
+   "out": 14145,
+   "peak_ctx": 63363,
+   "tok_eq": 173392,
+   "track": "loop"
+  },
+  {
+   "agent_id": "a1e113ee818116e1e",
+   "type": "engine-auditor",
+   "description": "Audit milestone engine-01",
+   "ticket": null,
+   "start": "2026-12-04T07:34:34Z",
+   "end": "2026-12-04T07:39:18Z",
+   "wall_s": 284,
+   "turns": 1,
+   "tool_calls": 53,
+   "tools": {
+    "Bash": 29,
+    "Read": 24
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 8,
+    "git diff": 6,
+    "grep -rn": 6,
+    "grep -a": 2,
+    "ls /Users/elmoritz/Developer/game-factor": 1,
+    "git log": 1,
+    "python3 -I": 1,
+    "grep -c": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 13,
+   "in": 26,
+   "cw": 178738,
+   "cr": 1557498,
+   "out": 28217,
+   "peak_ctx": 181294,
+   "tok_eq": 520283,
+   "track": "loop"
+  },
+  {
+   "agent_id": "a1f1a62a6d274f913",
+   "type": "followup-filer",
+   "description": "File follow-ups batch f",
+   "ticket": null,
+   "start": "2026-12-04T07:40:29Z",
+   "end": "2026-12-04T07:43:14Z",
+   "wall_s": 164,
+   "turns": 1,
+   "tool_calls": 34,
+   "tools": {
+    "Bash": 19,
+    "Read": 9,
+    "Write": 6
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 9,
+    "scripts/tickets search": 4,
+    "grep -rn": 3,
+    "scripts/tickets list": 1,
+    "grep -rln": 1,
+    "scripts/tickets show": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 11,
+   "in": 22,
+   "cw": 40548,
+   "cr": 275769,
+   "out": 12246,
+   "peak_ctx": 40550,
+   "tok_eq": 139514,
+   "track": "loop"
+  },
+  {
+   "agent_id": "af5d5212fd9652625",
+   "type": "followup-filer",
+   "description": "File follow-ups batch g",
+   "ticket": null,
+   "start": "2026-12-04T07:40:41Z",
+   "end": "2026-12-04T07:43:10Z",
+   "wall_s": 149,
+   "turns": 1,
+   "tool_calls": 26,
+   "tools": {
+    "Bash": 13,
+    "Write": 7,
+    "Read": 6
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 7,
+    "scripts/tickets search": 3,
+    "scripts/tickets show": 2,
+    "scripts/tickets list": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 6,
+   "in": 12,
+   "cw": 40777,
+   "cr": 123810,
+   "out": 12743,
+   "peak_ctx": 45108,
+   "tok_eq": 127079,
+   "track": "loop"
+  },
+  {
+   "agent_id": "adeeec176b91feda1",
+   "type": "followup-filer",
+   "description": "File follow-ups batch h",
+   "ticket": null,
+   "start": "2026-12-04T07:40:53Z",
+   "end": "2026-12-04T07:44:11Z",
+   "wall_s": 199,
+   "turns": 1,
+   "tool_calls": 32,
+   "tools": {
+    "Bash": 20,
+    "Read": 7,
+    "Write": 5
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 9,
+    "scripts/tickets search": 5,
+    "scripts/tickets show": 2,
+    "git show": 1,
+    "scripts/tickets --help": 1,
+    "grep -rn": 1,
+    "scripts/tickets queue": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 11,
+   "in": 22,
+   "cw": 51949,
+   "cr": 310264,
+   "out": 13296,
+   "peak_ctx": 56280,
+   "tok_eq": 162465,
+   "track": "loop"
+  },
+  {
+   "agent_id": "a14136764fb3ddbc9",
+   "type": "ticket-implementer",
+   "description": "Implement HE-125",
+   "ticket": "HE-125",
+   "start": "2026-12-04T07:51:32Z",
+   "end": "2026-12-04T08:05:22Z",
+   "wall_s": 830,
+   "turns": 1,
+   "tool_calls": 36,
+   "tools": {
+    "Bash": 19,
+    "Read": 8,
+    "Edit": 6,
+    "Write": 3
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "scripts/tickets section": 3,
+    "git switch": 2,
+    "python3 -I": 2,
+    "grep -rnI": 2,
+    "git commit": 2,
+    "grep -n": 1,
+    "scripts/tickets claim": 1,
+    "scripts/gate fast": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 1,
+   "calls": 28,
+   "in": 56,
+   "cw": 126408,
+   "cr": 1414009,
+   "out": 12128,
+   "peak_ctx": 65048,
+   "tok_eq": 360107,
+   "track": "loop"
+  },
+  {
+   "agent_id": "ae9054e96898fe1bb",
+   "type": "ticket-reviewer",
+   "description": "Review HE-125 round 1",
+   "ticket": "HE-125",
+   "start": "2026-12-04T08:05:37Z",
+   "end": "2026-12-04T08:06:38Z",
+   "wall_s": 61,
+   "turns": 1,
+   "tool_calls": 21,
+   "tools": {
+    "Bash": 16,
+    "Read": 5
+   },
+   "tool_errors": 2,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 5,
+    "grep -rn": 3,
+    "git diff": 2,
+    "git rev-parse": 1,
+    "git status": 1,
+    "scripts/gate --covers": 1,
+    "scripts/tickets show": 1,
+    "git log": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 1,
+   "calls": 6,
+   "in": 12,
+   "cw": 41210,
+   "cr": 134142,
+   "out": 6251,
+   "peak_ctx": 41212,
+   "tok_eq": 96194,
+   "track": "loop"
+  },
+  {
+   "agent_id": "a4b0ff0f64e0bafb2",
+   "type": "ticket-implementer",
+   "description": "Fix and rebase HE-86",
+   "ticket": "HE-86",
+   "start": "2026-12-04T08:08:00Z",
+   "end": "2026-12-04T08:27:10Z",
+   "wall_s": 1149,
+   "turns": 1,
+   "tool_calls": 45,
+   "tools": {
+    "Bash": 25,
+    "Edit": 12,
+    "Read": 7,
+    "Write": 1
+   },
+   "tool_errors": 1,
+   "sleeps": 0,
+   "bash_heads": {
+    "git diff": 4,
+    "git status": 2,
+    "scripts/tickets section": 2,
+    "git switch": 1,
+    "scripts/tickets claim": 1,
+    "git rebase": 1,
+    "grep -n": 1,
+    "git show": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 26,
+   "in": 52,
+   "cw": 233066,
+   "cr": 1521366,
+   "out": 12784,
+   "peak_ctx": 89062,
+   "tok_eq": 507441,
+   "track": "loop"
+  },
+  {
+   "agent_id": "ad5d1162b86f31e38",
+   "type": "ticket-reviewer",
+   "description": "Review HE-86 round 2",
+   "ticket": "HE-86",
+   "start": "2026-12-04T08:27:28Z",
+   "end": "2026-12-04T08:28:48Z",
+   "wall_s": 80,
+   "turns": 1,
+   "tool_calls": 24,
+   "tools": {
+    "Bash": 15,
+    "Read": 9
+   },
+   "tool_errors": 0,
+   "sleeps": 0,
+   "bash_heads": {
+    "git diff": 4,
+    "git rev-parse": 2,
+    "grep -n": 2,
+    "git status": 1,
+    "scripts/gate --covers": 1,
+    "scripts/tickets show": 1,
+    "git log": 1,
+    "git range-diff": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 7,
+   "in": 14,
+   "cw": 107088,
+   "cr": 309477,
+   "out": 7798,
+   "peak_ctx": 107090,
+   "tok_eq": 203812,
+   "track": "loop"
+  },
+  {
+   "agent_id": "a8fba15d49d6da17c",
+   "type": "ticket-implementer",
+   "description": "Implement HE-113",
+   "ticket": "HE-113",
+   "start": "2026-12-04T08:29:57Z",
+   "end": "2026-12-04T08:37:59Z",
+   "wall_s": 482,
+   "turns": 1,
+   "tool_calls": 74,
+   "tools": {
+    "Bash": 29,
+    "Edit": 29,
+    "Read": 13,
+    "Write": 3
+   },
+   "tool_errors": 2,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -rn": 5,
+    "grep -n": 5,
+    "scripts/tickets section": 3,
+    "git switch": 2,
+    "grep -rln": 1,
+    "scripts/tickets show": 1,
+    "scripts/tickets claim": 1,
+    "tail -c": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 32,
+   "in": 64,
+   "cw": 140542,
+   "cr": 3694858,
+   "out": 40365,
+   "peak_ctx": 148397,
+   "tok_eq": 747052,
+   "track": "loop"
+  },
+  {
+   "agent_id": "a59a19c283f0f4b1a",
+   "type": "engine-auditor",
+   "description": "Audit milestone engine-01",
+   "ticket": null,
+   "start": "2026-12-04T08:39:23Z",
+   "end": "2026-12-04T08:42:44Z",
+   "wall_s": 202,
+   "turns": 1,
+   "tool_calls": 42,
+   "tools": {
+    "Bash": 26,
+    "Read": 16
+   },
+   "tool_errors": 1,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 12,
+    "grep -r": 7,
+    "git -C": 5,
+    "ls /Users/elmoritz/Developer/game-factor": 1,
+    "grep -c": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 14,
+   "in": 28,
+   "cw": 111576,
+   "cr": 940095,
+   "out": 20331,
+   "peak_ctx": 111578,
+   "tok_eq": 335162,
+   "track": "loop"
+  },
+  {
+   "agent_id": "a047319430db44449",
+   "type": "followup-filer",
+   "description": "Verify five follow-up drafts",
+   "ticket": null,
+   "start": "2026-12-04T08:43:43Z",
+   "end": "2026-12-04T08:47:32Z",
+   "wall_s": 229,
+   "turns": 1,
+   "tool_calls": 41,
+   "tools": {
+    "Bash": 26,
+    "Read": 10,
+    "Write": 5
+   },
+   "tool_errors": 1,
+   "sleeps": 0,
+   "bash_heads": {
+    "grep -n": 12,
+    "scripts/tickets search": 5,
+    "scripts/tickets show": 5,
+    "git branch": 1,
+    "scripts/tickets list": 1,
+    "grep -c": 1,
+    "grep -rn": 1
+   },
+   "repeated_commands": 0,
+   "reread_files": 0,
+   "calls": 11,
+   "in": 22,
+   "cw": 70966,
+   "cr": 417559,
+   "out": 15039,
+   "peak_ctx": 70968,
+   "tok_eq": 205680,
    "track": "loop"
   }
  ]

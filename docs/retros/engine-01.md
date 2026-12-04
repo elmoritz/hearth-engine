@@ -1,32 +1,45 @@
 # Retro engine-01
 
-Report only (written by `/ticket:auto --unattended` on 2026-12-02). The milestone is not finished: 9 tickets
-shipped, 4 are parked (HE-50, HE-35, HE-59, HE-55) and HE-49 waits on HE-35. The numbers cover the whole span,
-2026-11-25 to 2026-12-02: 17 sessions, 60 agents, 29 of them known only from the hook's record (their transcripts
-are gone), no ticket shipped without a record. No lead was sent to a transcript-reading agent: every finding below
-rests on the metrics, `run.log` and the tickets. Run `/milestone:retro engine-01` to discuss and apply.
+Report only (first written by `/ticket:auto --unattended` on 2026-12-02; numbers and evidence refreshed by the
+same on 2026-12-04, findings F1 to F5 kept under their numbers and still undecided). The milestone is not finished:
+23 tickets shipped, HE-35 is landed and waits for the owner on three reference images, and HE-113 is parked on a
+permission denial. The metrics cover the span 2026-11-25 to 2026-12-04: 26 sessions, 175 agents, 29 of them known
+only from the hook's record (their transcripts are gone), no ticket shipped without a record. No lead was sent to
+a transcript-reading agent: every finding rests on the metrics, `run.log` and the tickets, and F4's cause is
+therefore open. Run `/milestone:retro engine-01` to discuss and apply.
 
 ## Numbers
 
-First retro: there is no previous milestone to set beside it.
+First retro: there is no previous milestone to set beside it (engine-02 was built inside the same span, see the
+reading limits). The right-hand column is this report as it stood on 2026-12-02.
 
-| | engine-01 |
-|---|---|
-| Tickets worked | 13: 9 shipped, 3 parked by the loop, 1 blocked (HE-35, parked by the supervisor) |
-| Review rounds to approval | 1 round: HE-36, HE-47, HE-60. 2 rounds: HE-1, HE-2, HE-3, HE-9, HE-21. 3 rounds: HE-54 |
-| Cost, `tok_eq` | 37.4 M: agents 33.2 M (89%), orchestrator 2.9 M (8%), overhead 1.1 M (3%), attended 0.1 M |
-| Agent cost per shipped ticket | 3.7 M mean; HE-3 9.6 M and HE-2 8.3 M are 54% of all agent cost |
-| Implementers | 25, 26.3 M; median 0.46 M, largest 8.7 M (HE-3, peak context 392 k, 141 min) |
-| Reviewers | 19, 4.9 M; median 0.18 M, largest 1.1 M (HE-2) |
-| Other agents | followup-filer 12 (0.95 M), design-challenger 3 (0.60 M, all three OBJECT), engine-auditor 1 (0.52 M) |
-| Full gate, wall | 1301 s on the last code ticket (HE-60): tsan 495, mutation 410, validation 157, test 78, repeat 78, perf 66, ios 4 |
-| Surviving mutants, diff coverage | 0 open survivors and 100% on the last three full runs (HE-54 and HE-55 had no mutable line) |
-| Flaky | 2 sightings: `E-TEX-11 100 replaces leave the footprint at baseline` (HE-54, filed as HE-62; also 1 in 7 on HE-2) and the perf probe `loop.jump-frame-ratio` (HE-55, noted) |
-| Tool errors in agents | implementer 16, filer 5, reviewer 3, auditor 2, challenger 1; most are dontAsk refusals |
-| Loop runs | 15 windows, 22.1 h; 5 of the 8 windows on 2026-12-02 ended in a halt or a block within 30 minutes |
+| | engine-01, 2026-12-04 | on 2026-12-02 |
+|---|---|---|
+| Tickets worked | 25: 23 shipped, 1 landed and waiting for the owner (HE-35), 1 parked (HE-113) | 13: 9 shipped |
+| Review rounds to approval | 1 round: 10 tickets. 2 rounds: 12. 3 rounds: 2 (HE-50, HE-54) | 3, 5 and 1 |
+| Cost of the span, `tok_eq` | 155.1 M: agents 140.1 M (90%), orchestrator 8.2 M (5%), overhead 6.6 M (4%), attended 0.1 M | 37.4 M |
+| Agent cost on this milestone's tickets | 68.2 M of the 140.1 M; 65.9 M went to tickets outside its list (HE-27 17.9 M, HE-6 9.3 M, HE-28 8.9 M, HE-22 7.7 M, HE-5 6.2 M, HE-4 5.1 M, eight smaller), 6.0 M to agents with no ticket (auditors, filers) | 33.2 M |
+| Agent cost per shipped or landed ticket | 2.8 M mean over 24; HE-3 9.6 M, HE-2 8.3 M, HE-35 7.6 M and HE-49 6.4 M are 47% | 3.7 M mean |
+| Implementers (span) | 73, 117.9 M; median 0.73 M; largest on this milestone 8.7 M (HE-3, peak context 392 k, 3 turns) and 7.0 M (HE-35, peak 408 k, 1 turn, 88 min) | 25, 26.3 M; median 0.46 M |
+| Reviewers (span) | 61, 14.4 M; median 0.18 M, largest 1.1 M (HE-2) | 19, 4.9 M |
+| Other agents (span) | followup-filer 26 (3.0 M), engine-auditor 6 (2.9 M, median 0.43 M), design-challenger 6 (1.4 M, every one OBJECT), general-purpose 3 (0.6 M) | 16 agents, 2.1 M |
+| Gate runs | 77 full runs on this milestone's tickets or `main`, 17.6 h: 64 green, 12 red, 1 without an exit; 153 fast runs, 2.4 h | not counted |
+| Full gate, wall | 928 s on the last code ticket (HE-86): tsan 258, validation 225, perf 195, repeat 97, mutation 67, test 61, ios 4. HE-49: 1868 s, mutation 768 | 1301 s (HE-60) |
+| Surviving mutants, diff coverage | no survivor recorded since HE-3 (2026-12-02); 100% on the last five full runs | 0 open, 100% |
+| Flaky | none recorded by the gate since 2026-12-02; the doctor's tickets-tool self-test failed once and passed on the second run (2026-12-04, filed as HE-122). Earlier: `E-TEX-11` footprint (HE-62, shipped) and `loop.jump-frame-ratio` (noted) | 2 sightings |
+| Tool errors in agents (span) | implementer 50, reviewer 21, filer 7, auditor 5, challenger 1, general-purpose 1; most are dontAsk refusals | 27 |
+| Loop runs | 23 windows, 37.6 h | 15 windows, 22.1 h |
 
-Reading limits: the two runs of 2026-11-25 are logged twice (HE-1's rounds appear doubled, so `review_rounds` shows
-a ticket with 4 rounds that had 2), and `full_runs` per ticket is empty for the early tickets.
+Reading limits:
+
+- The extractor's totals are by span, not by milestone: engine-02's tickets ran inside the same days, so
+  `tok_eq_totals`, `agent_types` and `test_runs` hold both. Only `tickets` and the per-ticket sums are engine-01's
+  alone. The table says which is which.
+- The two runs of 2026-11-25 are logged twice (HE-1's rounds appear doubled, so `review_rounds` shows a ticket with
+  4 rounds that had 2), HE-54's lost round 1 makes it count as 2, and `full_runs` per ticket is empty for the early
+  tickets.
+- The 2026-12-04 refresh re-ran the extractor and re-read the metrics, `run.log` and the outliers list. It did not
+  re-investigate F1 to F5 from scratch; what changed since 2026-12-02 is added to each under "Since".
 
 ## Last retro's actions
 
@@ -74,6 +87,14 @@ It replaces nothing; the alternative that adds no text to the loop is a `waiting
 
 **Metric.** Parked tickets per loop run that were never claimable; `tok_eq` on tickets that end parked.
 
+**Since 2026-12-02.** Two more tickets were built and then parked on a decision their own body left open, and
+each was resumed after the supervisor decided: HE-66 (which form the stored reference takes) and HE-86 (the
+writer's form: parked after round 1 with a green gate and no other major, decided "as built", then a second
+implementer for the rebase and a second review; 2.7 M and two rounds for a ticket whose code did not change).
+HE-81 was parked before its claim because point 6 waited on HE-79's `.claude/` edits. The follow-ups step filed the question as HE-123 (inbox). Since
+2026-12-02 design and technical decisions are the supervisor's, so the cheaper form of the change is that the
+supervisor takes a ticket's open *Decisions* before the ticket is eligible.
+
 ### F2: two loops ran in one checkout and voided two full gate runs and a review (process, filed as HE-63)
 
 **Evidence.** Sessions started at 08:22Z and 08:38Z on 2026-12-02 with the same command. One switched the tree
@@ -89,6 +110,9 @@ that the tree did not move during a run, row E-GATE-2). The retro adds nothing t
 is applied here or built as the ticket.
 
 **Metric.** Full runs with a head that does not match the tree they tested: 2 in engine-01, 0 wanted.
+
+**Since 2026-12-02.** Built as the ticket: HE-63 shipped on 2026-12-04 (fbe3923), and `scripts/loop-doctor` now
+reports the loop lock. No second sighting. Nothing is left to decide here but the row.
 
 ### F3: a review round's findings live only in the loop session (process, filed as HE-64)
 
@@ -128,6 +152,17 @@ was 0.89 M (HE-60) and no agent had more than one turn.
 **Metric.** Largest implementer `tok_eq` and peak context: 8.7 M and 392 k in engine-01; under 1.5 M and 200 k
 wanted in engine-02.
 
+**Since 2026-12-02: not held, and the cause above does not explain it.** With detached gates and fresh
+single-turn agents in place, the HE-35 implementer of 2026-12-04 used 7.0 M at a peak context of 408 k in one turn
+of 88 minutes (10% of this milestone's agent cost), and HE-49's two implementers 6.4 M together. Outside this
+milestone's list, in the same span and under the same rules: HE-27 14.1 M (peak 639 k, one turn, 178 min), HE-28
+7.2 M (475 k), HE-22 6.8 M (489 k), HE-6 6.6 M (466 k). The median implementer rose from 0.46 M to 0.73 M. Six
+single-turn implementers above 400 k of context say the cost is inside one agent's run, not in its continuation.
+What fills the context (the brief, whole-file reads, gate output, the catalogue) was not read from the
+transcripts in a report-only run, so no diff is proposed. This is the lead to send to a transcript reader first in
+the attended run: the pointers are under "Agents far above their type" in `.build/retro/engine-01/outliers.md`.
+By cost it is now the first finding.
+
 ### F5: dontAsk refusals stop work that every command in them would have been allowed to do (process, filed as HE-65)
 
 **Evidence.** Three loop runs on 2026-12-02 ended on a refusal: two within six minutes on a compound command of
@@ -151,6 +186,19 @@ and one sentence in the permission paragraph of `auto.md`:
 
 **Metric.** Loop runs ended by `halt permission-denied` (3 in engine-01) and `denied` lines per run.
 
+**Since 2026-12-02.** No run halted on a refusal (a denial inside an agent now parks its ticket), but the family
+is still paid for. On 2026-12-04:
+
+- HE-113 was parked with everything built but one step: its implementer may not run the gate-built
+  `hearth-harness vendor`. This is the second sighting of HE-35's need; it is folded into HE-116 (a wrapper under
+  `scripts/`), which now blocks HE-113.
+- HE-125's reviewer and the follow-up filer each had a grep outside the repository refused (the gallery page),
+  so one README claim went unverified twice.
+- The auditor still has no Write tool: its report section and three drafts came back through the loop session,
+  which wrote them (about 2,500 words in the second run of the day).
+- One `loop-log` line of the loop session was refused, a `parked` line with parentheses in its detail, so
+  `run.log` has HE-113's `denied` line and no `parked` line. The one-sentence diff above would have prevented it.
+
 ## Below the bar
 
 - A one-line catalogue change (HE-55) paid two full gate runs, 872 s red on the perf probe
@@ -166,6 +214,22 @@ and one sentence in the permission paragraph of `auto.md`:
   (HE-53 open; it mattered on HE-50 and HE-55).
 - New tickets the follow-ups step put into engine-01 (HE-62, HE-66) do not appear in `scripts/tickets queue
   engine-01`.
+
+Added on 2026-12-04:
+
+- `scripts/retro/extract.py <M>` sums `tok_eq_totals`, `agent_types` and `test_runs` over the span, not over the
+  milestone's tickets: 65.9 M of the 140.1 M agent cost in `engine-01.metrics.json` is other tickets' (see
+  *Numbers*). Two milestones built in the same days cannot be told apart from the totals.
+- HE-86's code and tests arrived in one commit and were never seen red; mutation had one mutant, which did not
+  compile. The reviewer accepted it by reading. One sighting.
+- An existing report with an empty *Decisions* table makes `/milestone:retro --report-only` re-extract and then
+  skip to the attended discussion (Step 0.3), so an unattended run has no defined way to refresh a report. This
+  refresh edited the numbers and added "Since" paragraphs.
+- Six auditor runs in the span cost 2.9 M, five of them passes over engine-01; the last was told to read only
+  the delta since the pass before.
+- A ticket that waits on one landed and awaiting the owner (HE-113 on HE-35) is listed as `waiting` by
+  `scripts/tickets queue`; the loop's own `landed` set made it eligible. It worked, by a rule that lives only in
+  `auto.md`.
 
 ## Decisions
 
