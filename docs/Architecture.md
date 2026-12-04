@@ -10,7 +10,7 @@ pipelines warmed at init, one render pass per frame or the two-pass fallback. Si
 written to and read from a versioned scene file (D18). Textures load from the engine's own container into a texture
 library that accounts, evicts, purges and replaces them; since HE-47 the frame loop hands its library to the host and
 purges it on a memory warning. Since HE-3 the scene is composited in linear light and encoded once, by the final
-stage (D1, provisional until #49). Since HE-4 a frame also holds sprites: stacks of layers with named slots, glow,
+stage (D1, provisional until it is decided). Since HE-4 a frame also holds sprites: stacks of layers with named slots, glow,
 intensity, tint, alpha and fill modes, all through the one premultiplied blend state. Since HE-5 a layer has a pose
 (turned about a pivot, or one cell of a sheet) and a sprite a canvas and a mirror axis. Since HE-35 the harness
 converts a pinned art export into the oracle tier of the corpus, vendored under `Tests/` (D21 amendment).
@@ -43,7 +43,8 @@ Numbered so a review can cite them. Each names where it comes from; an invariant
    (E-PSO-1..3).
 10. **One compositing space.** The scene holds premultiplied linear light. A colour enters it through
     `ColorPipeline.sceneColor`, a texel through `TexturePolicy.sampling`; the only encode is the final stage
-    (E-COL-1). Provisional with D1: #49 (E-COL-5) may change those two places and nothing else.
+    (E-COL-1). Provisional until D1 is decided: a decision for display values changes those two places in the
+    engine. E-COL-5 measures both spaces against Blender and decides nothing (HE-49).
 
 ## Module map
 
@@ -352,7 +353,7 @@ Texture rules the code holds:
 - **Accounting (E-MEM-1).** Bytes are `MTLTexture.allocatedSize`, counted from admission (before the upload) until
   release; a load that does not fit evicts least-recently-used residents, or throws `textureOverBudget` and evicts
   nothing. The registry keeps a file source's URL only, never a `.bytes` payload.
-- **Flags (provisional until #49 settles D1, E-COL-5).** An sRGB page has an `_srgb` format, so the GPU decodes
+- **Flags (provisional until D1 is decided).** An sRGB page has an `_srgb` format, so the GPU decodes
   before it filters; a linear page's texels are linear light and read back encoded; a straight page is multiplied by
   alpha after sampling, in linear light. The mapping is `TexturePolicy.sampling`, one function. A straight page that
   is filtered still averages the colour of its transparent texels before the multiply (the halo of pitfall 2.3):
@@ -405,12 +406,17 @@ Inside `HearthHarness`:
 - **`Golden/`**: `NearExact` (the catalogue's 2/255 on 99.9% and 8/255 on all, and `exact`), `FLIP` (LDR-FLIP from
   the paper: mean and 99th percentile; it equals NVlabs' `flip-evaluator` 1.7 on four corpus pairs at 67, 67.2 and
   95 pixels per degree, numbers from `scripts/flip-reference.py`, which runs the reference by hand outside the
-  package and never in the gate, E-GOLD-6), `GoldenCheck` (one comparison; a failure writes actual, expected and the
+  package and never in the gate, E-GOLD-6; since HE-49 `compare` applies its seven filters separably,
+  `FLIP.filter` over a `SeparableFilter`, rows then columns over raw buffers, and reads its planes and matrices
+  without an array subscript per pixel, because the gate's tests run unoptimised and an oracle scene is a
+  megapixel: about six seconds for one where the dense form took minutes; `convolve` with the dense kernels
+  stays as the definition the separable form is tested against), `GoldenCheck` (one comparison; a failure writes actual, expected and the
   difference map as PNG, a pass writes nothing; `control(_:against:tier:breaking:)` is the same comparison as the
   negative control of a golden test, E-PROOF-3: it passes only when the comparison fails, says how the feature
   was broken, refuses a control that does not say, and writes no file), `DeltaE2000` (CIEDE2000 on sRGB bytes, checked against the
   formula's published pairs; the measure of E-COL-2). `PNGEncoder` writes stored-deflate PNG with no image
-  framework, the pixels exactly as given. `StraightAlpha` (`unpremultiplied()` on `RGBA8` and `PixelImage`) is the
+  framework, the pixels exactly as given; its two checksums run from a table over raw buffers (HE-49), for the
+  same reason as FLIP's filters. `StraightAlpha` (`unpremultiplied()` on `RGBA8` and `PixelImage`) is the
   inverse of the engine's `premultiplied()`, divided in linear light: the form of an image a person opens, since PNG
   is straight alpha and a readback is not (HE-60). `GoldenCheck` writes its actual and expected files through it;
   comparisons, hashes and whatever is stored for a machine keep the premultiplied image. Alpha 0 becomes clear and
@@ -466,9 +472,11 @@ Inside `HearthHarness`:
   refuses a dirty export, a source the index does not list and a hash that is not the index's or not the file's,
   converts each source through `ForeignPNG` and `container(_:)` (`KTX2File`: RGBA8, sRGB, straight alpha, one
   level, the PNG's bytes unchanged) and records each reference through `ReferenceStore`. Everything is converted
-  and laid out before anything is written. `reference(_:pages:)` lays a reference out from the containers'
-  pixels, premultiplied by `RGBA8.premultiplied()`, and composites nothing: a pixel two parts both cover is
-  `OracleFault.overlap`, because how two renders look on top of each other is what the oracle is asked. So only
+  and laid out before anything is written. `layout(_:pages:)` (internal, HE-49) lays a reference out from the
+  containers' pixels in straight alpha and composites nothing: a pixel two parts both cover is
+  `OracleFault.overlap`, because how two renders look on top of each other is what the oracle is asked.
+  `reference(_:pages:)` is that layout premultiplied by `RGBA8.premultiplied()`, the form of a readback; how a
+  straight pixel is premultiplied is the compositing space's rule, so E-COL-5 starts from the layout. So only
   a scene whose layers the engine stacks (the glow scene) sets the engine's compositing against Blender's; a
   scene laid out side by side holds the texture path to Blender's pixels. The export's index is read for its
   stamp and its hashes; no manifest of the kit is read by anything (invariant 3), and which layers a scene stacks
@@ -704,8 +712,15 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   what it shows at every time, in statements `verify` and E-PROOF-4's test hold every rendered report to.
 - **The final stage**: grade and dither (#11) are fields of `FinalStage` and lines of `final_color`, set from the
   frame plan; both pass layouts get them at once.
-- **The compositing space**: `ColorPipeline` and `TexturePolicy.sampling`. D1-B is reproducible today for a
-  measurement with linear-flagged pages and `RenderOptions.Controls.outputEncode` off (#49).
+- **The compositing space**: `ColorPipeline` and `TexturePolicy.sampling`. D1 is open, and the engine has one
+  space. The other is drawn for a measurement only, by the test target (`Support/OracleRender.swift`, HE-49):
+  `CompositingOption` wraps straight texels as linear-flagged pages and turns `RenderOptions.Controls.outputEncode`
+  off, so the scene holds display values. Under it every colour must come from a page: a solid colour and a
+  clear colour are decoded on their way in. E-COL-5 draws the oracle scenes under both, compares each with
+  Blender's pixels premultiplied by that space's rule (`OracleTier.layout` is their straight form) and leaves
+  the numbers and a sheet per scene in `.build/oracle/`. When D1 is decided the case that lost is deleted there;
+  a decision for display values is then a ticket that changes the two places above, `RGBA8.premultiplied()`,
+  the harness's composite and un-premultiply, `MipChain`, and the goldens and stored references that pin them.
 - **The frame report**: a field is a version. What the engine does not have yet is `null` (`sortBox`) or absent
   (a consumer's id and hit shape, #26; tween state, #10; a culling decision, #25): the ticket that adds the value
   adds the next `FrameReport.version`, a schema file beside the others, and a reader that still reads the earlier

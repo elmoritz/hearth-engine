@@ -209,9 +209,9 @@ import Testing
             // The reference path, and one batch: one draw call for the scene and one for the final stage.
             #expect(drawn.counters.renderPasses == 1 && drawn.counters.draws == 2, "\(name): \(drawn.counters)")
             instances.append(drawn.counters.instances)
-            // The glow scene composites, and whether the engine composites as Blender does is E-COL-5 (HE-49),
-            // which settles D1: it is drawn here and not judged. The other two composite nothing, so each pixel
-            // is one Blender pixel through the texture path.
+            // The glow scene composites, and how its composite compares with Blender's in each compositing space
+            // is E-COL-5 (`OracleColorTests`): it is drawn here and not judged. The other two composite nothing,
+            // so each pixel is one Blender pixel through the texture path.
             guard name != "oracle-glow" else {
                 let nothing = try PixelImage(width: reference.width, height: reference.height, filledWith: .clear)
                 #expect(!drawn.image.isOpaque && drawn.image != nothing)

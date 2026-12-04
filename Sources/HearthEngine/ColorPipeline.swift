@@ -59,9 +59,10 @@ enum OutputTransfer: UInt32, Sendable, Hashable {
 
 /// Where the compositing space of Decisions D1 lives, with `TexturePolicy.sampling` (the page half).
 ///
-/// Provisional (owner, 2026-11-26): linear light. A colour enters the scene as premultiplied linear light and
-/// the final stage encodes it. Should the Blender oracle (E-COL-5) settle D1 the other way, the change is this
-/// type and `TexturePolicy.sampling`: no decode here, no `_srgb` page formats there, `output = .identity`.
+/// Provisional (owner, 2026-11-26) until D1 is decided: linear light. A colour enters the scene as premultiplied
+/// linear light and the final stage encodes it. The Blender oracle (E-COL-5) measures both spaces and decides
+/// nothing. Should D1 be decided the other way, the change in the engine is this type and
+/// `TexturePolicy.sampling`: no decode here, no `_srgb` page formats there, `output = .identity`.
 enum ColorPipeline {
     /// The transfer the final stage applies.
     static let output = OutputTransfer.sRGB
