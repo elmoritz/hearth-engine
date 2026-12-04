@@ -9,7 +9,10 @@
 fast (the implementer's loop, a minute or two):
   lint        scripts/lint.py
   build       scripts/metal-toolchain (B-TOOL-1), then swift build --build-tests (the package sets
-              Swift 6 and warnings as errors, E-API-1)
+              Swift 6 and warnings as errors, E-API-1). A green build is recorded beside its
+              hearth-harness (the binary's hash and a digest of the sources it was built from), and
+              `python3 -I scripts/harness.py <arguments>` runs that binary by hand only while the record
+              holds (E-GATE-5)
   test        swift test --parallel, with coverage
   trace       catalogue ids against the results; with --ticket, every local id of the ticket must
               have passed with none skipped (the done-check; skipped is not passed, E-PROOF-2); a golden
@@ -255,7 +258,9 @@ def step_build(r):
     if code != 0:
         r.note("build", "FAIL", "no Metal Toolchain (B-TOOL-1)", [l.strip() for l in out.splitlines() if l.strip()])
         return "infra"
-    code, out = sh(["swift", "build", "--build-tests", "--enable-code-coverage"], r.log("build"), timeout=3600)
+    # E-GATE-5: a green build is recorded beside its hearth-harness, which scripts/harness.py then runs by hand.
+    code, out = harness_script().recorded_build(
+        lambda: sh(["swift", "build", "--build-tests", "--enable-code-coverage"], r.log("build"), timeout=3600), ROOT)
     if code == 127:
         r.note("build", "FAIL", "no swift toolchain")
         return "infra"
@@ -341,12 +346,20 @@ def step_trace(r):
     return "infra" if trace_infra(code, r.ticket) else None
 
 
+def harness_script():
+    """scripts/harness.py as a module: where the built `hearth-harness` is, and the record of the build it is
+    (E-GATE-5). Imported when a step first needs it, and only steps of a checkout with a package do: a copy of
+    this script alone, in a checkout of its own (E-GATE-4's tests), has no harness.py beside it."""
+    sys.path.insert(0, os.path.join(ROOT, "scripts"))
+    sys.dont_write_bytecode = True
+    import harness
+    return harness
+
+
 def harness_binary():
-    """The `hearth-harness` the build step built beside the tests, or None."""
-    code, out = sh(["swift", "build", "--show-bin-path"], timeout=300)
-    lines = out.strip().splitlines()
-    path = os.path.join(lines[-1].strip(), "hearth-harness") if code == 0 and lines else ""
-    return path if os.path.isfile(path) else None
+    """The `hearth-harness` the build step built beside the tests, or None. The lookup is the wrapper's own, so
+    the receipt is written by the binary an agent runs by hand."""
+    return harness_script().built_binary(ROOT)
 
 
 def local_ids(path):
