@@ -15,6 +15,7 @@ what and when; they point here for the rules, so a rule is written once.
 | `scripts/tickets` | Every ticket read and write. A shim over the game repo's script with this repo as the target |
 | `scripts/catalogue.py` | The catalogue as data: a ticket's ids, its **brief**, and the id-to-test **trace** |
 | `scripts/gate` | The only way to build and test. `fast` for the implementer's loop, `full` as the proof |
+| `scripts/harness.py` | The one way to run the built `hearth-harness` by hand: `python3 -I scripts/harness.py <arguments>`. It runs the gate's build of the checkout's sources and refuses any other binary (E-GATE-5; *The gate*) |
 | `scripts/lint.py` | The catalogue's "a lint fails on ..." rules, with `// lint:allow <rule> - <why>` |
 | `scripts/mutate.py` | Mutation check over the changed lines: would a test notice? When its unmutated run is red it names the tests that failed and the gate keeps the whole output in `<run>/mutation-baseline.log` (E-GATE-2) |
 | `scripts/perf.py` | Probes against `docs/perf/baseline.json`: a tripwire on the Mac, not the device budgets |
@@ -102,6 +103,20 @@ The steps and their switches are in the script's header. Three points matter eve
   is not at fault: the answer is to find what moved the checkout and run again, not to send a finding to the
   implementer. So while a gate is in flight nothing runs `git switch`, `commit`, `reset` or `stash` here, not even
   a switch to the branch the checkout is already on.
+
+**Running the harness by hand** (E-GATE-5, HE-116). The harness is the agents' instrument (D22), and the form for
+running it is `python3 -I scripts/harness.py <arguments of hearth-harness>`, from anywhere: `vendor`, `render`,
+`diff` and the rest, every argument handed on as written, the output and the exit code the binary's own. The
+built binary is never started by its path or through `env`. The binary must be the gate's own build of the
+sources in the checkout, and the script checks it: the gate's build step records each green build beside the
+binary (its hash, and a digest of every file under `Sources/` with `Package.swift` and `Package.resolved`), and
+the script runs the binary only while that record holds. It refuses, with exit 69 and nothing run, when there is
+no binary, when the binary has no record (a build by hand), when it was built again since (a full run's mutation
+step builds mutants and builds once more at its end), and when a source changed since: an edit, a new or deleted
+file, a commit or a switch that changed one. The record is of content, not of time, so a commit of docs, a commit
+of what was already built and a switch away and back leave the binary current. The answer to every refusal is
+`scripts/gate fast` on the checkout as it is; nothing but the gate's build step writes a record. The one argument
+the script reads itself is `--self-test` alone.
 
 Every run that ran the tests leaves a receipt, `<run>/receipt.json` (E-PROOF-2, HE-28; `docs/schema/receipt.md`):
 the commit, the GPU, the ids passed, skipped and failed, and every stored reference under `Tests/` with its hash

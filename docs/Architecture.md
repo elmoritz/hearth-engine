@@ -740,7 +740,8 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   uses the id image as its oracle; the Simulator's draw-list comparison (E-SIM-1) compares `intendedBytes()`. A
   new harness command is a case of `ToolArguments.Command` and of `HarnessTool.perform`, as `vendor` is (HE-35).
 - **The art tier**: a new kit version is a new `KIT_VERSION` and new hashes in `sources.json`, then
-  `hearth-harness vendor` against that export; a fourth oracle scene is a scene file, its containers and its
+  `hearth-harness vendor` against that export, run as `python3 -I scripts/harness.py vendor ...` (the gate's
+  build of the checkout's sources, E-GATE-5; `docs/process/README.md` *The gate*); a fourth oracle scene is a scene file, its containers and its
   reference in the listing. When the consumer's adapter exports the art tier (K-CORPUS-1, C-EXPORT-1), its scene
   files and containers replace this folder and `OracleTier` goes with it.
 - **Serialisation**: a field of `FrameDescription` or `Quad` is a field of the scene file. Adding one, or the tile
