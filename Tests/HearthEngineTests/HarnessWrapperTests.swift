@@ -76,17 +76,21 @@ import Testing
     }
 
     @Test func `E-GATE-5 the gate's build step records the build and its receipt step uses the same lookup`() throws {
+        // The gate's self-test runs the build step with its build and scripts/harness.py swapped for stand-ins:
+        // these rows execute the wiring, and this test holds that they are there and pass.
         let gate = try Repo.read("scripts/gate")
-        let step = try #require(gate.range(of: "def step_build(r):"))
-        let end = try #require(gate.range(of: "\n\n\n", range: step.upperBound..<gate.endIndex))
-        let body = gate[step.upperBound..<end.lowerBound]
-        // The one build of the step goes through the record, and the step has no build beside it.
-        #expect(body.contains("harness_script().recorded_build(\n        lambda: sh([\"swift\", \"build\", \"--build-tests\", \"--enable-code-coverage\"]"))
-        #expect(body.components(separatedBy: "\"swift\", \"build\"").count == 2)
-        // The receipt step's binary is the wrapper's: one lookup, in scripts/harness.py.
-        #expect(gate.contains("    return harness_script().built_binary(ROOT)\n"))
+        for row in [
+            "the build step runs its one build inside the record of scripts/harness.py, after the toolchain check",
+            "a red build is handed back through the record as it is and fails the step",
+            "a build without a toolchain is infrastructure, and a missing Metal Toolchain builds and records nothing",
+            "the binary of the receipt step is the one scripts/harness.py finds in this checkout",
+        ] {
+            #expect(gate.contains("(\"\(row)\""), "\(row)")
+        }
+        let tested = try Repo.script("gate", ["--self-test"])
+        #expect(tested.code == 0 && !tested.output.contains("FAIL"), "\(tested.output)")
+        // One lookup of the binary, the wrapper's: the gate asks no build path of its own.
         #expect(!gate.contains("--show-bin-path"))
-        #expect(try Repo.read("scripts/harness.py").contains("[swift, \"build\", \"--show-bin-path\"]"))
     }
 
     // MARK: unhappy
