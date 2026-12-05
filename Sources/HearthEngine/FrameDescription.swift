@@ -237,6 +237,11 @@ public struct Sprite: Sendable, Hashable {
     /// so `rect.x` and `rect.y` say where the sprite's canvas sits against its foot. A grid point in a frame
     /// without a projection is refused (`SpriteFault.gridWithoutProjection`).
     public var grid: GridPoint?
+    /// The space the sprite takes up on the grid, relative to `grid` as `rect` is, for the box sort (D14,
+    /// E-SORT-3). `nil` is a sprite ordered by its key alone. Within its band a boxed sprite is drawn after
+    /// every boxed sprite whose box its own is in front of, whatever the keys say; the key orders the rest. A
+    /// box needs a key (`SpriteFault.boxWithoutOrder`), a grid point and a frame projection (`.boxWithoutGrid`).
+    public var box: SortBox?
     /// Which space `rect` is in under the frame's camera (E-CAM-4). `.world`, the default, goes through the
     /// camera. `.screen` ignores its scale and translation: `rect` is view points from the view's top-left
     /// corner, scaled by the display alone, and the sprite is drawn after every world sprite, the screen sprites
@@ -256,9 +261,10 @@ public struct Sprite: Sendable, Hashable {
     public init(
         rect: PixelRect, stack: [Element], inserts: [Insert] = [], tint: RGBA8 = .white, alpha: Float = 1,
         mode: FillMode = .plain, canvas: CanvasSize? = nil, mirrorAxis: Float? = nil, order: SpriteOrder? = nil,
-        grid: GridPoint? = nil, space: Space = .world
+        grid: GridPoint? = nil, box: SortBox? = nil, space: Space = .world
     ) {
         self.space = space
+        self.box = box
         self.rect = rect
         self.stack = stack
         self.inserts = inserts
@@ -275,11 +281,11 @@ public struct Sprite: Sendable, Hashable {
     public init(
         rect: PixelRect, layers: [SpriteLayer], tint: RGBA8 = .white, alpha: Float = 1, mode: FillMode = .plain,
         canvas: CanvasSize? = nil, mirrorAxis: Float? = nil, order: SpriteOrder? = nil, grid: GridPoint? = nil,
-        space: Space = .world
+        box: SortBox? = nil, space: Space = .world
     ) {
         self.init(
             rect: rect, stack: layers.map { .layer($0) }, tint: tint, alpha: alpha, mode: mode, canvas: canvas,
-            mirrorAxis: mirrorAxis, order: order, grid: grid, space: space)
+            mirrorAxis: mirrorAxis, order: order, grid: grid, box: box, space: space)
     }
 
     /// Calls `body` with the three numbers of the grid point, named as a fault and a scene file's path name
@@ -289,6 +295,38 @@ public struct Sprite: Sendable, Hashable {
         try body("grid.i", grid.i)
         try body("grid.j", grid.j)
         try body("grid.h", grid.h)
+    }
+
+    /// Calls `body` with the six numbers of the sort box, `min` then `max`, each `i`, `j`, `h`, named as a fault
+    /// and a scene file's path name them; nothing for a sprite without a box. It allocates nothing.
+    func eachBoxValue<Failure: Error>(_ body: (String, Double) throws(Failure) -> Void) throws(Failure) {
+        guard let box else { return }
+        try body("box.min.i", box.min.i)
+        try body("box.min.j", box.min.j)
+        try body("box.min.h", box.min.h)
+        try body("box.max.i", box.max.i)
+        try body("box.max.j", box.max.j)
+        try body("box.max.h", box.max.h)
+    }
+
+    /// The sort box and the grid point it stands on, `nil` for a sprite without a box: the rules on a box that
+    /// the sprite alone decides. Throws `valueNotFinite` for a number of the box or of the grid point,
+    /// `boxInverted` for a minimum above its maximum, `boxWithoutOrder` for a sprite without a key and
+    /// `boxWithoutGrid` for one without a grid point. Whether the frame has a projection is the sort's to ask.
+    func checkedBox() throws(SpriteFault) -> (box: SortBox, grid: GridPoint)? {
+        guard let box else { return nil }
+        try eachBoxValue { (name, value) throws(SpriteFault) in
+            guard value.isFinite else { throw .valueNotFinite(name) }
+        }
+        guard box.min.i <= box.max.i else { throw .boxInverted(axis: "i") }
+        guard box.min.j <= box.max.j else { throw .boxInverted(axis: "j") }
+        guard box.min.h <= box.max.h else { throw .boxInverted(axis: "h") }
+        guard order != nil else { throw .boxWithoutOrder }
+        guard let grid else { throw .boxWithoutGrid }
+        try eachGridValue { (name, value) throws(SpriteFault) in
+            guard value.isFinite else { throw .valueNotFinite(name) }
+        }
+        return (box, grid)
     }
 
     /// Calls `body` with every layer this sprite draws, bottom first: the declared ones with every insert at its
@@ -455,9 +493,9 @@ public struct Sprite: Sendable, Hashable {
         return try resolvedLayers()
     }
 
-    /// Every rule on the description: a finite rectangle, finite values, a canvas with an area, slots that
-    /// resolve, cells inside their sheet. A sprite that passes costs no name and no allocation: a name is built
-    /// only for the value that is refused.
+    /// Every rule on the description: a finite rectangle, finite values, a canvas with an area, a sort box with a
+    /// key and a grid point (`checkedBox`), slots that resolve, cells inside their sheet. A sprite that passes
+    /// costs no name and no allocation: a name is built only for the value that is refused.
     func check() throws(SpriteFault) {
         guard rect.isFinite else { throw .rectNotFinite }
         try eachUnitValue { (place, value) throws(SpriteFault) in
@@ -471,6 +509,7 @@ public struct Sprite: Sendable, Hashable {
         }
         // The grid is the world's: a sprite in view points stands on no tile.
         guard space == .world || grid == nil else { throw .gridInScreenSpace }
+        _ = try checkedBox()
         if let canvas {
             guard canvas.width > 0, canvas.height > 0 else { throw .canvasNotPositive }
         }
@@ -580,6 +619,9 @@ public struct RenderOptions: Sendable, Hashable {
         /// A sprite's id and part decide between equal depths (E-SORT-2). Off only in that test's control, where
         /// tied sprites keep the order they were submitted in.
         var orderTieBreak = true
+        /// A sprite's sort box orders it among the boxed sprites of its band (E-SORT-3, D14). Off only in that
+        /// test's control, where boxes are checked and ignored and the key alone orders the sprites.
+        var boxSort = true
         /// A sprite with a grid point is drawn where the projection puts it (E-GRID-3). Off only in that test's
         /// control, where its rectangle is taken as world points.
         var gridPlacement = true

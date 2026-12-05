@@ -306,6 +306,9 @@ struct FramePlan {
     var batches: [Batch] = []
     /// One per sprite of the frame, in draw order.
     var sprites: [SpriteSpan] = []
+    /// The cycles of the box sort's relation the order broke (E-SORT-8), by band and then ids; empty for a
+    /// frame without one. The frame loop reports them (`EngineWarning.sortCycle`).
+    var sortCycles: [SortCycle] = []
     /// Whether an instance carries its slot index. Off only in E-BATCH-4's control.
     let slotIndexed: Bool
     /// Known textures the frame named that were not resident, in the order first named. The frame loop (#9)
@@ -478,10 +481,15 @@ struct FramePlan {
         // Sprites after every quad, each one's layers bottom first, all through the one blend state: a glow is
         // the same pipeline writing alpha 0 (E-BLEND-2).
         // A frame without a key sorts nothing and is drawn in the order given (E-SORT-1).
+        // Within a band a boxed sprite follows every boxed sprite its box is in front of (D14, E-SORT-3); a
+        // frame without a box takes no step of that.
         var order: [Int]?
         if frame.sprites.contains(where: { $0.order != nil }) {
-            order = try SpriteOrder.drawOrder(
-                of: frame.sprites, projection: frame.projection, tieBreak: options.controls.orderTieBreak)
+            let sorted = try SpriteOrder.sorted(
+                of: frame.sprites, projection: frame.projection, tieBreak: options.controls.orderTieBreak,
+                boxSort: options.controls.boxSort)
+            order = sorted.order
+            sortCycles = sorted.cycles
         }
         // Screen sprites follow every world sprite, each group in the order it had (E-CAM-4). A frame without
         // one takes no step of this.

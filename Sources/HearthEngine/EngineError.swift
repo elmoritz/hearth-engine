@@ -5,7 +5,7 @@ public enum SpriteFault: Error, Sendable, Equatable, CustomStringConvertible {
     /// A value is NaN or infinite. The text names it: `alpha`, `mode.desaturated.amount`, `mode.desaturated.dim`,
     /// `stack[2].layer.intensity`, `inserts[0].layer.intensity`, `canvas.width`, `canvas.height`, `mirrorAxis`,
     /// `stack[2].layer.pose.turned.degrees`, `inserts[0].layer.pose.turned.pivot.x`, `order.depth`, `grid.i`,
-    /// `grid.j`, `grid.h`.
+    /// `grid.j`, `grid.h`, `box.min.i` to `box.max.h`.
     case valueNotFinite(String)
     /// The stack declares this slot more than once.
     case duplicateSlot(String)
@@ -38,9 +38,18 @@ public enum SpriteFault: Error, Sendable, Equatable, CustomStringConvertible {
     case depthWithoutGrid
     /// The sprite is in screen space and has a grid point: the grid is the world's (E-CAM-4).
     case gridInScreenSpace
+    /// The sprite has a sort box and no order key: a box places a sprite among the keyed ones (D14, E-SORT-3).
+    case boxWithoutOrder
+    /// The sprite has a sort box and no grid point, or the frame no projection: a box is in grid units (D14).
+    case boxWithoutGrid
+    /// The sprite's sort box has its minimum above its maximum along this axis: `i`, `j` or `h`.
+    case boxInverted(axis: String)
 
     public var description: String {
         switch self {
+        case .boxWithoutOrder: "it has a sort box and no order key"
+        case .boxWithoutGrid: "it has a sort box, and no grid point or the frame no projection"
+        case .boxInverted(let axis): "its sort box's minimum \(axis) is above its maximum"
         case .gridInScreenSpace: "it is in screen space and has a grid point"
         case .gridWithoutProjection: "it has a grid point and the frame has no projection"
         case .depthWithoutGrid: "its order key has no depth, and it has no grid point or the frame no projection"

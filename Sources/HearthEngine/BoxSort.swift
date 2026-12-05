@@ -1,0 +1,361 @@
+/// The box sort of D14 (E-SORT-3, -6, -7, -8, -10): within a band, a sprite with a sort box is drawn after every
+/// boxed sprite its box is in front of, and the key orders everything else. Pure: plain values in, an order
+/// out; no state across frames, no clock, no GPU.
+///
+/// `SpriteOrder.sorted` hands it the keyed sprites sorted by the key, so a sprite's place in that list (its
+/// rank) is its key, and bands are runs of it. Per band:
+///
+/// 1. **Broad phase.** A pair of boxes is tested only when their screen rectangles overlap with area (touching
+///    is not overlapping): the bounds of each box's eight corners under the frame's projection, never its
+///    camera, so a zoom or a pan cannot reorder. Each such pair is one of `Result.pairTests`.
+/// 2. **The relation** (`relation(_:_:view:)`), the one place "behind" is decided.
+/// 3. **Topological order** (Kahn's algorithm): at every step the smallest rank whose predecessors are all
+///    drawn, so the order depends on the boxes and the keys and never on the order given (E-SORT-6), and a
+///    band without a relation is in key order (E-SORT-1).
+/// 4. **Cycles** (E-SORT-8): when no sprite is free, the band's strongly connected components are found, every
+///    one of two or more sprites is reported as a `SortCycle`, and the smallest rank left whose undrawn
+///    predecessors are all in its own component is drawn next, its edges from inside the component ignored.
+///    Only edges inside a cycle are broken, the choice is the keys', and every step draws a sprite.
+///
+/// Layers, glows and turned parts of a sprite are walked with it after its place is fixed: only sprites are
+/// nodes, so they ride with their parent and add no pair test (E-SORT-7).
+enum BoxSort {
+    /// What the sort found: the draw order as indices into the frame's sprites, the cycles it broke and how
+    /// many pairs it related.
+    struct Result: Equatable {
+        var order: [Int] = []
+        /// Ordered by band, then by ids.
+        var cycles: [SortCycle] = []
+        /// The pairs of boxes whose screen rectangles overlap, each of which the relation was asked about.
+        var pairTests = 0
+    }
+
+    /// Where the first box of a pair is drawn against the second.
+    enum Relation: Hashable {
+        /// Drawn before it: the second box hides it where they overlap.
+        case behind
+        /// Drawn after it.
+        case inFront
+        /// Unrelated: the key decides.
+        case none
+    }
+
+    /// A box where it stands: absolute grid coordinates (`i`, `j`, `h` as the vector's three lanes).
+    struct Extent: Equatable {
+        var min: SIMD3<Double>
+        var max: SIMD3<Double>
+
+        init(min: SIMD3<Double>, max: SIMD3<Double>) {
+            self.min = min
+            self.max = max
+        }
+
+        /// `box` moved to the grid point it is relative to.
+        init(_ box: SortBox, at point: GridPoint) {
+            let at = SIMD3(point.i, point.j, point.h)
+            min = at + SIMD3(box.min.i, box.min.j, box.min.h)
+            max = at + SIMD3(box.max.i, box.max.j, box.max.h)
+        }
+
+        var centre: SIMD3<Double> { (min + max) / 2 }
+
+        /// The least and greatest value of the linear functional `f` over the box.
+        func interval(along f: SIMD3<Double>) -> (low: Double, high: Double) {
+            let a = f * min
+            let b = f * max
+            return (pointwiseMin(a, b).sum(), pointwiseMax(a, b).sum())
+        }
+    }
+
+    /// The numbers of a projection the sort reads, each a linear functional of a grid point (`i`, `j`, `h`).
+    struct View: Equatable {
+        /// The view direction, toward the viewer: `(-a, -b, 1)` for `k = a*i + b*j`, the direction
+        /// `GridProjection.depth(of:)` measures along. The depth of a point is its dot product with this.
+        var direction: SIMD3<Double>
+        /// Screen x and y without the projection's origin, which moves every box alike.
+        var x: SIMD3<Double>
+        var y: SIMD3<Double>
+        /// The screen normal of each axis whose image is not a point: the separating axes of two silhouettes.
+        var normals: [SIMD3<Double>]
+
+        init(_ projection: GridProjection) {
+            let (i, j, k) = (projection.i, projection.j, projection.k)
+            x = SIMD3(i.x, j.x, k.x)
+            y = SIMD3(i.y, j.y, k.y)
+            let area = i.x * j.y - i.y * j.x
+            let a = (k.x * j.y - k.y * j.x) / area
+            let b = (k.y * i.x - k.x * i.y) / area
+            direction = SIMD3(-a, -b, 1)
+            normals = []
+            for axis in [i, j, k] where axis.x != 0 || axis.y != 0 {
+                // The functional `(-axis.y, axis.x) . screen point`, constant along the axis's own image.
+                normals.append(y * axis.x - x * axis.y)
+            }
+        }
+    }
+
+    /// Where box `a` is drawn against box `b` (D14). Antisymmetric: `relation(b, a)` is the mirror of it.
+    ///
+    /// - **No shared area on screen, no relation.** A box's silhouette under a parallel projection is the
+    ///   zonotope of its three edges' images, so two silhouettes overlap with area exactly when their
+    ///   intervals overlap strictly along the screen normal of every edge (`View.normals`).
+    /// - **Separated boxes.** On an axis, `a` lies before `b` when `a.max <= b.min` and not `b.max <= a.min`
+    ///   (two flat boxes in one plane are not separated by it). The first axis with a view component that
+    ///   separates them decides: `a` is behind when the view direction points from `a` to `b` along it. For
+    ///   disjoint convex boxes whose silhouettes overlap every such axis agrees, and an axis seen edge-on cannot
+    ///   separate overlapping silhouettes: this is the true occlusion. Touching counts as separated, so a box
+    ///   stacked on another is in front of it and a flat road under a box behind it.
+    /// - **Intersecting boxes** (E-SORT-10: a mover standing on a stair box is inside its bounds). Per axis
+    ///   with a view component, `a` comes first along it when its centre lies strictly below `b`'s range or
+    ///   `b`'s centre strictly above `a`'s; when every axis that so decides agrees, it decides. Otherwise, or
+    ///   when none decides, the box whose centre is deeper along the view is in front, and equal centres are
+    ///   unrelated. The limit: where the axes disagree (a box lower than the centre of the box it stands in,
+    ///   at that box's edge) the centres decide and may draw it behind.
+    static func relation(_ a: Extent, _ b: Extent, view: View) -> Relation {
+        for normal in view.normals {
+            let (aLow, aHigh) = a.interval(along: normal)
+            let (bLow, bHigh) = b.interval(along: normal)
+            guard aHigh > bLow, bHigh > aLow else { return .none }
+        }
+        let toward = view.direction
+        for axis in 0..<3 where toward[axis] != 0 {
+            let aFirst = a.max[axis] <= b.min[axis]
+            let bFirst = b.max[axis] <= a.min[axis]
+            guard aFirst != bFirst else { continue }
+            return aFirst == (toward[axis] > 0) ? .behind : .inFront
+        }
+        let (ca, cb) = (a.centre, b.centre)
+        var decided: Relation?
+        var split = false
+        for axis in 0..<3 where toward[axis] != 0 {
+            let aFirst = ca[axis] < b.min[axis] || cb[axis] > a.max[axis]
+            let bFirst = cb[axis] < a.min[axis] || ca[axis] > b.max[axis]
+            guard aFirst != bFirst else { continue }
+            let says: Relation = aFirst == (toward[axis] > 0) ? .behind : .inFront
+            if let decided, decided != says { split = true }
+            decided = says
+        }
+        if let decided, !split { return decided }
+        let (da, db) = ((toward * ca).sum(), (toward * cb).sum())
+        return da < db ? .behind : da > db ? .inFront : .none
+    }
+
+    /// A box's screen rectangle: x and y intervals of its corners, without the projection's origin.
+    struct Rect {
+        var minX = 0.0, maxX = 0.0, minY = 0.0, maxY = 0.0
+
+        init() {}
+
+        init(_ box: Extent, _ view: View) {
+            (minX, maxX) = box.interval(along: view.x)
+            (minY, maxY) = box.interval(along: view.y)
+        }
+
+        /// Whether the two share area: rectangles that only touch do not.
+        func overlaps(_ other: Rect) -> Bool {
+            maxX > other.minX && other.maxX > minX && maxY > other.minY && other.maxY > minY
+        }
+    }
+
+    /// Appends the draw order of `keyed`, sorted by the key, to `result.order` and fills its cycles and pair
+    /// tests. Every array is per frame, sized from the count of keyed sprites or of related pairs, never per pair.
+    static func order(_ keyed: [SpriteOrder.Keyed], view: View, into result: inout Result) {
+        let count = keyed.count
+        var rects = [Rect](repeating: Rect(), count: count)
+        for (rank, sprite) in keyed.enumerated() {
+            if let box = sprite.box { rects[rank] = Rect(box, view) }
+        }
+        // The bands: runs of one band in the sorted list.
+        var bands = [Range<Int>]()
+        var start = 0
+        for rank in stride(from: 1, through: count, by: 1) where rank == count || keyed[rank].key.band != keyed[start].key.band {
+            bands.append(start..<rank)
+            start = rank
+        }
+        // Two passes over the pairs: the first counts the overlaps, so the edges are reserved once.
+        func eachOverlap(_ body: (Int, Extent, Int, Extent) -> Void) {
+            for band in bands {
+                for first in band {
+                    guard let a = keyed[first].box else { continue }
+                    for second in (first + 1)..<band.upperBound {
+                        guard let b = keyed[second].box, rects[first].overlaps(rects[second]) else { continue }
+                        body(first, a, second, b)
+                    }
+                }
+            }
+        }
+        var pairs = 0
+        eachOverlap { _, _, _, _ in pairs += 1 }
+        result.pairTests = pairs
+        var edges = [(from: Int, to: Int)]()
+        edges.reserveCapacity(pairs)
+        eachOverlap { first, a, second, b in
+            switch relation(a, b, view: view) {
+            case .behind: edges.append((first, second))
+            case .inFront: edges.append((second, first))
+            case .none: break
+            }
+        }
+        let graph = Graph(count: count, edges: edges)
+        var indegree = [Int](repeating: 0, count: count)
+        for edge in edges { indegree[edge.to] += 1 }
+        var drawn = [Bool](repeating: false, count: count)
+        var heap = RankHeap(capacity: count)
+        // Found at the first stall, for the whole graph: a component never spans two bands.
+        var component = [Int]()
+        var outside = [Int]()
+        for band in bands {
+            for rank in band where indegree[rank] == 0 { heap.push(rank) }
+            var left = band.count
+            while left > 0 {
+                if heap.isEmpty {
+                    if component.isEmpty {
+                        component = graph.components()
+                        outside = [Int](repeating: 0, count: count)
+                        for edge in edges where !drawn[edge.from] && component[edge.from] != component[edge.to] {
+                            outside[edge.to] += 1
+                        }
+                        result.cycles = cycles(of: component, keyed)
+                    }
+                    // A source of the components left: its undrawn predecessors are all in its own cycle.
+                    for rank in band where !drawn[rank] && outside[rank] == 0 {
+                        heap.push(rank)
+                        break
+                    }
+                }
+                guard let rank = heap.pop() else { break }  // cov:allow - a stall always finds a source
+                drawn[rank] = true
+                left -= 1
+                result.order.append(keyed[rank].index)
+                for next in graph.successors(of: rank) {
+                    indegree[next] -= 1
+                    if !component.isEmpty, component[next] != component[rank] { outside[next] -= 1 }
+                    if indegree[next] == 0, !drawn[next] { heap.push(next) }
+                }
+            }
+        }
+    }
+
+    /// Every component of two or more sprites as a `SortCycle`, by band and then ids.
+    static func cycles(of component: [Int], _ keyed: [SpriteOrder.Keyed]) -> [SortCycle] {
+        var members = [Int: [Int]]()
+        for (rank, id) in component.enumerated() { members[id, default: []].append(rank) }
+        var found = [SortCycle]()
+        for ranks in members.values where ranks.count > 1 {
+            let ids = Set(ranks.map { keyed[$0].key.id }).sorted()
+            found.append(SortCycle(band: keyed[ranks[0]].key.band, ids: ids))
+        }
+        return found.sorted { $0.band != $1.band ? $0.band < $1.band : $0.ids.lexicographicallyPrecedes($1.ids) }
+    }
+
+    /// The relation as a directed graph over ranks: each node's successors in one array.
+    struct Graph {
+        let offsets: [Int]
+        let targets: [Int]
+
+        init(count: Int, edges: [(from: Int, to: Int)]) {
+            var offsets = [Int](repeating: 0, count: count + 1)
+            for edge in edges { offsets[edge.from + 1] += 1 }
+            for node in 0..<count { offsets[node + 1] += offsets[node] }
+            var cursor = offsets
+            var targets = [Int](repeating: 0, count: edges.count)
+            for edge in edges {
+                targets[cursor[edge.from]] = edge.to
+                cursor[edge.from] += 1
+            }
+            self.offsets = offsets
+            self.targets = targets
+        }
+
+        func successors(of node: Int) -> ArraySlice<Int> {
+            targets[offsets[node]..<offsets[node + 1]]
+        }
+
+        /// The strongly connected component of every node, numbered from 0: Tarjan's algorithm with an explicit
+        /// stack, so a long chain of boxes cannot exhaust the thread's stack.
+        func components() -> [Int] {
+            let count = offsets.count - 1
+            var index = [Int](repeating: -1, count: count)
+            var low = [Int](repeating: 0, count: count)
+            var onStack = [Bool](repeating: false, count: count)
+            var stack = [Int]()
+            var component = [Int](repeating: -1, count: count)
+            var calls = [(node: Int, edge: Int)]()
+            var next = 0
+            var found = 0
+            func visit(_ node: Int) {
+                index[node] = next
+                low[node] = next
+                next += 1
+                stack.append(node)
+                onStack[node] = true
+                calls.append((node, offsets[node]))
+            }
+            for root in 0..<count where index[root] < 0 {
+                visit(root)
+                while let (node, edge) = calls.last {
+                    if edge < offsets[node + 1] {
+                        calls[calls.count - 1].edge += 1
+                        let target = targets[edge]
+                        if index[target] < 0 {
+                            visit(target)
+                        } else if onStack[target] {
+                            low[node] = Swift.min(low[node], index[target])
+                        }
+                        continue
+                    }
+                    calls.removeLast()
+                    if let parent = calls.last?.node { low[parent] = Swift.min(low[parent], low[node]) }
+                    guard low[node] == index[node] else { continue }
+                    while let member = stack.popLast() {
+                        onStack[member] = false
+                        component[member] = found
+                        if member == node { break }
+                    }
+                    found += 1
+                }
+            }
+            return component
+        }
+    }
+
+    /// A binary min-heap of ranks: the smallest key first.
+    struct RankHeap {
+        private var items: [Int]
+
+        init(capacity: Int) {
+            items = []
+            items.reserveCapacity(capacity)
+        }
+
+        var isEmpty: Bool { items.isEmpty }
+
+        mutating func push(_ rank: Int) {
+            items.append(rank)
+            var child = items.count - 1
+            while child > 0 {
+                let parent = (child - 1) / 2
+                guard items[child] < items[parent] else { return }
+                items.swapAt(child, parent)
+                child = parent
+            }
+        }
+
+        mutating func pop() -> Int? {
+            guard let last = items.popLast() else { return nil }
+            guard !items.isEmpty else { return last }
+            let top = items[0]
+            items[0] = last
+            var parent = 0
+            while true {
+                var smallest = parent
+                let left = 2 * parent + 1
+                if left < items.count, items[left] < items[smallest] { smallest = left }
+                if left + 1 < items.count, items[left + 1] < items[smallest] { smallest = left + 1 }
+                guard smallest != parent else { return top }
+                items.swapAt(parent, smallest)
+                parent = smallest
+            }
+        }
+    }
+}

@@ -1,3 +1,39 @@
+/// The space a sprite takes up on the grid, for the box sort (D14, E-SORT-3): a box in grid units, `min` to `max`
+/// along `i`, `j` and the height `h`, **relative to the sprite's grid point** (`Sprite.grid`), as the sprite's
+/// `rect` is. A sprite that moves moves its grid point and its box goes with it.
+///
+/// Every number is finite and each `min` is at most its `max` (`SpriteFault.valueNotFinite`, `.boxInverted`);
+/// a side of length 0 is a flat box: a road, a rug, a shadow on the ground.
+public struct SortBox: Sendable, Hashable {
+    public var min: GridPoint
+    public var max: GridPoint
+
+    public init(min: GridPoint, max: GridPoint) {
+        self.min = min
+        self.max = max
+    }
+
+    /// A box whose ground corner is the sprite's grid point: `footprintI` by `footprintJ` tiles, `height` tall.
+    public init(footprintI: Double, footprintJ: Double, height: Double) {
+        self.init(min: GridPoint(i: 0, j: 0, h: 0), max: GridPoint(i: footprintI, j: footprintJ, h: height))
+    }
+}
+
+/// A cycle of the box sort's "behind" relation (E-SORT-8): boxes of one band each of which is behind the next,
+/// the last behind the first. No order draws all of them right; the sort breaks it deterministically and the
+/// frame loop reports it (`EngineWarning.sortCycle`). The art fix is slicing (E-RIG-4).
+public struct SortCycle: Sendable, Hashable {
+    /// The band its boxes are in.
+    public var band: Int
+    /// The ids of the keys of its boxes, ascending, each once: two slices of one asset are one id.
+    public var ids: [Int]
+
+    public init(band: Int, ids: [Int]) {
+        self.band = band
+        self.ids = ids
+    }
+}
+
 /// Where a sprite is drawn among the others: a total order key (E-SORT-1).
 ///
 /// Sprites are drawn in ascending order of (`band`, `depth`, `id`, `part`), so the greater key is on top. `band`
@@ -35,27 +71,40 @@ public struct SpriteOrder: Sendable, Hashable, Comparable {
         (a.band, a.comparedDepth, a.id, a.part) < (b.band, b.comparedDepth, b.id, b.part)
     }
 
-    /// The order `sprites` are drawn in, as indices into it: those without a key first, in the order given, then
-    /// those with one, by the key alone. Pure, and independent of the order the keyed sprites were given in.
-    /// A key without a depth gets `projection`'s depth of its sprite's grid point first (E-GRID-5).
-    /// Throws `invalidSprite` for a depth that is not finite (`valueNotFinite`), for a key without a depth on
-    /// a sprite without a grid point or in a frame without a projection (`depthWithoutGrid`), and for the later
-    /// of two sprites with one key (`duplicateOrder`, naming the earlier).
-    ///
-    /// The box sort (#24, D14) replaces the body: bands stay outermost and this key orders unrelated pairs.
-    ///
-    /// `tieBreak` is off only in E-SORT-2's control: the key is then (`band`, `depth`) and equal keys keep the
-    /// order given, which is the flicker the id exists to prevent.
+    /// The order `sprites` are drawn in, as indices into it: `sorted(of:projection:tieBreak:)`'s order.
     static func drawOrder(
         of sprites: [Sprite], projection: GridProjection? = nil, tieBreak: Bool = true
     ) throws(EngineError) -> [Int] {
-        var order = [Int]()
-        order.reserveCapacity(sprites.count)
-        var keyed = [(key: SpriteOrder, index: Int)]()
+        try sorted(of: sprites, projection: projection, tieBreak: tieBreak).order
+    }
+
+    /// The order `sprites` are drawn in, as indices into it, with what the box sort found: those without a key
+    /// first, in the order given, then those with one, band by band. Within a band a sprite with a box
+    /// (`Sprite.box`) is drawn after every boxed sprite its box is in front of, and everything else by the key
+    /// (D14, `BoxSort`): with no box in a band, by the key alone (E-SORT-1). Pure, and independent of the order
+    /// the keyed sprites were given in. A key without a depth gets `projection`'s depth of its sprite's grid
+    /// point first (E-GRID-5).
+    ///
+    /// Throws `invalidSprite` for a depth that is not finite (`valueNotFinite`), for a key without a depth on a
+    /// sprite without a grid point or in a frame without a projection (`depthWithoutGrid`), for a box that is
+    /// not finite (`valueNotFinite`), inverted (`boxInverted`) or on a sprite without a grid point or in a frame
+    /// without a projection (`boxWithoutGrid`), and for the later of two sprites with one key (`duplicateOrder`,
+    /// naming the earlier), whatever their boxes. A frame without a box takes no step of the box sort.
+    ///
+    /// `tieBreak` is off only in E-SORT-2's control: the key is then (`band`, `depth`) and equal keys keep the
+    /// order given, which is the flicker the id exists to prevent. `boxSort` is off only in E-SORT-3's control:
+    /// boxes are checked and then ignored.
+    static func sorted(
+        of sprites: [Sprite], projection: GridProjection? = nil, tieBreak: Bool = true, boxSort: Bool = true
+    ) throws(EngineError) -> BoxSort.Result {
+        var result = BoxSort.Result()
+        result.order.reserveCapacity(sprites.count)
+        var keyed = [Keyed]()
         keyed.reserveCapacity(sprites.count)
+        var boxed = false
         for (index, sprite) in sprites.enumerated() {
             guard var key = sprite.order else {
-                order.append(index)
+                result.order.append(index)
                 continue
             }
             if key.depth == nil {
@@ -71,7 +120,18 @@ public struct SpriteOrder: Sendable, Hashable, Comparable {
             guard key.comparedDepth.isFinite else {
                 throw .invalidSprite(index: index, .valueNotFinite(Sprite.PlacementValue.orderDepth.name))
             }
-            keyed.append((key, index))
+            var extent: BoxSort.Extent?
+            do throws(SpriteFault) {
+                if let (box, grid) = try sprite.checkedBox() {
+                    // The sprite holds its box to a grid point; the frame must have the projection too.
+                    guard projection != nil else { throw .boxWithoutGrid }
+                    extent = BoxSort.Extent(box, at: grid)
+                    boxed = true
+                }
+            } catch {
+                throw .invalidSprite(index: index, error)
+            }
+            keyed.append((key, index, extent))
         }
         if tieBreak {
             // Equal keys sort by index, so the pair reported is the same however the sort moves them.
@@ -84,11 +144,17 @@ public struct SpriteOrder: Sendable, Hashable, Comparable {
                 (a.key.band, a.key.comparedDepth, a.index) < (b.key.band, b.key.comparedDepth, b.index)
             }
         }
-        order.append(contentsOf: keyed.lazy.map(\.index))
-        return order
+        if boxed, boxSort, let projection {
+            BoxSort.order(keyed, view: BoxSort.View(projection), into: &result)
+        } else {
+            result.order.append(contentsOf: keyed.lazy.map(\.index))
+        }
+        return result
     }
 
-    private typealias Keyed = (key: SpriteOrder, index: Int)
+    /// A keyed sprite on its way through the sort: its key with the depth resolved, its index in the frame and
+    /// its box where it stands.
+    typealias Keyed = (key: SpriteOrder, index: Int, box: BoxSort.Extent?)
 
     /// Sorts in place, ascending by `precedes`, a strict total order (so that stability is not a question). A heap
     /// sort: the standard library's sort allocates a number of buffers that grows with the count, and a frame

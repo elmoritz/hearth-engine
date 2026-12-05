@@ -20,6 +20,8 @@ in world units under a camera: one scale, one translation and the display's pixe
 inverse, one snapping rule and sprites in screen space. Since HE-23 the ground has height (D13): a tile has an
 integer level and cliff-face art, and a terraced map is drawn far to near without a seam. Since HE-131 a macOS
 shell hosts the frame loop in `HearthHost.HostView`, a library beside the engine; the engine still owns no view.
+Since HE-24 a sprite may carry a sort box in grid units (D14): within its band it is drawn after every boxed sprite
+its box is in front of, the key orders the rest, and cycles are broken deterministically and reported.
 
 ## Invariants
 
@@ -137,19 +139,21 @@ The engine imports nothing of the harness or the host view. Inside `HearthEngine
   only.** Every quad and every sprite is planned after every tile (`FramePlan.init`: the grounds, the quads,
   what the tiles blend, then "Sprites after every quad"), so a quad or a sprite that stands behind a nearer
   raised tile is drawn over that tile's cliff and top. `GridPoint.h` places a sprite on a terrace; nothing
-  hides it behind one. The sprite order (`SpriteOrder`, and the box sort of #24) is an order among sprites
+  hides it behind one. The sprite order (`SpriteOrder`, and the box sort, `BoxSort`) is an order among sprites
   and knows no tile, so no id of either proves this picture, and none of E-ELEV-1..3 draws a sprite behind
   a raised tile. The fix is the one the blended tile layers need: tiles, quads and sprites interleaved by
   depth, which changes E-PASS-3's order and the batch count, or a depth attachment the ground writes. A
   terraced map costs what its draws cost: `tileOrder` and the faces are reserved per frame, never per tile
   (`plan.allocations_per_1000_terraced_tiles` is 0), and the 32x32 terraced map of the seam tests, 1024 tops
   and 3120 faces, is one draw (`draws.terraced32`).
-- **`SpriteOrder.swift`** (HE-6): `SpriteOrder`, the total order key of a sprite without a box, (band, depth, id,
-  part), ascending, the greater on top (E-SORT-1). `Sprite.order` is optional: sprites without a key are drawn
-  first, in the order given, and a frame with no key sorts nothing; the keyed ones follow, by the key alone, each
-  sprite's layers together. `SpriteOrder.drawOrder(of:)` is that order as indices: pure, internal, and the seam
-  of the box sort (#24, D14), which replaces its body and keeps this key for unrelated pairs. Two sprites with one
-  key are refused (`duplicateOrder`, the later naming the earlier), and so is a depth that is not finite: the
+- **`SpriteOrder.swift`** (HE-6): `SpriteOrder`, the total order key of a sprite, (band, depth, id, part),
+  ascending, the greater on top (E-SORT-1). `Sprite.order` is optional: sprites without a key are drawn first, in
+  the order given, and a frame with no key sorts nothing; the keyed ones follow, by the key, each sprite's layers
+  together. `SpriteOrder.sorted(of:projection:tieBreak:boxSort:)` is that order as indices with what the box sort
+  found (`BoxSort.Result`), and `drawOrder(of:)` its order alone: pure and internal. The key compares (band,
+  depth, id, part) and nothing else: a box is the sprite's, not the key's (HE-24). The file also holds `SortBox`
+  and `SortCycle` (below). Two sprites with one key are refused whatever their boxes (`duplicateOrder`, the
+  later naming the earlier), and so is a depth that is not finite: the
   order is total or the frame is not drawn (E-SORT-2, pitfall 2.6). A glow is a layer of its sprite, so it is
   drawn before any nearer sprite's surface and additive layers respect depth with no further rule (E-SORT-5).
   An asset sliced in depth is one sprite per slice with the asset's id, its own part and its own depth (E-RIG-4).
@@ -158,6 +162,36 @@ The engine imports nothing of the harness or the host view. Inside `HearthEngine
   A key without a depth on a sprite without a grid point, or in a frame without a projection, is refused
   (`depthWithoutGrid`). The resolved depth is a `Float` like any other, so ties and duplicates are decided as
   between explicit depths.
+  **The box sort** (HE-24, D14, E-SORT-3, -6..8, -10). `Sprite.box` (`SortBox?`: `min` and `max` grid points
+  relative to `Sprite.grid`, as `rect` is, so a mover moves its grid point and its box goes with it) needs a key
+  (`boxWithoutOrder`), a grid point and a frame projection (`boxWithoutGrid`), six finite numbers named
+  `box.min.i` to `box.max.h`, and no minimum above its maximum (`boxInverted(axis:)`; equal is a flat box);
+  `Sprite.checkedBox()` holds the rules the sprite alone decides, from `check()` and from the sort, which runs
+  before it. A frame without a box takes no step of what follows. **`BoxSort.swift`** (internal, pure) is the rest:
+  the keyed sprites come sorted by the key, so a sprite's place in that list is its rank and a band is a run of
+  it. Per band, a pair of boxes is tested only when their screen rectangles (the bounds of the eight corners
+  under the frame's projection without its origin, never its camera: a zoom cannot reorder) share area; that is
+  `Result.pairTests`, what HE-132's cache counts and D14's screen-space bucketing will cut. `BoxSort.relation` is
+  the one place "behind" is decided, along `v = (-a, -b, 1)`, the direction `depth(of:)` measures: no relation
+  where the silhouettes share no area (two zonotopes of the axes' images: separating axes along the screen normal
+  of each axis whose image is not a point, sums of per-axis products, no corners); for separated boxes the first
+  axis with a view component that separates them, touching counting as separated (a box stacked on another is in
+  front, a flat road under one behind), which for disjoint boxes is the true occlusion (E-SORT-3 holds it to a
+  brute force on 10,000 seeds of every test projection); for boxes that intersect (a mover standing in a stair
+  box, E-SORT-10) each axis with a view component on which one box's centre lies strictly outside the other's
+  range, when they all agree, and otherwise the depth of the centres, equal centres unrelated. Its limit, held by
+  a test: where those axes disagree (a box lower than the centre of the box it stands in, at that box's edge) the
+  centres decide and may draw it behind; the art fix is one box per step. The order is Kahn's algorithm with a
+  heap of ranks: the least key whose predecessors are drawn, so unboxed and unrelated sprites take the key's
+  place and the result does not depend on the order given (E-SORT-6). When nothing is free the band's strongly
+  connected components are found once (Tarjan, an explicit stack), each of two or more sprites is a `SortCycle`
+  (band, its ids ascending and once), and the least rank whose undrawn predecessors are all in its own component
+  is drawn next, its edges from inside ignored: only edges inside a cycle are broken, by the keys (E-SORT-8).
+  Layers, glows and turned parts are walked with their sprite after its place is fixed, so they ride with it and
+  add no pair test (E-SORT-7); slices are sprites with their own part and box. The arrays (rectangles, the edges
+  in one array reserved from a first counting pass, the adjacency, in-degrees, the heap) are per frame, never
+  per pair (`plan.allocations_300_boxed_sprites` is 0). No state crosses frames: the cache of E-SORT-9 is
+  HE-132's, in front of the same `Result`, keyed by (id, part, absolute box).
 - **`SpriteRig.swift`** (HE-6): `SpriteRig`, a layered character as a value that writes a `Sprite`: sheets of one
   grid (`columns`, `rows`), back to front, all showing the rig's one `column` (the frame) and `row` (the facing),
   so that they agree is true by construction (E-RIG-1). A layer is a sheet, a kind and its own alpha (the
@@ -308,6 +342,8 @@ The engine imports nothing of the harness or the host view. Inside `HearthEngine
   What the tiles blend follows in the same order. `drawCount(of:cliffEdges:)` is what a tile reserves, so a
   terraced map still allocates per frame; the outcomes of a tile's faces lie between its ground's and its
   blended layers' in the trace, by the tile's index whatever the draw order.
+  `sortCycles` (HE-24) holds the cycles the box sort broke, for the frame loop to report; `RenderOptions.Controls.boxSort`,
+  off, ignores every box (E-SORT-3's control).
   `sprites` holds one `SpriteSpan` per sprite in draw order (its index in the description and the range of its
   draws): with the batches' ranges it is what a frame report needs without a device (#27, E-RPT-3). Pure; every refusal (target size, format, a quad that is not finite, a
   missing texture or region, an opaque quad after a blended one) is decided here, before a Metal call exists. The
@@ -687,7 +723,8 @@ Inside `HearthHarness`:
   points on each (`gridBoxes`: a 1x3 wall with a hut behind and in front, a 2x2 with a hut on both diagonals),
   every sprite on its grid point with a key that leaves its depth to the projection, submitted nearest first,
   and a marker walking a free row (`gridMarker(at:)`), a sprite at a fractional point. The points are chosen so
-  that the depth of a box's ground corner orders every overlapping pair; the box sort (#24) takes that over.
+  that the depth of a box's ground corner orders every overlapping pair, and the sprites carry no sort box: the
+  box sort (HE-24) is proved on frames of its own tests, so these scenes and their approved references stay.
   Each box is a page of its own, painted in its hue with two shaded sides and a darker edge (`GridBox.paint`,
   `BoxPaint.shaded`; six colours of the Okabe-Ito palette), and the lattice's lines lie on the ground
   (`SyntheticCorpus.latticeLines`, one sprite of the target's size in `gridGroundBand`, under band 0): a person
@@ -790,10 +827,13 @@ Inside `HearthHarness`:
   the canvas, in canvas pixels from the top-left, y down.
   `Sprite.order` (`SpriteOrder?`: `band`, `depth`, `id`, `part`) places it among the others; `depth` is a
   `Float?`, `nil` for the grid's. `Sprite.grid` (`GridPoint?`) stands it on the frame's grid, `rect` then being
-  relative to that point.
+  relative to that point. `Sprite.box` (`SortBox?`: `min`, `max`; `init(min:max:)`,
+  `init(footprintI:footprintJ:height:)`) is the space it takes up there, relative to the same point, for the box
+  sort (HE-24); `SortCycle` (`band`, `ids`) is a cycle of that sort's relation.
   `SpriteFault` (`rectNotFinite`, `valueNotFinite`, `duplicateSlot`, `unknownSlot`, `canvasNotPositive`,
   `cellOutOfRange`, `sheetNotDivisible`, `sheetTrimmed`, `positionNotFinite`, `duplicateOrder`, `rowOutOfRange`,
-  `sheetRowsNotDivisible`, `gridWithoutProjection`, `depthWithoutGrid`, `gridInScreenSpace`) says what
+  `sheetRowsNotDivisible`, `gridWithoutProjection`, `depthWithoutGrid`, `gridInScreenSpace`, `boxWithoutOrder`,
+  `boxWithoutGrid`, `boxInverted`) says what
   `EngineError.invalidSprite` refused. `Sprite.space` (`Sprite.Space`: `.world`, the default, or `.screen`)
   says which space `rect` is in under the frame's camera.
 - `Camera` (`scale`, `translation`, `pixelsPerPoint`; `init(scale:translation:pixelsPerPoint:)`,
@@ -911,8 +951,11 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   nowhere else. A new per-instance effect is a field of `Shading` and a line of `shade` whose identity value leaves
   the source untouched; a new layer kind is a `SpriteLayer.Kind` (and a spelling in the scene file). Tweens (#10)
   write `alpha`, `tint` and `intensity`; overshoot is clamped, not refused. Sprites draw after the quads: those
-  without a `SpriteOrder` first, in the order given, then the keyed ones by their key (E-SORT-1); the order of
-  boxed sprites is the box sort's (#24), and a sprite's layers stay contiguous (E-SORT-7).
+  without a `SpriteOrder` first, in the order given, then the keyed ones by their key (E-SORT-1); within a band
+  boxed sprites follow the box sort's relation (HE-24), and a sprite's layers stay contiguous (E-SORT-7). An
+  emitter (#10) or any other child of a sprite is a layer of it, or rides with it after its place is fixed: it
+  is never a node of the sort. A sprite too large for one box (a fence around a yard) is slices, each a sprite
+  with its own part and box (E-RIG-4), and the cure for a reported cycle.
 - **Tiles** (HE-7): where a tile is drawn is `FramePlan.corners(of:on:)` and nowhere else, and what its layers
   output is `FramePlan.shading(of:)`. A retained layer (#25) must give the pixels of the same tiles submitted
   loose (E-LAYER-1), so it emits its draws through those two; culling hands it `visibleTiles`. A tile's height
@@ -925,7 +968,7 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   drawing them right means interleaving them with nearer grounds, which is a change of E-PASS-3's order and
   of the batch count, or a depth attachment. Quads and sprites are the same open end, wider: they are drawn
   after every tile and no raised tile hides one that stands behind it. Whatever puts something on a terraced
-  map (the box sort of #24, a retained layer of #25) inherits that: its own ids compare sprites with sprites
+  map (the box sort of HE-24, a retained layer of #25) inherits that: its own ids compare sprites with sprites
   and layers with loose tiles, and pass with a sprite painted over the cliff in front of it. It needs a row
   of its own (a sprite behind a cliff, judged by the scan of `ElevationGPUTests.Terrace`) before a consumer
   stands anything behind a raised tile. Of several faulty tiles a raised frame names the first drawn, not
@@ -939,9 +982,11 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   as quads, and the grid scenes (HE-106) stand their boxes on the clear colour with the lattice's lines as one
   sprite over it. Tiles under them are a change of their stored references (E-GOLD-9).
 - **The grid** (HE-22): whatever needs the lattice reads `GridProjection` and nothing else. Elevation (HE-23) is
-  the `k` vector, `cliffEdges` and `GridPadding.maxHeight`; the box sort (#24) reads `Sprite.grid` and `depth(of:)` inside
-  `SpriteOrder.drawOrder`, which already takes the projection, and orders boxes among boxes: a box stands on a
-  raised tile through `GridPoint.h`, and is not hidden by a nearer raised tile (*Elevation*, Not built); tile layers (#25) draw `tileOutline` over
+  the `k` vector, `cliffEdges` and `GridPadding.maxHeight`; the box sort (HE-24) reads `Sprite.grid` and the
+  projection's three vectors (`BoxSort.View`: the view direction of `depth(of:)` and the screen functionals) inside
+  `SpriteOrder.sorted`, and orders boxes among boxes: a box stands on a raised tile through `GridPoint.h`, and is
+  not hidden by a nearer raised tile (*Elevation*, Not built). Screen-space bucketing (D14, deferred) partitions
+  the boxes by their `BoxSort.Rect` before the pair loop and changes nothing else; tile layers (#25) draw `tileOutline` over
   `visibleTiles` of a camera's `WorldRect`; picking (#26) is `gridPoint(at:height:)`. A tile that is not a
   parallelogram is another `outline` (and, for hex, a finer lattice); the camera (HE-8) hands `visibleTiles`
   its rectangle as `visibleWorld(width:height:)`. The three test projections are the harness's
@@ -972,9 +1017,10 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   three sprites since HE-4. Moving parts are a scene of their own, `parts` (HE-5), and not in `overlay`: that
   scene's sprites are held to a CPU composite that knows no turn (E-BLEND-1), and a part that turns is checked
   against `TurnedReference` in its own tests. Ordered sprites are `depth` (HE-6). What stands on a grid is
-  `grid(_:)` (HE-106), the same points on each test projection: the box sort (#24) takes over its order and
-  adds E-SORT-3's cases that the ground corner's depth cannot order, and changes the stored references with
-  it. Elevation (HE-23) left these scenes as they were, every box on the ground: its three ids are analytic,
+  `grid(_:)` (HE-106), the same points on each test projection. The box sort (HE-24) left them as they were:
+  their sprites carry no box and their order is the ground corner's depth, so their references did not change;
+  E-SORT-3's named cases are frames of `BoxSortGPUTests`, held to a composite computed in the test and stored
+  nowhere. Elevation (HE-23) left these scenes as they were, every box on the ground: its three ids are analytic,
   and the references were candidates in the owner's review. A scene of terraces, with boxes raised through
   `GridPoint.h` on raised tiles, is a scene of its own and a stored reference of its own when a ticket needs
   a person to look at one; a box behind a raised tile in it shows the picture *Elevation* lists as not
