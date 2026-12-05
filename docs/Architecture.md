@@ -452,7 +452,14 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   written when a submit succeeds and at no other time, so a refused frame, a completion and a host that has
   since moved its own camera leave it; a host overlay pinned to the world asks
   `presented?.camera?.viewPoint(of:)` and gets the point of the picture on its way to the glass. Reading it
-  requests nothing. Picking (#26, E-PICK-5) answers for the same snapshot and adds its fields to it. A released loop invalidates its link and
+  requests nothing. `FrameLoop.onPresented` (HE-131, E-HOST-4) is the signal: called with the new value each
+  time `presented` is written, so once per frame handed to the display and never for a refused frame or a
+  tick that drew nothing. What a failed completion does to `presented` is not decided: it keeps the frame.
+  `layoutChanged(size:scale:)` is also where the display scale is stated (HE-131, E-HOST-2): the loop keeps the
+  scale of the last layout that has a drawable and hands it to every frame as `FrameContext.pixelsPerPoint`,
+  the value a host builds its `Camera` with, so the scale is read from the screen once (by the host view on
+  macOS) and not a second time for the camera. A scale that changes at an unchanged pixel size asks for a
+  frame and writes no drawable size. Picking (#26, E-PICK-5) answers for the same snapshot and adds its fields to it. A released loop invalidates its link and
   observers (`isolated deinit`): the run loop would keep a
   link firing for an owner that is gone. Command-buffer failures carry the activation they were submitted in; one
   from before the latest return to `.active` is logged and does not pause the loop.
@@ -789,10 +796,11 @@ Inside `HearthHarness`:
 - `FrameLoop`: the on-screen entry point, `@MainActor`. `init(layer:device:configuration:source:events:) async`;
   the host sets `lifecycle`, `interacting`, `isPaused` and calls `layoutChanged(size:scale:)`, `setNeedsFrame()`,
   `invalidate()`; it reads `contentRate`, `stats`, `textures` (its `TextureLibrary`, as `OffscreenRenderer`'s)
-  and `presented` (`PresentedFrame?`: `time`, `camera`), the frame last handed to the display.
+  and `presented` (`PresentedFrame?`: `time`, `camera`), the frame last handed to the display, and sets
+  `onPresented`, called with each one.
   `FrameLoopConfiguration` (link kind, high rate, start time, display maximum, restrictions, options, idiom,
   `textureBudget`, default `.max`). `FrameSource` (the host: `motion` and
-  `frame(for: FrameContext)`), `FrameContext`, `FrameClock`. `FramePolicy`, `FrameConditions`, `FrameRate`,
+  `frame(for: FrameContext)`), `FrameContext` (`clock`, `time`, `ambience`, `pixelsPerPoint`), `FrameClock`. `FramePolicy`, `FrameConditions`, `FrameRate`,
   `FrameRateRange`, `ContentMotion`, `ThermalLevel`, `Lifecycle`, `DisplayLinkKind`, `DeviceIdiom`.
   `EngineEvent` (`warning`, `commandBufferFailed`, `frameRefused`, `texturesPurged`), `EngineWarning`, `CommandBufferFailure`,
   `FrameLoopStats`.

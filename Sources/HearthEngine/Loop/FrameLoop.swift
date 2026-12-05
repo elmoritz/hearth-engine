@@ -13,18 +13,23 @@ public protocol FrameSource: AnyObject {
     func frame(for context: FrameContext) -> FrameDescription
 }
 
-/// The moment a frame is for: engine time from the link's target timestamp, and whether ambience runs.
+/// The moment a frame is for: engine time from the link's target timestamp, whether ambience runs, and the
+/// display scale of the layout it is drawn at.
 public struct FrameContext: Sendable, Hashable {
     /// Time, step and discontinuity of this frame (E-TIME-2..4).
     public var clock: FrameClock
     /// Ambient effects run (false under thermal `.critical`, E-RATE-1, and while the host is paused).
     public var ambience: Bool
+    /// Device pixels per point of the last `layoutChanged(size:scale:)`: the scale a frame's `Camera` is built
+    /// with, so the host states it once, to the loop (E-HOST-2).
+    public var pixelsPerPoint: Double
 
     public var time: EngineTime { clock.time }
 
-    public init(clock: FrameClock, ambience: Bool) {
+    public init(clock: FrameClock, ambience: Bool, pixelsPerPoint: Double = 1) {
         self.clock = clock
         self.ambience = ambience
+        self.pixelsPerPoint = pixelsPerPoint
     }
 }
 
@@ -202,6 +207,11 @@ public final class FrameLoop {
     /// (E-CAM-6). An overlay pinned to the world is placed with `presented?.camera?.viewPoint(of:)`.
     public private(set) var presented: PresentedFrame?
 
+    /// Called with the new `presented` each time it is written: once per frame handed to the display, never for
+    /// a refused frame or a tick that drew nothing (E-HOST-4). On the main actor, inside the link's callback, after
+    /// the loop's own bookkeeping; a host view (`HearthHost.HostView`) forwards it.
+    public var onPresented: ((PresentedFrame) -> Void)?
+
     /// Every texture the loop's frames sample: load, replace, preload, unload, purge and accounting. A frame naming
     /// a texture still loading draws without it (or the placeholder of `configuration.options`) and never waits.
     public var textures: TextureLibrary { submitter.textures }
@@ -221,6 +231,8 @@ public final class FrameLoop {
     private var estimator: RateEstimator
     private var needsFrame = false
     private var size: PixelSize?
+    /// The scale of the last layout that has a drawable.
+    private var pixelsPerPoint = 1.0
     private var inFlight = 0
     private var lastSubmission: SubmissionID?
     /// The activation each frame in flight was submitted in (`LifecycleGate.activation`).
@@ -293,15 +305,25 @@ public final class FrameLoop {
         applyRate()
     }
 
-    /// The host's view changed size. The only place the drawable size is written (E-LIFE-4).
+    /// The host's view changed size or display scale. The only place the drawable size is written (E-LIFE-4),
+    /// and where the display scale is stated: the frames that follow carry it as `FrameContext.pixelsPerPoint`
+    /// (E-HOST-2). A scale that changes at an unchanged pixel size asks for a frame and writes no drawable size.
     public func layoutChanged(size points: CGSize, scale: CGFloat) {
         let next = PixelSize(points: points, scale: scale, maxSide: submitter.maxTextureSide)
-        guard next != size else { return }
-        size = next
-        if let next {
-            layer.drawableSize = next.cgSize
-            stats.drawableSizeWrites += 1
+        let resized = next != size
+        let rescaled = next != nil && Double(scale) != pixelsPerPoint
+        guard resized || rescaled else { return }
+        if rescaled {
+            pixelsPerPoint = Double(scale)
             needsFrame = true
+        }
+        if resized {
+            size = next
+            if let next {
+                layer.drawableSize = next.cgSize
+                stats.drawableSizeWrites += 1
+                needsFrame = true
+            }
         }
         applyRate()
     }
@@ -386,18 +408,20 @@ public final class FrameLoop {
         if case .running(_, let on) = rate {
             ambience = on && !isPaused
         }
-        let frame = source.frame(for: FrameContext(clock: clock, ambience: ambience))
+        let frame = source.frame(for: FrameContext(clock: clock, ambience: ambience, pixelsPerPoint: pixelsPerPoint))
         stats.sourceCalls += 1
         needsFrame = false
         let presentAfter = configuration.link == .displayLink ? estimator.presentInterval : nil
         do {
             let id = try submitter.submit(frame, to: drawable, presentAfter: presentAfter)
             lastSubmission = id
-            presented = PresentedFrame(time: clock.time, camera: frame.camera)
+            let shown = PresentedFrame(time: clock.time, camera: frame.camera)
+            presented = shown
             submittedIn[id] = gate.activation
             inFlight += 1
             stats.framesEncoded += 1
             lastRefusal = nil
+            onPresented?(shown)
         } catch {
             if error != lastRefusal {
                 emit(.frameRefused(error))
