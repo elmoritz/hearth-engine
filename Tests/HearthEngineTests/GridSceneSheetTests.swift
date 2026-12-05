@@ -121,6 +121,15 @@ import Testing
             #expect(ReviewText.glyphs[character] != nil, "\(character)")
         }
         #expect(GridSceneSheet.label == "annotated for review" && GridSceneSheet.suffix == "annotated")
+        // The sheet's own colours: the dark review background, the light one as ink, a grey frame between the
+        // two, black plates. None is a colour of the scene, so nothing of the sheet reads as part of a reference.
+        let own = [GridSceneSheet.background, GridSceneSheet.ink, GridSceneSheet.frame, GridSceneSheet.plate]
+        #expect(own == [RGBA8(0x1E, 0x23, 0x2B), RGBA8(0xF3, 0xF2, 0xEE), RGBA8(96, 104, 120), RGBA8(0, 0, 0)])
+        let scene = HarnessScene.gridBoxes.flatMap { [$0.paint.top, $0.paint.sideI, $0.paint.sideJ, $0.paint.edge ?? .clear] }
+            + [HarnessScene.gridMarkerColor, HarnessScene.gridGround, HarnessScene.gridLine]
+        #expect(own.allSatisfy { !scene.contains($0) })
+        #expect(GridSceneSheet.margin == 8 && GridSceneSheet.gap == 8 && GridSceneSheet.textScale == 2 && GridSceneSheet.rowHeight == 18)
+        #expect(GridSceneSheet.columns == [0, 8, 19])
     }
 
     @Test func `E-GOLD-9 a box of which nothing shows gets no number and the legend says so`() throws {

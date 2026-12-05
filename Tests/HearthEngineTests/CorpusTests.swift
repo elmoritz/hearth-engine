@@ -386,6 +386,16 @@ import Testing
         var mirrored = try PixelImage(width: 6, height: 6, filledWith: .clear)
         SyntheticCorpus.fill(&mirrored, (1, 1), origin: (4, 4), (0, -4), (-4, 0), .red, edge: .blue)
         #expect(mirrored == ringed)
+        // A sheared face, 6 across and (4, 4) down: its top and bottom rows are edge, and in the two rows
+        // between only the first and the last pixel are. The second pixel of such a row lies exactly one band
+        // (a whole pixel along the slanted side) inside, and the last but one exactly one band from the far
+        // side: both are the face's colour, so the band is a pixel and not two.
+        var sheared = try PixelImage(width: 10, height: 4, filledWith: .clear)
+        SyntheticCorpus.fill(&sheared, (0, 0), origin: (0, 0), (6, 0), (4, 4), .red, edge: .blue)
+        #expect(sheared == (try expectedImage(width: 10, height: 4) { x, y in
+            guard (y...(y + 6)).contains(x) else { return nil }
+            return y == 0 || y == 3 || x == y || x == y + 6 ? .blue : .red
+        }))
         // A face too small to have an inside is all edge.
         var small = try PixelImage(width: 2, height: 2, filledWith: .clear)
         SyntheticCorpus.fill(&small, (0, 0), origin: (0, 0), (2, 0), (0, 2), .red, edge: .blue)
