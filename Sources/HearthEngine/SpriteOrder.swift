@@ -92,8 +92,9 @@ public struct SpriteOrder: Sendable, Hashable, Comparable {
 
     /// Sorts in place, ascending by `precedes`, a strict total order (so that stability is not a question). A heap
     /// sort: the standard library's sort allocates a number of buffers that grows with the count, and a frame
-    /// allocates per frame only (E-BATCH-6).
-    private static func sort(_ items: inout [Keyed], by precedes: (Keyed, Keyed) -> Bool) {
+    /// allocates per frame only (E-BATCH-6). The one sort of the frame plan: a frame's raised tiles are ordered
+    /// through it as well (`FramePlan.tileOrder`, E-ELEV-2).
+    static func sort<Item>(_ items: inout [Item], by precedes: (Item, Item) -> Bool) {
         func sift(_ start: Int, below end: Int) {
             var root = start
             while 2 * root + 1 < end {

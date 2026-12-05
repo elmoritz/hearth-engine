@@ -482,6 +482,17 @@ import Testing
         }
     }
 
+    @Test(.requiresGPU) func `Perf E-ELEV-2 a 32 by 32 terraced map is one draw`() async throws {
+        let renderer = try await Self.cliffRenderer(.none)
+        let seams = try Self.seams(renderer, .diamond48x28, zoom: 1, x: 0, y: 0)
+        #expect(seams.magenta == 0 && seams.shown > 4000)
+        // The final stage is not the map's. Tops in a colour and faces in a texture, far to near, are one batch.
+        print("PERF draws.terraced32 \(renderer.counters.draws - 1) draws count")
+        print("PERF instances.terraced32 \(renderer.counters.instances) instances count")
+        #expect(renderer.counters.draws - 1 == 1 && renderer.counters.instances == 1024 + Self.faces(.diamond48x28))
+        #expect(Self.faces(.diamond48x28) == 3120)
+    }
+
     @Test(.requiresGPU) func `E-ELEV-2 all hundred offsets at zoom 1 and the two-pass layout`() async throws {
         let renderer = try await Self.cliffRenderer(.none)
         // Zoom 1 is where edges run through pixel centres.

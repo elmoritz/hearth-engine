@@ -210,8 +210,14 @@ import Testing
         let flat = try TilePlanTests.plan(FrameDescription(projection: diamond, tiles: [TilePlanTests.tile(2, 3)]))
         // Level 0 is the tile it always was: the same value, the same corners bit for bit.
         #expect(Self.raised(2, 3, level: 0) == TilePlanTests.tile(2, 3) && TilePlanTests.tile(2, 3).level == 0 && TilePlanTests.tile(2, 3).cliff == nil)
-        let ground = FramePlan.corners(of: Self.point(2, 3), on: diamond), zero = FramePlan.corners(of: Self.point(2, 3), on: diamond, level: 0)
-        #expect([ground.first, ground.second, ground.third, ground.fourth].map(TilePlanTests.bits) == [zero.first, zero.second, zero.third, zero.fourth].map(TilePlanTests.bits))
+        let ground = FramePlan.corners(of: Self.point(2, 3), on: diamond)
+        // The flat vertex function, which takes no level, narrowed once: what a tile's corner was before it had one.
+        let before = diamond.outline.map { TilePlanTests.narrowed(diamond.tileVertex(Self.point(2, 3), $0)) }
+        #expect([ground.first, ground.second, ground.third, ground.fourth].map(TilePlanTests.bits) == before.map(TilePlanTests.bits))
+        // And so at a fractional zoom and offset far out on the lattice, where a second step would round.
+        let odd = try Self.projection(.diamond2to1, zoom: 1.3, origin: WorldPoint(x: 0.4, y: 0.7))
+        let distant = FramePlan.corners(of: Self.point(4095, -4096), on: odd)
+        #expect((0..<4).map { TilePlanTests.bits(distant.vertex($0)) } == odd.outline.map { TilePlanTests.bits(TilePlanTests.narrowed(odd.tileVertex(Self.point(4095, -4096), $0))) })
         #expect(TilePlanTests.around(flat.places[0]) == [SIMD2(76, 120), SIMD2(100, 134), SIMD2(76, 148), SIMD2(52, 134)])
         // The highest level there is: 255 steps of 14 px.
         let high = try TilePlanTests.plan(FrameDescription(projection: diamond, tiles: [Self.raised(2, 3, level: 255)]))
@@ -719,7 +725,7 @@ import Testing
         #expect(try allocations(frame(lifted, cliff: nil)) == plain)
         #expect(try allocations(frame(lifted, cliff: .color(.magenta))) == plain)
         #expect(try allocations(frame(level, cliff: .color(.magenta))) == plain)
-        // Raised, the same map is ordered and its cliffs are walked: that costs, per frame and not per tile.
+        // Raised, the same map is ordered and its cliffs are walked: that costs, and what it costs is the next test's.
         func terraced(_ count: Int) -> FrameDescription {
             let tiles = (0..<count).map { number in
                 Tile(at: Self.point(number % 23, number / 23), fill: .color(.red), overlay: .color(.green), level: number % 4, cliff: .color(.magenta))
@@ -728,6 +734,77 @@ import Testing
         }
         #expect(try allocations(terraced(500)) > plain)
         #expect(try TilePlanTests.plan(terraced(500)).draws.count == 500 * 2 + 2 * (125 * 0 + 125 * 1 + 125 * 2 + 125 * 3))
+    }
+
+    @Test func `E-ELEV-2 Perf planning a terraced map allocates per frame and never per tile`() throws {
+        let lifted = try Self.projection(.diamond48x28, zoom: 1.3, origin: WorldPoint(x: 100.5, y: 50.25))
+        // Every draw a raised tile can have: its top, the faces of a cliff up to three levels, a crossfade
+        // target and an overlay, dimmed. Rows of 37, so that many tiles share a depth and the order has ties.
+        func frame(_ count: Int) -> FrameDescription {
+            let tiles = (0..<count).map { number in
+                Tile(
+                    at: Self.point(number % 37, number / 37), fill: .color(.red), crossfade: Tile.Crossfade(to: .color(.blue), progress: 0.5),
+                    overlay: number % 2 == 0 ? .color(.green) : nil, desaturate: 0.5, dim: 0.25, level: number % 4, cliff: .color(.magenta))
+            }
+            return FrameDescription(projection: lifted, tiles: tiles)
+        }
+        let (few, many) = (frame(Self.fewTerraced), frame(Self.manyTerraced))
+        _ = try TilePlanTests.plan(few)
+        func allocations(_ frame: FrameDescription) throws -> Int {
+            let measured = try AllocationCounter.count { _ = try TilePlanTests.plan(frame) }
+            return try #require(measured, "this runtime has no allocation hook")
+        }
+        let small = try allocations(few)
+        let large = try allocations(many)
+        // The order, the edges and the faces are reserved from the description: not one allocation more for
+        // the tiles between the two maps, their faces included.
+        #expect(large == small, "\(large) for \(Self.manyTerraced) tiles, \(small) for \(Self.fewTerraced)")
+        // Both maps are ordered and both have faces: 250 tiles at each level, two facing edges.
+        #expect(FramePlan.tileOrder(of: few.tiles, on: lifted) != nil)
+        // The large map's order is far to near with ties by index, the whole thousand of it.
+        let order = try #require(FramePlan.tileOrder(of: many.tiles, on: lifted))
+        func depth(_ index: Int) -> Double {
+            lifted.depth(of: GridPoint(i: Double(many.tiles[index].at.i), j: Double(many.tiles[index].at.j)))
+        }
+        #expect(order.sorted() == Array(0..<Self.manyTerraced))
+        #expect(zip(order, order.dropFirst()).allSatisfy { depth($0) < depth($1) || (depth($0) == depth($1) && $0 < $1) })
+        #expect(zip(order, order.dropFirst()).filter { depth($0) == depth($1) }.count > 500 && order != Array(0..<Self.manyTerraced))
+        #expect(try TilePlanTests.plan(many).draws.count == 1000 + 1000 + 500 + 2 * 250 * (0 + 1 + 2 + 3))
+        #expect(try TilePlanTests.plan(few).draws.count > Self.fewTerraced * 3)
+        print("PERF plan.allocations_per_1000_terraced_tiles \(large - small) allocations count")
+    }
+
+    /// The two terraced maps the allocation probe compares.
+    static let fewTerraced = 8
+    static let manyTerraced = 1000
+
+    @Test func `E-ELEV-2 of two faulty tiles in a raised frame the one drawn first is named`() throws {
+        let diamond = try CorpusProjection.diamond48x28.grid()
+        var near = Self.raised(2, 2, level: 0), far = Self.raised(0, 0, level: 0)
+        near.dim = .nan
+        far.desaturate = .infinity
+        let nearFault = EngineError.invalidTile(index: 0, .valueNotFinite("dim"))
+        let farFault = EngineError.invalidTile(index: 1, .valueNotFinite("desaturate"))
+        // On the ground the tiles are checked in the order given: the lower index is named.
+        #expect(TilePlanTests.failure(FrameDescription(projection: diamond, tiles: [near, far, Self.raised(1, 1, level: 0)])) == nearFault)
+        // With one tile raised they are checked as they are drawn, far to near: the farthest faulty one is named.
+        #expect(TilePlanTests.failure(FrameDescription(projection: diamond, tiles: [near, far, Self.raised(1, 1, level: 1)])) == farFault)
+        // The raised tile itself can be one of the two, and the level is a fault like any other.
+        near.level = 256
+        #expect(TilePlanTests.failure(FrameDescription(projection: diamond, tiles: [near, far])) == farFault)
+        far.desaturate = 0
+        #expect(TilePlanTests.failure(FrameDescription(projection: diamond, tiles: [near, far])) == .invalidTile(index: 0, .valueNotFinite("dim")))
+        near.dim = 0
+        #expect(TilePlanTests.failure(FrameDescription(projection: diamond, tiles: [near, far])) == .invalidTile(index: 0, .levelOutOfRange(256)))
+        // Two faulty tiles of one depth: the order given decides, as it decides their draws.
+        var left = Self.raised(0, 1, level: 1), right = Self.raised(1, 0, level: -1)
+        left.dim = .nan
+        #expect(TilePlanTests.failure(FrameDescription(projection: diamond, tiles: [left, right])) == .invalidTile(index: 0, .valueNotFinite("dim")))
+        #expect(TilePlanTests.failure(FrameDescription(projection: diamond, tiles: [right, left])) == .invalidTile(index: 0, .levelOutOfRange(-1)))
+        // A fill is resolved as its tile is drawn, so a farther tile's missing texture is named before a nearer tile's fault.
+        let missing = Tile(at: Self.point(0, 0), fill: .texture("nope"))
+        #expect(TilePlanTests.failure(FrameDescription(projection: diamond, tiles: [Self.raised(2, 2, level: 256), missing])) == .missingTexture("nope"))
+        #expect(TilePlanTests.failure(FrameDescription(projection: diamond, tiles: [missing, Self.raised(-2, -2, level: 256)])) == .invalidTile(index: 1, .levelOutOfRange(256)))
     }
 
     @Test func `E-ELEV-3 a flat frame still refuses what it refused`() throws {

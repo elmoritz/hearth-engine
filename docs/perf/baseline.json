@@ -16,6 +16,11 @@
    "unit": "draws",
    "value": 2.0
   },
+  "draws.terraced32": {
+   "kind": "count",
+   "unit": "draws",
+   "value": 1.0
+  },
   "draws.tiles32": {
    "kind": "count",
    "unit": "draws",
@@ -206,6 +211,11 @@
    "unit": "tiles",
    "value": 434.0
   },
+  "instances.terraced32": {
+   "kind": "count",
+   "unit": "instances",
+   "value": 4144.0
+  },
   "loop.jump-frame-ratio": {
    "kind": "time",
    "unit": "ratio",
@@ -217,6 +227,11 @@
    "value": 0.0
   },
   "plan.allocations_per_1000_quads": {
+   "kind": "count",
+   "unit": "allocations",
+   "value": 0.0
+  },
+  "plan.allocations_per_1000_terraced_tiles": {
    "kind": "count",
    "unit": "allocations",
    "value": 0.0

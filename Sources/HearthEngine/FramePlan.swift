@@ -173,11 +173,15 @@ struct FramePlan {
     /// tile covers what is behind it and nothing in front of it, and tiles of one depth do not overlap, so
     /// drawn this way every tile's top and cliff are covered by exactly the tiles nearer the viewer. Pure, and
     /// independent of how the tiles were submitted but for ties. Nil for tiles that are all on the ground,
-    /// which are drawn in the order given (E-ELEV-3).
+    /// which are drawn in the order given (E-ELEV-3). Two arrays the length of the tiles and nothing more:
+    /// depth, then index, is a strict total order, so the frame's own sort orders it without a buffer whose
+    /// number grows with the map (`SpriteOrder.sort`, E-BATCH-6).
     static func tileOrder(of tiles: [Tile], on projection: GridProjection) -> [Int]? {
         guard tiles.contains(where: { $0.level != 0 }) else { return nil }
         let depths = tiles.map { projection.depth(of: GridPoint(i: Double($0.at.i), j: Double($0.at.j))) }
-        return tiles.indices.sorted { depths[$0] != depths[$1] ? depths[$0] < depths[$1] : $0 < $1 }
+        var order = Array(tiles.indices)
+        SpriteOrder.sort(&order) { depths[$0] != depths[$1] ? depths[$0] < depths[$1] : $0 < $1 }
+        return order
     }
 
     /// The most draws `tile` is on a projection with `cliffEdges` edges facing the viewer: its ground, its
@@ -413,7 +417,8 @@ struct FramePlan {
             guard projection.outlineTurnsOneWay else { throw .invalidTile(index: 0, .outlineNotConvex) }
             // Once a tile is raised the tiles are drawn far to near, each one's top and cliff together, so that
             // a nearer tile covers the cliff of the one behind it (E-ELEV-2). Tiles all on the ground keep
-            // the order given and take no step of this (E-ELEV-3).
+            // the order given and take no step of this (E-ELEV-3). A tile is checked as it is drawn, so of
+            // several faulty tiles the first drawn is the one named (`EngineError.invalidTile`).
             tileOrder = FramePlan.tileOrder(of: frame.tiles, on: projection)
             tileCorners = [Corners](repeating: .zero, count: frame.tiles.count)
             trace?.tiles = [[Trace.Outcome]](repeating: [], count: frame.tiles.count)
