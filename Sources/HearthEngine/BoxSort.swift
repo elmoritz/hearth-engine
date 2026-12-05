@@ -82,9 +82,7 @@ enum BoxSort {
             let (i, j, k) = (projection.i, projection.j, projection.k)
             x = SIMD3(i.x, j.x, k.x)
             y = SIMD3(i.y, j.y, k.y)
-            let area = i.x * j.y - i.y * j.x
-            let a = (k.x * j.y - k.y * j.x) / area
-            let b = (k.y * i.x - k.x * i.y) / area
+            let (a, b) = projection.heightInPlane
             direction = SIMD3(-a, -b, 1)
             normals = []
             for axis in [i, j, k] where axis.x != 0 || axis.y != 0 {
@@ -172,7 +170,10 @@ enum BoxSort {
             bands.append(start..<rank)
             start = rank
         }
-        // Two passes over the pairs: the first counts the overlaps, so the edges are reserved once.
+        // Two passes over the pairs: the first counts the overlaps, so the edges are reserved once. One pass would
+        // grow the edges geometrically, a number of allocations that rises with the boxes (E-SORT-3 holds the
+        // plan's allocations flat from 100 to 300 boxed sprites: 27 against 23 with one pass). The second pass
+        // repeats only the rectangle tests, four comparisons a pair; the relation runs once per overlap.
         func eachOverlap(_ body: (Int, Extent, Int, Extent) -> Void) {
             for band in bands {
                 for first in band {
