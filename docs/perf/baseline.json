@@ -219,7 +219,12 @@
   "loop.jump-frame-ratio": {
    "kind": "time",
    "unit": "ratio",
-   "value": 1.0009296548749242
+   "value": 1.0569936552803332
+  },
+  "plan.allocations_300_boxed_sprites": {
+   "kind": "count",
+   "unit": "allocations",
+   "value": 0.0
   },
   "plan.allocations_per_1000_grid_sprites": {
    "kind": "count",
@@ -300,6 +305,21 @@
    "kind": "count",
    "unit": "bytes",
    "value": 4068.0
+  },
+  "sort.pair_tests_300_boxes": {
+   "kind": "count",
+   "unit": "pairs",
+   "value": 368.0
+  },
+  "sort.time_300_boxes": {
+   "kind": "time",
+   "unit": "ms",
+   "value": 0.2974291
+  },
+  "sort.time_300_movers": {
+   "kind": "time",
+   "unit": "ms",
+   "value": 0.2219709
   },
   "textures.live_pages_after_20_cycles": {
    "kind": "count",
