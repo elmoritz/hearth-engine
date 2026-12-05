@@ -167,6 +167,8 @@ protocol FrameSubmitter: AnyObject {
     var textures: TextureLibrary { get }
     /// Plans, encodes, presents and commits one frame. Throws before any GPU work for a frame it refuses.
     func submit(_ frame: FrameDescription, to drawable: any FrameDrawable, presentAfter: Double?) throws(EngineError) -> SubmissionID
+    /// The cycles of the box sort in the frame last submitted (`FramePlan.sortCycles`, E-SORT-8).
+    var sortCycles: [SortCycle] { get }
     func waitUntilScheduled(_ id: SubmissionID)
 }
 
@@ -239,6 +241,8 @@ public final class FrameLoop {
     private var submittedIn: [SubmissionID: Int] = [:]
     /// The last refusal reported, so a frame refused on every tick is logged once.
     private var lastRefusal: EngineError?
+    /// The sort cycles of the last frame submitted, so a cycle that lasts is reported once (E-SORT-8).
+    private var lastSortCycles: Set<SortCycle> = []
 
     private static let log = Logger(subsystem: "HearthEngine", category: "FrameLoop")
 
@@ -421,6 +425,13 @@ public final class FrameLoop {
             inFlight += 1
             stats.framesEncoded += 1
             lastRefusal = nil
+            // A cycle the frame before did not have is reported, one warning each: compared as values, so a
+            // second cycle beside a lasting one, and a cycle that gained or lost a box, are new.
+            let cycles = submitter.sortCycles
+            for cycle in cycles where !lastSortCycles.contains(cycle) {
+                emit(.warning(.sortCycle(cycle)))
+            }
+            lastSortCycles = Set(cycles)
             onPresented?(shown)
         } catch {
             if error != lastRefusal {

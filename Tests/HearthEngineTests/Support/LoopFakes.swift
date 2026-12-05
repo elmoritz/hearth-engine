@@ -64,6 +64,8 @@ final class FakeSubmitter: FrameSubmitter {
     var submitted: [(frame: FrameDescription, presentAfter: Double?)] = []
     var waits: [SubmissionID] = []
     var refusal: EngineError?
+    /// What the engine's sort finds in the frame last submitted: the real plan's cycles, without a plan.
+    private(set) var sortCycles: [SortCycle] = []
     var duringSubmit: (() -> Void)?
     /// The broken design of the E-API-2 negative control: encode the host's live state, not the sampled frame.
     weak var encodesFrom: FakeSource?
@@ -81,6 +83,7 @@ final class FakeSubmitter: FrameSubmitter {
         duringSubmit?()
         let encoded = encodesFrom.map { FrameDescription(clearColor: .black, quads: $0.quads) } ?? frame
         submitted.append((encoded, presentAfter))
+        sortCycles = try SpriteOrder.sorted(of: frame.sprites, projection: frame.projection).cycles
         next += 1
         pending.append(SubmissionID(value: next - 1))
         return SubmissionID(value: next - 1)
@@ -108,13 +111,15 @@ final class FakeSource: FrameSource {
     var motion = ContentMotion.still
     var quads = [Quad(x: 0, y: 0, width: 4, height: 4, color: .red)]
     var sprites: [Sprite] = []
+    /// The grid the host's sprites stand on.
+    var projection: GridProjection?
     /// The host's camera at this moment; a frame is built with the one it has when it is asked.
     var camera: Camera?
     var contexts: [FrameContext] = []
 
     func frame(for context: FrameContext) -> FrameDescription {
         contexts.append(context)
-        return FrameDescription(clearColor: .black, quads: quads, sprites: sprites, camera: camera)
+        return FrameDescription(clearColor: .black, quads: quads, sprites: sprites, projection: projection, camera: camera)
     }
 }
 

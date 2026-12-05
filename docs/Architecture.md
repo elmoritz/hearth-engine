@@ -493,6 +493,12 @@ The engine imports nothing of the harness or the host view. Inside `HearthEngine
   requests nothing. `FrameLoop.onPresented` (HE-131, E-HOST-4) is the signal: called with the new value each
   time `presented` is written, so once per frame handed to the display and never for a refused frame or a
   tick that drew nothing. What a failed completion does to `presented` is not decided: it keeps the frame.
+  The box sort's cycles (HE-24, E-SORT-8) reach the host the same way: `FrameSubmitter.sortCycles` is what the
+  plan of the frame last submitted broke, and after each submitted frame the loop emits
+  `EngineEvent.warning(.sortCycle(_:))` for every cycle the frame before did not have, compared as `SortCycle`
+  values: a second cycle beside a lasting one, or a cycle that gained or lost a box, is new; a lasting one is
+  reported once; a frame without it forgets it, so it is reported again when it returns. A refused frame
+  changes nothing.
   `layoutChanged(size:scale:)` is also where the display scale is stated (HE-131, E-HOST-2): the loop keeps the
   scale of the last layout that has a drawable and hands it to every frame as `FrameContext.pixelsPerPoint`,
   the value a host builds its `Camera` with, so the scale is read from the screen once (by the host view on
@@ -865,7 +871,8 @@ Inside `HearthHarness`:
   `textureBudget`, default `.max`). `FrameSource` (the host: `motion` and
   `frame(for: FrameContext)`), `FrameContext` (`clock`, `time`, `ambience`, `pixelsPerPoint`), `FrameClock`. `FramePolicy`, `FrameConditions`, `FrameRate`,
   `FrameRateRange`, `ContentMotion`, `ThermalLevel`, `Lifecycle`, `DisplayLinkKind`, `DeviceIdiom`.
-  `EngineEvent` (`warning`, `commandBufferFailed`, `frameRefused`, `texturesPurged`), `EngineWarning`, `CommandBufferFailure`,
+  `EngineEvent` (`warning`, `commandBufferFailed`, `frameRefused`, `texturesPurged`), `EngineWarning`
+  (`highRateWithoutPlistKey`, `sortCycle`), `CommandBufferFailure`,
   `FrameLoopStats`.
 - `SceneFile` (`layers`, `views`, `init(data:)`, `encoded()`, `view(named:)`, `format`, `version`,
   `supportedVersions`), `SceneView`, `SceneTileLayer`.

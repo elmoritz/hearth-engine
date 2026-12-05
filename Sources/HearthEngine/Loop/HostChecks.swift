@@ -43,6 +43,10 @@ public enum EngineWarning: Sendable, Hashable {
     /// The host allows above 60 Hz on an iPhone, whose Info.plist lacks `CADisableMinimumFrameDurationOnPhone`, so
     /// the system holds it at 60 (E-PLIST-1).
     case highRateWithoutPlistKey
+    /// The sort boxes of a frame form a cycle: each is behind the next, the last behind the first, so no order
+    /// draws them right (E-SORT-8, D14). The frame was drawn with the cycle broken deterministically; the art fix
+    /// is slicing (E-RIG-4). Reported once when the cycle appears, again only after a frame without it.
+    case sortCycle(SortCycle)
 }
 
 /// Checks of the host's integration, run once at startup (E-PLIST-1).
