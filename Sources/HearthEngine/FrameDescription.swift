@@ -547,6 +547,15 @@ public struct FrameDescription: Sendable, Hashable {
     /// and are checked as they are drawn: of several faulty tiles the first drawn is named. Raised tiles hide
     /// tiles only: quads and sprites are drawn after every tile, in front of a raised tile or behind it.
     public var tiles: [Tile]
+    /// Retained tile layers (D16, E-LAYER-1..7), each a version of a `TileLayer` pinned for this frame: an edit
+    /// made after the description was built cannot change it. A layer's tiles lie on the frame's projection and
+    /// are drawn as the same tiles in `tiles` would be, through the same corner function and shading; only those
+    /// whose box, raised by the layer's highest level, meets the target are walked (culling, E-LAYER-4). The
+    /// grounds are drawn layer by layer in the order of this list and then the loose tiles, each group far to
+    /// near once one of its tiles is raised, and what they blend follows the last opaque quad in the same
+    /// order (E-PASS-3). A raised tile of one group and a tile of a later group are not ordered by depth. An
+    /// empty list, or empty layers, take no step of any of this.
+    public var tileLayers: [TileLayer.Snapshot]
     /// Where the world is on screen (E-CAM-1). `nil` is a frame in target pixels: nothing of it goes through a
     /// camera. With one, the frame's tiles, quads and sprites are in world units and are drawn at
     /// `(translation + world * scale) * pixelsPerPoint`; a sprite in `Sprite.Space.screen` is in view points.
@@ -556,7 +565,7 @@ public struct FrameDescription: Sendable, Hashable {
 
     public init(
         clearColor: RGBA8 = .clear, quads: [Quad] = [], sprites: [Sprite] = [], projection: GridProjection? = nil,
-        tiles: [Tile] = [], camera: Camera? = nil
+        tiles: [Tile] = [], tileLayers: [TileLayer.Snapshot] = [], camera: Camera? = nil
     ) {
         self.camera = camera
         self.clearColor = clearColor
@@ -564,6 +573,7 @@ public struct FrameDescription: Sendable, Hashable {
         self.sprites = sprites
         self.projection = projection
         self.tiles = tiles
+        self.tileLayers = tileLayers
     }
 }
 
@@ -629,6 +639,18 @@ public struct RenderOptions: Sendable, Hashable {
         /// share them bit for bit (E-TILE-2, D7). Off only in the controls of the tile tests, where each tile
         /// snaps its own anchor and its own edges to whole pixels, as a tile map of rectangles does.
         var sharedTileVertices = true
+        /// A retained layer walks only the tiles whose padded box meets the target (E-LAYER-4). Off only in that
+        /// test's reference, the draw-everything frame, where every tile of every layer is walked.
+        var layerCulling = true
+        /// Culling raises a layer's tile boxes by the layer's highest level along `k` (E-LAYER-4). Off only in
+        /// that test's control, where raised tops whose ground is off the target are dropped.
+        var layerElevationPadding = true
+        /// A layer tile's lattice point is its chunk's origin plus its cell (E-LAYER-1). Off only in that test's
+        /// control, where every chunk's tiles are placed as the first chunk's.
+        var chunkOrigin = true
+        /// Under a camera a vertex is mapped in `Double` and narrowed once (E-LAYER-6). Off only in that test's
+        /// control, where the world point is narrowed first and the camera's map is done in `Float`.
+        var cameraInDouble = true
         /// In a capture, draw `i` writes the id of draw `i + idShift` (E-RPT-8). Not 0 only in the control of
         /// "the id map names the drawable the image shows": every id stays in the legend, on the wrong pixels.
         var idShift = 0

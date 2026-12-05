@@ -15,7 +15,7 @@ extension ReportFixtures {
         let list = try DrawList(frame: frame, target: target, options: options, textures: library)
         // A frame with a substitute or a NaN is still described; its scene hash is of what can be written.
         let scene = FrameReport.Scene(name: "fixture", view: "main", source: .catalogue, time: time, target: target, sha256: "0")
-        return FrameReport(scene: scene, intended: IntendedReport(list, target: target))
+        return FrameReport(scene: scene, intended: try IntendedReport(list, target: target))
     }
 
     /// The frame of a catalogue scene as the tool holds it: described with no device, drawn with one. `renderer`

@@ -283,8 +283,10 @@ public struct IntendedReport: Sendable, Equatable {
         self.batches = batches
     }
 
-    /// The intended half of a frame drawn into a target of this size.
-    package init(_ list: DrawList, target: RenderTarget) {
+    /// The intended half of a frame drawn into a target of this size. Throws `layersNotDescribed` for a list with
+    /// a visible tile of a retained layer: a drawable is named by its place in the description, which such a tile
+    /// has none of, until a later version of the report says layer tiles (HE-25).
+    package init(_ list: DrawList, target: RenderTarget) throws(EngineError) {
         var drawables = [Drawable]()
         for (place, drawable) in list.drawables.enumerated() {
             let layers = drawable.layers.map { layer -> Layer in
@@ -310,12 +312,13 @@ public struct IntendedReport: Sendable, Equatable {
                     kind: layer.kind, intensity: layer.intensity, fill: layer.fill, pose: layer.pose, reason: reason,
                     substitute: substitute, draw: draw)
             }
-            let id: String =
-                switch drawable.source {
-                case .quad(let index): "quad:\(index)"
-                case .sprite(let index): "sprite:\(index)"
-                case .tile(let index): "tile:\(index)"
-                }
+            let id: String
+            switch drawable.source {
+            case .quad(let index): id = "quad:\(index)"
+            case .sprite(let index): id = "sprite:\(index)"
+            case .tile(let index): id = "tile:\(index)"
+            case .layerTile: throw .layersNotDescribed
+            }
             let bounds = Bounds(of: layers.compactMap { $0.draw?.quad }.flatMap { $0 })
             drawables.append(Drawable(
                 id: id, mapId: place + 1, order: drawable.order, rect: drawable.rect, canvas: drawable.canvas,

@@ -21,7 +21,10 @@ inverse, one snapping rule and sprites in screen space. Since HE-23 the ground h
 integer level and cliff-face art, and a terraced map is drawn far to near without a seam. Since HE-131 a macOS
 shell hosts the frame loop in `HearthHost.HostView`, a library beside the engine; the engine still owns no view.
 Since HE-24 a sprite may carry a sort box in grid units (D14): within its band it is drawn after every boxed sprite
-its box is in front of, the key orders the rest, and cycles are broken deterministically and reported.
+its box is in front of, the key orders the rest, and cycles are broken deterministically and reported. Since HE-25
+the ground may also be retained tile layers (D16): edited by region in sparse chunks, pinned by each frame as an
+immutable snapshot, culled against the camera padded for elevation, and drawn as the same tiles loose would be;
+`GridProjection.minimumScale` is the zoom a visible-tile budget allows.
 
 ## Invariants
 
@@ -135,7 +138,11 @@ The engine imports nothing of the harness or the host view. Inside `HearthEngine
   nothing: `GridPoint.h` was placed along `k` since HE-22. **Not built:** the crossfade target and the
   overlay lie on the lifted top and are still blended after every ground (E-PASS-3), so on a tile that a
   nearer raised tile hides they show through it; every face of every cliff is drawn, hidden or not, since
-  a loose tile does not know its neighbours (a retained layer does, #25); and **raised tiles occlude tiles
+  a loose tile does not know its neighbours (a retained layer could and does not: leaving a face out in the
+  chunk would make an edit at a chunk's edge rebuild its neighbour too, against E-LAYER-2, so it would be done
+  per frame from the snapshot); the groups of a frame's ground (each retained layer, then the loose tiles,
+  HE-25) are each far to near in itself and drawn one after the other, so a raised tile of one group is not
+  hidden by a nearer tile of an earlier group; and **raised tiles occlude tiles
   only.** Every quad and every sprite is planned after every tile (`FramePlan.init`: the grounds, the quads,
   what the tiles blend, then "Sprites after every quad"), so a quad or a sprite that stands behind a nearer
   raised tile is drawn over that tile's cliff and top. `GridPoint.h` places a sprite on a terrace; nothing
@@ -301,7 +308,9 @@ The engine imports nothing of the harness or the host view. Inside `HearthEngine
   reads back the bytes it was given.
 - **`SceneFile`** (`SceneFile.swift`, `SceneJSON.swift`): the scene file of D18. A scene is a list of tile layers
   and a list of views (D24); a view is a name, a `RenderTarget` and a `FrameDescription`. Versions 1 to 10 name their
-  layers and hold nothing else of them; their content is D16's (#25) and comes as a later version. The bytes are UTF-8
+  layers and hold nothing else of them; their content is D16's (#25) and comes as a later version. Until then a
+  frame with `tileLayers` is refused on encode (`invalidSceneFile` at `views[n].frame.tileLayers`, HE-25), never
+  written without them. The bytes are UTF-8
   JSON with one spelling (E-SER-3): keys sorted by UTF-8 bytes, two-space indent, a container that is empty or holds
   only scalars on one line, `Float` as Swift's shortest round-trip decimal without a trailing `.0` (and a `Double`,
   which no scene holds but a frame report does, likewise through `SceneJSON.double`, never narrowed). `SceneJSON`,
@@ -377,6 +386,28 @@ The engine imports nothing of the harness or the host view. Inside `HearthEngine
   What the tiles blend follows in the same order. `drawCount(of:cliffEdges:)` is what a tile reserves, so a
   terraced map still allocates per frame; the outcomes of a tile's faces lie between its ground's and its
   blended layers' in the trace, by the tile's index whatever the draw order.
+  **Retained layers** (HE-25, D16, E-LAYER-1, -4, -6). `FrameDescription.tileLayers` names pinned
+  `TileLayer.Snapshot`s; the plan reads them once, in `gatherLayerTiles`, and from then on a layer's visible tiles
+  are tiles of the one tile walk: `layerTiles` (layer by layer, `layerEnds` where each ends) are the walk's first
+  places and the loose tiles follow them, each place through the same check, `corners`, `appendCliff` and
+  `appendTileLayers`, so a layer's pixels are those of the same tiles loose by construction. A refusal of a
+  layer tile is `invalidLayerTile(layer:at:)` (`refusal`); a layer on a frame without a usable projection names
+  its first tile row by row. A layer is walked by `FramePlan.walk`: the rows and runs of
+  `GridProjection.eachVisibleRow` over the target's rectangle in the world (`Camera.visibleWorld` of the target in
+  points, or the target itself without a camera), each tile's box raised by the snapshot's `maxLevel`, within the
+  rows and columns the layer's chunks span; per run one table lookup per chunk it crosses and one cell read per
+  tile, so a chunk no visible row reaches is never looked up and a frame costs what it shows, whatever the map's
+  size. The tiles are counted in a first pass and the array made once (`plan.allocations_layer_frame_more_visible_tiles`
+  is 0). The groups are ordered each in itself by `tileOrder(layers:ends:raised:loose:on:)`: a layer far to near
+  when it holds a raised tile anywhere (`maxLevel > 0`), visible or not, so culling only filters the whole
+  layer's order and a camera never changes the order of what it keeps (E-LAYER-4); the loose tiles once one of
+  them is raised, as before. Grounds go layer by layer in list order, then the loose tiles; what they blend
+  follows the last opaque quad in the same order (E-PASS-3). A recorded plan traces each visible layer tile
+  (`Trace.layerTiles`: its layer, the tile and its outcomes, in walk order); the frame path builds no such array.
+  Controls: `layerCulling` off walks every tile (E-LAYER-4's draw-everything reference), `layerElevationPadding`
+  off culls against the ground's box (its control), `chunkOrigin` off places every chunk's tiles at the first
+  chunk (E-LAYER-1's), `cameraInDouble` off maps a vertex in `Float` from a world point narrowed first
+  (E-LAYER-6's, through `corners(...precise:)`).
   `sortCycles` (HE-24) holds the cycles the box sort broke, for the frame loop to report; `RenderOptions.Controls.boxSort`,
   off, ignores every box (E-SORT-3's control).
   `sprites` holds one `SpriteSpan` per sprite in draw order (its index in the description and the range of its
@@ -429,7 +460,8 @@ The engine imports nothing of the harness or the host view. Inside `HearthEngine
   decide it. No frame path records: the outcome is a plain value the walk writes either way, and the arrays exist
   only when asked for, so E-BATCH-6's allocation and lookup probes did not move.
 - **`DrawList.swift`** (HE-27, `package`): D17's draw list as a `Sendable`, `Hashable` value, read from a recorded
-  plan beside its description: `drawables` (tiles in the order given, then quads in the order given, then sprites
+  plan beside its description: `drawables` (the retained layers' visible tiles in walk order, each
+  `Source.layerTile(layer:at:)`, HE-25; then the loose tiles in the order given, then quads in the order given, then sprites
   in draw order, each with what the description says of it and its layers' outcomes; a tile is said in a
   sprite's terms: `grid` its lattice point, `rect` the outline's box from there, `mode` its dim and
   desaturation, its layers the ground, the faces of its cliff from the top down (HE-23), the crossfade target at its progress and the overlay; `grid.h` is its level), `draws` (the four corners that are rasterised, blend,
@@ -789,7 +821,9 @@ Inside `HearthHarness`:
   engine's `DrawList` with each drawable named (`tile:0`, `quad:3`, `sprite:5`; the tile's id form came with HE-7
   and added no field, so no version), numbered for the id map (`mapId`, its place
   in draw order plus 1, so the legend is complete by construction), bounded and marked culled (no area, nothing
-  drawn, off the target: the engine culls nothing yet). `grid` is the sprite's grid point as the description
+  drawn, off the target: the engine culls no loose content). A visible tile of a retained layer has no place in
+  the description to be named by, so `IntendedReport(_:target:)` throws `layersNotDescribed` for a draw list
+  that holds one (HE-25), until a report version says layer tiles and the layers' culling. `grid` is the sprite's grid point as the description
   holds it (`DrawList.Drawable.grid`), `null` for a quad and a sprite in world points; `rect` is the
   description's too, relative to that point, while `bounds` and each draw's quad are where it lands. `sortBox`
   is the sprite's box as the description holds it (`DrawList.Drawable.box`, relative to `grid`), `null` without
@@ -863,6 +897,8 @@ Inside `HearthHarness`:
   `FrameDescription.sprites`: an ordered list of `Sprite`, drawn after every quad.
   `FrameDescription.projection` (`GridProjection?`): the grid its tiles lie on and its sprites may stand on.
   `FrameDescription.tiles`: the ground, a list of `Tile`, drawn under every quad and sprite.
+  `FrameDescription.tileLayers` (`[TileLayer.Snapshot]`, HE-25): retained layers, culled and drawn as their tiles
+  loose would be, layer by layer before the loose tiles.
 - `Tile` (`at`, `fill`, `crossfade` of `Tile.Crossfade` (`to`, `progress`), `overlay`, `desaturate`, `dim`,
   `level`, `cliff`; `Tile.maximumLevel`): one tile of the frame's projection, drawn as its outline, lifted by
   its level, with the facing sides of its prism in its cliff's art. `progress`, `desaturate` and `dim` clamp to
@@ -1012,14 +1048,18 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   is never a node of the sort. A sprite too large for one box (a fence around a yard) is slices, each a sprite
   with its own part and box (E-RIG-4), and the cure for a reported cycle.
 - **Tiles** (HE-7): where a tile is drawn is `FramePlan.corners(of:on:)` and nowhere else, and what its layers
-  output is `FramePlan.shading(of:)`. A retained layer (#25) must give the pixels of the same tiles submitted
-  loose (E-LAYER-1), so it emits its draws through those two; culling hands it `visibleTiles`. A tile's height
-  (HE-23) is a field of `Tile` and a term of the corner function, with each cliff face a draw of its own: a
-  layer of raised tiles emits its chunks in `FramePlan.tileOrder` and its faces as `appendCliff` walks them,
-  and, knowing each tile's neighbours, may leave out the faces a neighbour of the same or a greater level
-  hides (the pixels are the same: they are painted over). Culling such a layer pads by its highest level
-  (`GridPadding.maxHeight`); picking (#26, E-PICK-3) answers with the last tile of `tileOrder` whose prism
-  holds the point. Blended tile layers under a nearer raised tile are the open end (*Not built*, above):
+  output is `FramePlan.shading(of:)`. A retained layer (HE-25) gives the pixels of the same tiles submitted
+  loose (E-LAYER-1) because its visible tiles are places of the one tile walk, through those two; culling hands
+  it `eachVisibleRow`, padded by its highest level (`GridPadding.maxHeight`). A tile's height (HE-23) is a field
+  of `Tile` and a term of the corner function, with each cliff face a draw of its own; a layer of raised tiles is
+  ordered by `tileOrder` and its faces drawn as `appendCliff` walks them. Leaving out the faces a neighbour of
+  the same or a greater level hides (the pixels are the same: they are painted over) is open: per chunk it
+  would tie an edit to the next chunk (E-LAYER-2), per frame it would read the snapshot's neighbours. A chunk
+  provider (streaming) fills chunks by `ChunkAddress` behind the same `Snapshot`; a level of detail takes over
+  below `GridProjection.minimumScale`; a per-tile colour (#42) is a field of `Tile` and of `TileLook`, and a
+  highlight layer a second entry of `tileLayers`. Picking (#26, E-PICK-3, D17) reads the draw list, which lists a
+  frame's visible layer tiles as `.layerTile(layer:at:)`, and answers with the last drawable in draw order whose
+  prism holds the point. Blended tile layers under a nearer raised tile are the open end (*Not built*, above):
   drawing them right means interleaving them with nearer grounds, which is a change of E-PASS-3's order and
   of the batch count, or a depth attachment. Quads and sprites are the same open end, wider: they are drawn
   after every tile and no raised tile hides one that stands behind it. Whatever puts something on a terraced
@@ -1041,8 +1081,9 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   projection's three vectors (`BoxSort.View`: the view direction of `depth(of:)` and the screen functionals) inside
   `SpriteOrder.sorted`, and orders boxes among boxes: a box stands on a raised tile through `GridPoint.h`, and is
   not hidden by a nearer raised tile (*Elevation*, Not built). Screen-space bucketing (D14, deferred) partitions
-  the boxes by their `BoxSort.Rect` before the pair loop and changes nothing else; tile layers (#25) draw `tileOutline` over
-  `visibleTiles` of a camera's `WorldRect`; picking (#26) is `gridPoint(at:height:)`. A tile that is not a
+  the boxes by their `BoxSort.Rect` before the pair loop and changes nothing else; retained tile layers (HE-25)
+  walk `eachVisibleRow` of a camera's `WorldRect` and a host's minimum zoom is `minimumScale`; picking (#26) is
+  `gridPoint(at:height:)`. A tile that is not a
   parallelogram is another `outline` (and, for hex, a finer lattice); the camera (HE-8) hands `visibleTiles`
   its rectangle as `visibleWorld(width:height:)`. The three test projections are the harness's
   `CorpusProjection.grid`, half a tile height per height unit.
@@ -1054,9 +1095,10 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   called from `FramePlan` and nowhere else; a rotation or a second axis scale would be a term of those two and
   of `matrix`. A zoom range, a pan clamp, inertia and an eased recentre are the host's, which writes the camera
   it wants into each frame; `settled()` is what it eases to. A rule that must round is a caller of
-  `Camera.whole`, so the camera and the sprites cannot come to disagree. Retained layers (#25) cull against
-  `visibleWorld`; chunk-relative coordinates (E-LAYER-6) keep positions in `Double` up to the one map, as a
-  grid sprite does. A screen-space layer that is not a sprite (a full-screen grade, a vignette in the final
+  `Camera.whole`, so the camera and the sprites cannot come to disagree. Retained layers (HE-25) cull against
+  `visibleWorld` of the target in points; chunk-relative storage (E-LAYER-6) keeps a tile's point an `Int`
+  until the one sum and the map in `Double`, narrowed once, so a tile at (4095, 4095) lands where it would at
+  (0, 0), as a grid sprite does. A host clamps its zoom to `GridProjection.minimumScale` (E-LAYER-7). A screen-space layer that is not a sprite (a full-screen grade, a vignette in the final
   stage) belongs to the final stage (#11), which no camera reaches. No catalogue scene has a camera yet, and
   the frame report does not say a frame's camera or a sprite's space: its `rect` is the description's and its
   draws are where things land.
@@ -1120,7 +1162,7 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   ticket that changes the two places above, `RGBA8.premultiplied()`, the harness's composite and un-premultiply,
   `MipChain`, and the goldens and stored references that pin them.
 - **The frame report**: a field is a version. What the engine does not have yet is absent (a consumer's id and
-  hit shape, #26; tween state, #10; a culling decision, #25): the ticket that adds the value adds the next
+  hit shape, #26; tween state, #10): the ticket that adds the value adds the next
   `FrameReport.version`, a schema file beside the others, and a reader that still reads the earlier ones, as
   HE-22 did for `grid` (version 2) and HE-24 for `sortBox` (version 3, which version 2 held as `null`):
   `FrameReportCodec.decode(_:version:)` branches where the versions differ, and `ReportSchema.data(version:)`
@@ -1128,7 +1170,9 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   boxes reads `sortBox` and the frame's projection. Intent statements and the receipt joined at `verify` (HE-28): a new kind of statement is a case of
   `IntentStatement` with its sentence and its rule, read from the report alone; statements in a scene file are a
   later scene-file version that spells those cases, and until then only catalogue scenes carry them. A receipt
-  field is a `Receipt.version`. Picking (#26) queries `DrawList` and
+  field is a `Receipt.version`. Retained layers (HE-25) are the open case: their visible tiles are in the
+  `DrawList` (`.layerTile(layer:at:)`) and the report refuses a list with one (`layersNotDescribed`) until a
+  version names them (`layer:<n>:<i>,<j>` or a field) and says the layers' culling. Picking (#26) queries `DrawList` and
   uses the id image as its oracle; the Simulator's draw-list comparison (E-SIM-1) compares `intendedBytes()`. A
   new harness command is a case of `ToolArguments.Command` and of `HarnessTool.perform`, as `vendor` is (HE-35).
 - **The art tier**: a new kit version is a new `KIT_VERSION` and new hashes in `sources.json`, then
@@ -1142,4 +1186,6 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   decoding (E-SER-2). A new version does not change what an earlier file's colour bytes mean: they are read as
   written and mean what an `RGBA8` means today (D18 amendment), and `Fixtures/scene-v1-blend.json` pins that
   rendering (E-SER-4). The harness tool, the viewer and hot reload (D19, D20, D22) open scenes with
-  `SceneFile(data:)`.
+  `SceneFile(data:)`. `FrameDescription.tileLayers` (HE-25) is such a field not yet written: version 10 refuses a
+  frame that has it. Its version would write each `SceneTileLayer`'s tiles (by chunk, or as the tile list) and a
+  frame's layers by name, and read them into a `TileLayer` per name.

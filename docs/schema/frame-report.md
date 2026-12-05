@@ -118,3 +118,9 @@ Tiles (HE-7) added the id form `tile:<index>` and no field, so no version: a fra
 the drawables it did (`scene.sha256` follows the scene file's version, as it always has), and a tile's entry is
 read by the reader of version 2 as it stands. Elevation (HE-23) added none either: a tile's level is the `h` of
 its `grid` point and a cliff's faces are layers.
+
+Retained tile layers (HE-25) are not reported yet. A visible tile of a layer has no place in the description, so
+no `id` of this version names it, and the report would also have to say which of the layer's tiles were culled.
+Building the intended half of a frame with one is refused (`EngineError.layersNotDescribed`, through `HarnessError`
+`engine` in the tool); a scene file cannot hold such a frame either. The version that adds them adds the id form
+and the culling.

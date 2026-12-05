@@ -16,7 +16,7 @@ import Testing
         intended other: IntendedReport? = nil
     ) throws -> (report: FrameReport, capture: FrameCapture) {
         let capture = try renderer.capture(frame, target: target, options: options)
-        let intended = other ?? IntendedReport(capture.drawList, target: target)
+        let intended = try other ?? IntendedReport(capture.drawList, target: target)
         let scene = FrameReport.Scene(name: "gpu", view: "main", source: .catalogue, time: 0, target: target, sha256: "0")
         let observed = try ObservedReport.measure(
             scene: scene, intended: intended, idImage: capture.idImage, image: capture.image, gpu: renderer.deviceName,
@@ -119,7 +119,7 @@ import Testing
         // The intended half of the frame with one sprite moved by 3 px, against what the original drew.
         var moved = Self.opaque()
         moved[1].rect.x += 3
-        let other = IntendedReport(try DrawList(frame: Self.frame(moved), target: Self.target, textures: renderer.textures), target: Self.target)
+        let other = try IntendedReport(try DrawList(frame: Self.frame(moved), target: Self.target, textures: renderer.textures), target: Self.target)
         let report = try Self.observe(renderer, Self.frame(Self.opaque()), intended: other).report
         #expect(report.disagreements() == ["sprite:1"])
         // And the same check passes on the frame's own intended half: it is the 3 px that it sees.
@@ -176,7 +176,7 @@ import Testing
     @Test(.requiresGPU) func `E-RPT-5 control the id map of the frame without A reports nothing hidden`() async throws {
         let renderer = try await HarnessGPU.makeCapturingRenderer()
         // The same intended half, B and A, measured against what the frame without A drew.
-        let intended = IntendedReport(try DrawList(frame: Self.frame(Self.quarter()), target: Self.target, textures: renderer.textures), target: Self.target)
+        let intended = try IntendedReport(try DrawList(frame: Self.frame(Self.quarter()), target: Self.target, textures: renderer.textures), target: Self.target)
         let without = try Self.observe(renderer, Self.frame([Self.quarter()[0]]), intended: intended).report
         let hidden = try #require(without.observed?.drawables[0].hidden)
         #expect(hidden == 0 && !(abs(hidden - 0.25) <= 0.01))

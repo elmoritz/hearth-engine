@@ -150,7 +150,8 @@ struct FramePlan {
     /// point `(i, j, level)`, lifted along the projection's `k` inside the same transform (E-ELEV-1): tiles of
     /// one level share their vertices as flat ones do, and level 0 is the flat tile bit for bit (E-ELEV-3).
     static func corners(
-        of tile: LatticePoint, on projection: GridProjection, level: Int = 0, shared: Bool = true, camera: Camera? = nil
+        of tile: LatticePoint, on projection: GridProjection, level: Int = 0, shared: Bool = true, camera: Camera? = nil,
+        precise: Bool = true
     ) -> Corners {
         func vertex(_ index: Int) -> SIMD2<Float> {
             let offset = projection.outline[index]
@@ -162,6 +163,13 @@ struct FramePlan {
                 world = WorldPoint(x: anchor.x.rounded() + x.rounded(), y: anchor.y.rounded() + y.rounded())
             }
             guard let camera else { return SIMD2(Float(world.x), Float(world.y)) }
+            guard precise else {
+                // E-LAYER-6's control: the world point narrowed first and the camera's map in Float.
+                let scale = Float(camera.scale), display = Float(camera.pixelsPerPoint)
+                return SIMD2(
+                    (Float(camera.translation.x) + Float(world.x) * scale) * display,
+                    (Float(camera.translation.y) + Float(world.y) * scale) * display)
+            }
             let pixel = camera.pixel(of: world)
             return SIMD2(Float(pixel.x), Float(pixel.y))
         }
@@ -177,10 +185,42 @@ struct FramePlan {
     /// depth, then index, is a strict total order, so the frame's own sort orders it without a buffer whose
     /// number grows with the map (`SpriteOrder.sort`, E-BATCH-6).
     static func tileOrder(of tiles: [Tile], on projection: GridProjection) -> [Int]? {
-        guard tiles.contains(where: { $0.level != 0 }) else { return nil }
-        let depths = tiles.map { projection.depth(of: GridPoint(i: Double($0.at.i), j: Double($0.at.j))) }
-        var order = Array(tiles.indices)
-        SpriteOrder.sort(&order) { depths[$0] != depths[$1] ? depths[$0] < depths[$1] : $0 < $1 }
+        tileOrder(layers: [], ends: [], raised: [], loose: tiles, on: projection)
+    }
+
+    /// The order of a frame's walk over its layers' visible tiles (`layers`, layer by layer, each ending at its
+    /// entry of `ends`) and then its loose tiles: each group in its own order, and the groups in turn
+    /// (E-LAYER-1, D24). A layer is far to near when `raised` says it holds a raised tile anywhere, visible or
+    /// not, so that culling only filters the order of the whole layer (E-LAYER-4); the loose tiles once one of
+    /// them is raised. Otherwise a group is as walked or as given. Places are counted over the layers' tiles and
+    /// then the loose ones. Nil when no group is ordered. Per frame: the order, the depths and one array per
+    /// ordered group, never one per tile.
+    static func tileOrder(
+        layers: [Tile], ends: [Int], raised: [Bool], loose: [Tile], on projection: GridProjection
+    ) -> [Int]? {
+        let total = layers.count + loose.count
+        func tile(_ place: Int) -> Tile {
+            place < layers.count ? layers[place] : loose[place - layers.count]
+        }
+        var order: [Int]?
+        var depths = [Double]()
+        var start = 0
+        for (group, end) in (ends + [total]).enumerated() {
+            defer { start = end }
+            // A layer's group is `raised`'s to decide; the loose tiles' (the group after the last end) their own.
+            let ordered = group < ends.count && group < raised.count ? raised[group] : (start..<end).contains { tile($0).level != 0 }
+            guard ordered else { continue }
+            if order == nil {
+                order = Array(0..<total)
+                depths = (0..<total).map { place in
+                    let at = tile(place).at
+                    return projection.depth(of: GridPoint(i: Double(at.i), j: Double(at.j)))
+                }
+            }
+            var group = Array(start..<end)
+            SpriteOrder.sort(&group) { depths[$0] != depths[$1] ? depths[$0] < depths[$1] : $0 < $1 }
+            order?.replaceSubrange(start..<end, with: group)
+        }
         return order
     }
 
@@ -359,10 +399,27 @@ struct FramePlan {
         /// ground, then the faces of its cliff from the top down (E-ELEV-2), then the crossfade target and the
         /// overlay of a tile that has them.
         var tiles: [[Outcome]] = []
+
+        /// A visible tile of a retained layer: the layer's place in `FrameDescription.tileLayers`, the tile as the
+        /// walk read it, and its outcomes as a loose tile's.
+        struct LayerTile: Equatable {
+            var layer: Int
+            var tile: Tile
+            var outcomes: [Outcome] = []
+        }
+
+        /// The visible tiles of the frame's layers in walk order (layer by layer, rows ascending, `i` ascending),
+        /// whatever order they are drawn in; a culled tile has none (E-LAYER-4).
+        var layerTiles: [LayerTile] = []
     }
 
     /// The recording, for a plan built with `recording: true`.
     private(set) var trace: Trace?
+    /// The visible tiles of the frame's layers, layer by layer in walk order: the first places of the tile walk,
+    /// the loose tiles following them. Empty for a frame without a layer tile.
+    private var layerTiles: [Tile] = []
+    /// Where each layer's tiles end in `layerTiles`, one per entry of `FrameDescription.tileLayers`.
+    private var layerEnds: [Int] = []
     /// What the fill being planned turned into. Plain values, written whether or not a trace is kept: no branch
     /// and no allocation on the frame path.
     private var outcome = Trace.Outcome.absent(.noArea)
@@ -395,22 +452,36 @@ struct FramePlan {
         for sprite in frame.sprites {
             capacity += sprite.stack.count + sprite.inserts.count
         }
+        // The visible tiles of the frame's retained layers, layer by layer (D16, E-LAYER-4): read from each
+        // pinned snapshot here, once, and from then on walked as loose tiles are. A frame without a layer tile
+        // takes no step of this.
+        if let first = frame.tileLayers.firstIndex(where: { $0.tileCount > 0 }) {
+            try gatherLayerTiles(frame, target: target, first: first, options)
+        }
+        let walked = layerTiles.count + frame.tiles.count
         // Which sides of a raised tile face the viewer is the projection's, found once (E-ELEV-2). A frame
         // without a cliff to draw asks nothing.
         var cliffEdges = [Int]()
-        if let projection = frame.projection, frame.tiles.contains(where: { $0.cliffSteps > 0 }) {
+        if let projection = frame.projection,
+            frame.tiles.contains(where: { $0.cliffSteps > 0 }) || layerTiles.contains(where: { $0.cliffSteps > 0 })
+        {
             cliffEdges = projection.cliffEdges
+        }
+        for tile in layerTiles {
+            capacity += FramePlan.drawCount(of: tile, cliffEdges: cliffEdges.count)
         }
         for tile in frame.tiles {
             capacity += FramePlan.drawCount(of: tile, cliffEdges: cliffEdges.count)
         }
         draws.reserveCapacity(capacity)
         places.reserveCapacity(capacity)
-        // The ground first: every tile's opaque fill, in the order given, each on the four vertices of its
-        // outline (E-TILE-1). A frame without tiles takes no step of this.
+        // The ground first: every tile's opaque fill, the layers' visible tiles and then the loose ones in the
+        // order given, each on the four vertices of its outline (E-TILE-1, E-LAYER-1). A frame without tiles
+        // takes no step of this.
         var tileCorners = [Corners]()
         var tileOrder: [Int]?
-        if !frame.tiles.isEmpty {
+        if walked > 0 {
+            // A layer tile is here only once its layer passed these (`gatherLayerTiles`): what fails is loose.
             guard let projection = frame.projection else { throw .invalidTile(index: 0, .withoutProjection) }
             guard projection.outline.count == 4 else {
                 throw .invalidTile(index: 0, .outlineNotQuadrilateral(vertices: projection.outline.count))
@@ -420,28 +491,37 @@ struct FramePlan {
             guard projection.outlineTurnsOneWay else { throw .invalidTile(index: 0, .outlineNotConvex) }
             // Once a tile is raised the tiles are drawn far to near, each one's top and cliff together, so that
             // a nearer tile covers the cliff of the one behind it (E-ELEV-2). Tiles all on the ground keep
-            // the order given and take no step of this (E-ELEV-3). A tile is checked as it is drawn, so of
-            // several faulty tiles the first drawn is the one named (`EngineError.invalidTile`).
-            tileOrder = FramePlan.tileOrder(of: frame.tiles, on: projection)
-            tileCorners = [Corners](repeating: .zero, count: frame.tiles.count)
+            // the order given and take no step of this (E-ELEV-3). Each layer and the loose tiles are ordered
+            // each in itself (E-LAYER-1), a layer by whether it holds a raised tile anywhere, so that what a
+            // camera culls never changes the order of what it keeps (E-LAYER-4). A tile is checked as it is
+            // drawn, so of several faulty tiles the
+            // first drawn is the one named (`EngineError.invalidTile`, `.invalidLayerTile`).
+            tileOrder = FramePlan.tileOrder(
+                layers: layerTiles, ends: layerEnds, raised: frame.tileLayers.map { $0.maxLevel > 0 }, loose: frame.tiles,
+                on: projection)
+            tileCorners = [Corners](repeating: .zero, count: walked)
             trace?.tiles = [[Trace.Outcome]](repeating: [], count: frame.tiles.count)
-            for position in frame.tiles.indices {
+            if trace != nil {
+                let traced = layerTiles.indices.map { Trace.LayerTile(layer: layer(of: $0), tile: layerTiles[$0]) }
+                trace?.layerTiles = traced
+            }
+            for position in 0..<walked {
                 let index = tileOrder?[position] ?? position
-                let tile = frame.tiles[index]
+                let tile = index < layerTiles.count ? layerTiles[index] : frame.tiles[index - layerTiles.count]
                 do throws(TileFault) {
                     try tile.check()
                 } catch {
-                    throw .invalidTile(index: index, error)
+                    throw refusal(index, error)
                 }
                 let corners = FramePlan.corners(
                     of: tile.at, on: projection, level: tile.level, shared: options.controls.sharedTileVertices,
-                    camera: frame.camera)
+                    camera: frame.camera, precise: options.controls.cameraInDouble)
                 // Finite numbers can still project past the largest Float, or further apart than it.
-                guard corners.isFinite else { throw .invalidTile(index: index, .positionNotFinite) }
+                guard corners.isFinite else { throw refusal(index, .positionNotFinite) }
                 tileCorners[index] = corners
                 let style = Style(blend: .opaque, shading: FramePlan.shading(of: tile), corners: corners, tile: index)
                 try append(tile.fill, corners.box, style, options)
-                trace?.tiles[index].append(outcome)
+                record(tile: index)
                 if let cliff = tile.cliff {
                     try appendCliff(cliff, of: tile, at: index, under: corners, on: projection, cliffEdges, frame.camera, options)
                 }
@@ -449,7 +529,7 @@ struct FramePlan {
         }
         // What the tiles blend over their ground follows the last opaque quad, so that every opaque draw of the
         // frame still comes before every blended one (E-PASS-3).
-        var tileLayersPending = !frame.tiles.isEmpty
+        var tileLayersPending = walked > 0
         var blended = false
         for (index, quad) in frame.quads.enumerated() {
             // A quad is in the world: under a camera its rectangle is mapped once, here (E-CAM-3). What is not
@@ -465,7 +545,7 @@ struct FramePlan {
             blended = blended || quad.blend != .opaque
             if blended && tileLayersPending {
                 tileLayersPending = false
-                try appendTileLayers(frame.tiles, tileCorners, tileOrder, options)
+                try appendTileLayers(frame.tiles, walked, tileCorners, tileOrder, options)
             }
             guard rect.width > 0, rect.height > 0 else {
                 mark(quad.fill)
@@ -476,7 +556,7 @@ struct FramePlan {
             trace?.quads.append(outcome)
         }
         if tileLayersPending {
-            try appendTileLayers(frame.tiles, tileCorners, tileOrder, options)
+            try appendTileLayers(frame.tiles, walked, tileCorners, tileOrder, options)
         }
         // Sprites after every quad, each one's layers bottom first, all through the one blend state: a glow is
         // the same pipeline writing alpha 0 (E-BLEND-2).
@@ -655,8 +735,8 @@ struct FramePlan {
 
     /// How a fill is written, whatever it turns out to draw: its blend and its shading, and for a sprite's layer
     /// where its rest rectangle goes and which cell of its texture it shows. A quad has neither. A tile's fill
-    /// has the tile's four corners, which it is drawn on in place of its rectangle's, and the tile's index to
-    /// name when the fill is refused.
+    /// has the tile's four corners, which it is drawn on in place of its rectangle's, and the tile's place in the
+    /// walk (`refusal`) to name when the fill is refused.
     private struct Style {
         var blend: Quad.Blend
         var shading: Shading
@@ -688,12 +768,13 @@ struct FramePlan {
         var upper = top
         for level in stride(from: tile.level - 1, through: 0, by: -1) {
             let lower = FramePlan.corners(
-                of: tile.at, on: projection, level: level, shared: options.controls.sharedTileVertices, camera: camera)
+                of: tile.at, on: projection, level: level, shared: options.controls.sharedTileVertices, camera: camera,
+                precise: options.controls.cameraInDouble)
             let slab = upper.box(with: lower)
             // The box holds every vertex of both levels, so its extent is finite exactly when they all are and
             // none lies further from another than the largest Float.
             guard slab.width.isFinite, slab.height.isFinite else {
-                throw .invalidTile(index: index, .positionNotFinite)
+                throw refusal(index, .positionNotFinite)
             }
             style.slab = slab
             for edge in edges {
@@ -701,21 +782,122 @@ struct FramePlan {
                     first: upper.vertex(edge), second: upper.vertex(edge + 1), third: lower.vertex(edge + 1),
                     fourth: lower.vertex(edge))
                 try append(cliff, slab, style, options)
-                trace?.tiles[index].append(outcome)
+                record(tile: index)
             }
             upper = lower
         }
     }
 
+    /// The visible tiles of the frame's layers, read into `layerTiles` layer by layer, with where each layer's
+    /// end in `layerEnds` (E-LAYER-1, -4). `first` is the first layer that holds a tile: a frame without a usable
+    /// projection is refused naming its first tile row by row. A layer's tiles are walked row by row over the
+    /// runs `GridProjection.eachVisibleRow` gives for the target's rectangle in the world (`Camera.visibleWorld`,
+    /// or the target itself without a camera), every tile's box raised by the layer's highest level along `k`,
+    /// within the rows and columns the layer's chunks span; a chunk no run reaches is never looked up. The
+    /// tiles are counted first, so the array is made once at its size: per frame, never per tile.
+    private mutating func gatherLayerTiles(
+        _ frame: FrameDescription, target: RenderTarget, first: Int, _ options: RenderOptions
+    ) throws(EngineError) {
+        let firstTile = frame.tileLayers[first].storage.first ?? LatticePoint(i: 0, j: 0)  // cov:allow - a layer with a tile has a first one
+        guard let projection = frame.projection else {
+            throw .invalidLayerTile(layer: first, at: firstTile, .withoutProjection)
+        }
+        guard projection.outline.count == 4 else {
+            throw .invalidLayerTile(layer: first, at: firstTile, .outlineNotQuadrilateral(vertices: projection.outline.count))
+        }
+        guard projection.outlineTurnsOneWay else { throw .invalidLayerTile(layer: first, at: firstTile, .outlineNotConvex) }
+        var rect: WorldRect?
+        if options.controls.layerCulling {
+            if let camera = frame.camera {
+                rect = camera.visibleWorld(
+                    width: Double(target.width) / camera.pixelsPerPoint, height: Double(target.height) / camera.pixelsPerPoint)
+            } else {
+                rect = WorldRect(minX: 0, minY: 0, maxX: Double(target.width), maxY: Double(target.height))
+            }
+        }
+        var count = 0
+        for snapshot in frame.tileLayers {
+            try FramePlan.walk(snapshot, on: projection, in: rect, options) { _ in count += 1 }
+        }
+        layerTiles.reserveCapacity(count)
+        layerEnds.reserveCapacity(frame.tileLayers.count)
+        for snapshot in frame.tileLayers {
+            try FramePlan.walk(snapshot, on: projection, in: rect, options) { layerTiles.append($0) }
+            layerEnds.append(layerTiles.count)
+        }
+    }
+
+    /// Calls `body` with every tile of `snapshot` whose box, raised by the snapshot's highest level, meets
+    /// `rect`, rows ascending and `i` ascending; with every tile of the snapshot for no `rect` (the
+    /// draw-everything reference of E-LAYER-4). A tile's lattice point is its chunk's origin plus its cell.
+    static func walk(
+        _ snapshot: TileLayer.Snapshot, on projection: GridProjection, in rect: WorldRect?, _ options: RenderOptions,
+        _ body: (Tile) -> Void
+    ) throws(EngineError) {
+        let storage = snapshot.storage
+        guard let span = storage.span else { return }
+        let shift = TileLayer.chunkShift
+        let last = TileLayer.chunkSide - 1
+        let placed = options.controls.chunkOrigin
+        func run(_ j: Int, _ run: ClosedRange<Int>) {
+            let row = j >> shift
+            let local = (j & last) << shift
+            for column in (run.lowerBound >> shift)...(run.upperBound >> shift) {
+                let address = ChunkAddress(i: column, j: row)
+                guard let chunk = storage.chunks[address] else { continue }
+                let origin = placed ? address.origin : LatticePoint(i: 0, j: 0)
+                let start = max(run.lowerBound, column << shift)
+                let end = min(run.upperBound, (column << shift) + last)
+                for i in start...end {
+                    if let tile = chunk.tile(local | (i & last), origin: origin) {
+                        body(tile)
+                    }
+                }
+            }
+        }
+        // The chunks lie inside the layer's bounds, so the rows and columns they span are where tiles can be.
+        guard let rect else {
+            for j in span.j {
+                run(j, span.i)
+            }
+            return
+        }
+        let padding = GridPadding(maxHeight: options.controls.layerElevationPadding ? Double(storage.maxLevel) : 0)
+        try projection.eachVisibleRow(in: rect, padding: padding, within: span, run)
+    }
+
+    /// The layer whose tiles hold place `place` of `layerTiles`.
+    private func layer(of place: Int) -> Int {
+        layerEnds.firstIndex { $0 > place } ?? layerEnds.count - 1  // cov:allow - every place lies before the last end
+    }
+
+    /// The refusal of the tile at place `place` of the walk: a layer tile by its layer and lattice point, a
+    /// loose one by its index in `FrameDescription.tiles`.
+    private func refusal(_ place: Int, _ fault: TileFault) -> EngineError {
+        guard place < layerTiles.count else { return .invalidTile(index: place - layerTiles.count, fault) }
+        return .invalidLayerTile(layer: layer(of: place), at: layerTiles[place].at, fault)
+    }
+
+    /// Records the outcome just decided as the next of the tile at place `place` of the walk, in a plan that
+    /// keeps a trace.
+    private mutating func record(tile place: Int) {
+        if place < layerTiles.count {
+            trace?.layerTiles[place].outcomes.append(outcome)
+        } else {
+            trace?.tiles[place - layerTiles.count].append(outcome)
+        }
+    }
+
     /// What the tiles blend over their ground, tile by tile in the order their grounds were drawn in: the
     /// crossfade target at its progress (E-TILE-5), then the overlay (E-TILE-4), each on the corners its ground
-    /// was drawn on. A target at progress 0 is absent: no draw, its texture still in use.
+    /// was drawn on. A target at progress 0 is absent: no draw, its texture still in use. `walked` places: the
+    /// layers' tiles, then `tiles`.
     private mutating func appendTileLayers(
-        _ tiles: [Tile], _ corners: [Corners], _ order: [Int]?, _ options: RenderOptions
+        _ tiles: [Tile], _ walked: Int, _ corners: [Corners], _ order: [Int]?, _ options: RenderOptions
     ) throws(EngineError) {
-        for position in tiles.indices {
+        for position in 0..<walked {
             let index = order?[position] ?? position
-            let tile = tiles[index]
+            let tile = index < layerTiles.count ? layerTiles[index] : tiles[index - layerTiles.count]
             let style = Style(
                 blend: .premultipliedOver, shading: FramePlan.shading(of: tile), corners: corners[index], tile: index)
             if let crossfade = tile.crossfade {
@@ -728,11 +910,11 @@ struct FramePlan {
                     mark(crossfade.to)
                     outcome = .absent(.faded)
                 }
-                trace?.tiles[index].append(outcome)
+                record(tile: index)
             }
             if let overlay = tile.overlay {
                 try append(overlay, corners[index].box, style, options)
-                trace?.tiles[index].append(outcome)
+                record(tile: index)
             }
         }
     }
@@ -778,7 +960,7 @@ struct FramePlan {
     private func shown(of region: TextureRegion, _ style: Style) throws(EngineError) -> TextureRegion {
         // A tile's fill is laid over the tile's whole box: a trimmed region holds only part of its canvas.
         if let tile = style.tile, region.trim != nil {
-            throw .invalidTile(index: tile, .regionTrimmed)
+            throw refusal(tile, .regionTrimmed)
         }
         guard let cell = style.cell else { return region }
         do throws(SpriteFault) {

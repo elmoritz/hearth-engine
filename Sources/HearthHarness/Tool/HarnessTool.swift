@@ -244,10 +244,10 @@ public enum HarnessTool {
             guard !needsGPU else { throw .noGPU }
             let library = TextureLibrary.described()
             try await fill(library, loaded)
-            let list = try HarnessError.engine { () throws(EngineError) in
-                try DrawList(frame: loaded.frame, target: target, textures: library)
+            let intended = try HarnessError.engine { () throws(EngineError) in
+                try IntendedReport(try DrawList(frame: loaded.frame, target: target, textures: library), target: target)
             }
-            return Frame(report: FrameReport(scene: loaded.scene, intended: IntendedReport(list, target: target)))
+            return Frame(report: FrameReport(scene: loaded.scene, intended: intended))
         }
         let renderer: OffscreenRenderer
         if let warmed = device.renderer {
@@ -261,7 +261,7 @@ public enum HarnessTool {
         }
         try await fill(renderer.textures, loaded)
         let capture = try HarnessError.engine { () throws(EngineError) in try renderer.capture(loaded.frame, target: target) }
-        let intended = IntendedReport(capture.drawList, target: target)
+        let intended = try HarnessError.engine { () throws(EngineError) in try IntendedReport(capture.drawList, target: target) }
         var observed = try ObservedReport.measure(
             scene: loaded.scene, intended: intended, idImage: capture.idImage, image: capture.image, gpu: renderer.deviceName,
             counters: ObservedReport.Counters(capture.counters),

@@ -143,6 +143,12 @@ public struct SceneFile: Sendable, Hashable {
                     }
                 }
             }
+            // A retained layer's content is a later version's (D16): refused, never dropped.
+            guard view.frame.tileLayers.isEmpty else {
+                throw .invalidSceneFile(
+                    path: "\(path).frame.tileLayers",
+                    reason: "retained tile layers are not written by version \(SceneFile.version); draw their tiles as frame.tiles")
+            }
         }
     }
 

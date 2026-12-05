@@ -6,11 +6,14 @@
 /// what is drawn. Textures are named by `TextureID`, never by slot, and nothing of a device is in it: the same
 /// value comes out on any GPU and on none.
 package struct DrawList: Sendable, Hashable {
-    /// Where a drawable comes from: its index in `FrameDescription.tiles`, `.quads` or `.sprites`.
+    /// Where a drawable comes from: its index in `FrameDescription.tiles`, `.quads` or `.sprites`, or for a
+    /// visible tile of a retained layer (HE-25) the layer's place in `FrameDescription.tileLayers` and the
+    /// tile's lattice point, as `EngineError.invalidLayerTile` names it.
     package enum Source: Sendable, Hashable {
         case quad(Int)
         case sprite(Int)
         case tile(Int)
+        case layerTile(layer: Int, at: LatticePoint)
     }
 
     /// Why a layer left no draw.
@@ -106,8 +109,9 @@ package struct DrawList: Sendable, Hashable {
         package var textures: [TextureID]
     }
 
-    /// Tiles in the order given (their draws are far to near once one is raised), then quads in the order
-    /// given, then sprites in draw order.
+    /// The visible tiles of the retained layers, layer by layer in walk order (rows ascending, `i` ascending; a
+    /// culled tile is not listed), then the loose tiles in the order given (the draws of either are far to near
+    /// once one of their group is raised), then quads in the order given, then sprites in draw order.
     package var drawables: [Drawable]
     package var draws: [Draw]
     package var batches: [Batch]
@@ -160,7 +164,7 @@ package struct DrawList: Sendable, Hashable {
         // dim and desaturate are said as the mode they shade its layers with. A plan with tiles had a projection.
         if let projection = frame.projection {
             let box = DrawList.outlineBox(of: projection)
-            for (index, (tile, outcomes)) in zip(frame.tiles, trace.tiles).enumerated() {
+            func drawable(_ source: Source, _ tile: Tile, _ outcomes: [FramePlan.Trace.Outcome]) -> Drawable {
                 var blended = [(Quad.Fill, Float)]()
                 if let crossfade = tile.crossfade { blended.append((crossfade.to, crossfade.progress)) }
                 if let overlay = tile.overlay { blended.append((overlay, 1)) }
@@ -175,10 +179,17 @@ package struct DrawList: Sendable, Hashable {
                     Layer(fill: fill.0, kind: .surface, intensity: fill.1, pose: .rest, outcome: outcome(traced))
                 }
                 let plain = tile.desaturate == 0 && tile.dim == 0
-                drawables.append(Drawable(
-                    source: .tile(index), order: nil, rect: box, canvas: nil, mirrorAxis: nil, tint: .white, alpha: 1,
+                return Drawable(
+                    source: source, order: nil, rect: box, canvas: nil, mirrorAxis: nil, tint: .white, alpha: 1,
                     mode: plain ? .plain : .desaturated(amount: tile.desaturate, dim: tile.dim), layers: layers,
-                    grid: GridPoint(i: Double(tile.at.i), j: Double(tile.at.j), h: Double(tile.level))))
+                    grid: GridPoint(i: Double(tile.at.i), j: Double(tile.at.j), h: Double(tile.level)))
+            }
+            // The layers' visible tiles first, as the plan walked them (HE-25): a layer tile is a tile.
+            for traced in trace.layerTiles {
+                drawables.append(drawable(.layerTile(layer: traced.layer, at: traced.tile.at), traced.tile, traced.outcomes))
+            }
+            for (index, (tile, outcomes)) in zip(frame.tiles, trace.tiles).enumerated() {
+                drawables.append(drawable(.tile(index), tile, outcomes))
             }
         }
         for (index, (quad, traced)) in zip(frame.quads, trace.quads).enumerated() {
