@@ -323,6 +323,127 @@ import Testing
         #expect(try SyntheticCorpus.box(footprint: (1, 1), height: 2, projection: .orthogonal).image.height == 64)
     }
 
+    @Test func `E-CORPUS-1 a painted box has the corpus box's shape and an edge around every face`() throws {
+        let hue = RGBA8(230, 159, 0)
+        let paint = BoxPaint.shaded(hue)
+        // The shades, by hand: three quarters, half and a quarter of each channel, rounded down, opaque.
+        #expect(paint == BoxPaint(top: hue, sideI: RGBA8(172, 119, 0), sideJ: RGBA8(115, 79, 0), edge: RGBA8(57, 39, 0)))
+        #expect(BoxPaint.shaded(.white) == BoxPaint(top: .white, sideI: RGBA8(191, 191, 191), sideJ: RGBA8(127, 127, 127), edge: RGBA8(63, 63, 63)))
+        #expect(BoxPaint.shaded(RGBA8(3, 2, 1, 0)) == BoxPaint(top: RGBA8(3, 2, 1), sideI: RGBA8(2, 1, 0), sideJ: RGBA8(1, 1, 0), edge: RGBA8(0, 0, 0)))
+        #expect(BoxPaint.shaded(.black) == BoxPaint(top: .black, sideI: .black, sideJ: .black, edge: .black))
+        // The corpus's own paint is the three flat faces and no edge, and it is what a box is drawn in unasked.
+        #expect(BoxPaint.corpus == BoxPaint(top: SyntheticCorpus.boxTop, sideI: SyntheticCorpus.boxSideI, sideJ: SyntheticCorpus.boxSideJ) && BoxPaint.corpus.edge == nil)
+        let flatColours = [SyntheticCorpus.boxTop: paint.top, SyntheticCorpus.boxSideI: paint.sideI, SyntheticCorpus.boxSideJ: paint.sideJ, RGBA8.clear: RGBA8.clear]
+        var unedged = paint
+        unedged.edge = nil
+        for projection in CorpusProjection.allCases {
+            for size in SyntheticCorpus.boxes + [(1, 1, 0), (3, 1, 4)] {
+                let flat = try SyntheticCorpus.box(footprint: (size.0, size.1), height: size.2, projection: projection)
+                #expect(flat == (try SyntheticCorpus.box(footprint: (size.0, size.1), height: size.2, projection: projection, paint: .corpus)))
+                let painted = try SyntheticCorpus.box(footprint: (size.0, size.1), height: size.2, projection: projection, paint: paint)
+                let plain = try SyntheticCorpus.box(footprint: (size.0, size.1), height: size.2, projection: projection, paint: unedged)
+                #expect(painted.anchorX == flat.anchorX && painted.anchorY == flat.anchorY && plain.anchorX == flat.anchorX)
+                let (image, width, height) = (painted.image, flat.image.width, flat.image.height)
+                #expect(image.width == width && image.height == height)
+                var edges = 0
+                for y in 0..<height {
+                    for x in 0..<width {
+                        let was = try #require(flat.image[x, y])
+                        let now = try #require(image[x, y])
+                        // Without an edge every face is its paint's colour, pixel for pixel.
+                        #expect(plain.image[x, y] == flatColours[was], "\(projection) \(size) at \(x), \(y)")
+                        // With one, the same pixels are covered, and each is its face's colour or the edge's.
+                        #expect(now == flatColours[was] || (now == paint.edge && was != .clear), "\(projection) \(size) at \(x), \(y)")
+                        edges += now == paint.edge ? 1 : 0
+                        // The outline is closed: a covered pixel beside a clear one, or on the image's side, is edge.
+                        let beside = [flat.image[x - 1, y], flat.image[x + 1, y], flat.image[x, y - 1], flat.image[x, y + 1]]
+                        if was != .clear, beside.contains(where: { $0 == nil || $0 == .clear }) {
+                            #expect(now == paint.edge, "\(projection) \(size) at \(x), \(y)")
+                        }
+                    }
+                }
+                // An edge is a line: it grows with the outline, not with the area.
+                #expect(edges >= width && edges <= 8 * (width + height), "\(projection) \(size): \(edges)")
+            }
+        }
+        // Seen from the front the unit box is its top over one side, each inside a one-pixel border.
+        let front = try SyntheticCorpus.box(footprint: (1, 1), height: 1, projection: .orthogonal, paint: paint).image
+        #expect(front == (try expectedImage(width: 32, height: 48) { x, y in
+            x == 0 || x == 31 || y == 0 || y == 31 || y == 32 || y == 47 ? paint.edge : (y < 32 ? paint.top : paint.sideJ)
+        }))
+        // On the (48, 28) diamond: the top's tip and the outermost pixel of each side are edge, the middles are not.
+        let unit = try SyntheticCorpus.box(footprint: (1, 1), height: 1, projection: .diamond48x28, paint: paint).image
+        #expect(unit[23, 0] == paint.edge && unit[24, 0] == paint.edge && unit[0, 20] == paint.edge && unit[47, 20] == paint.edge)
+        #expect(unit[24, 7] == paint.top && unit[36, 30] == paint.sideI && unit[12, 30] == paint.sideJ && unit[22, 0] == .clear)
+        // The faces' own edge bands, on a square: one pixel on every side, at either winding.
+        var image = try PixelImage(width: 6, height: 6, filledWith: .clear)
+        SyntheticCorpus.fill(&image, (1, 1), origin: (0, 0), (4, 0), (0, 4), .red, edge: .blue)
+        let ringed = try expectedImage(width: 6, height: 6) { x, y in
+            guard (1...4).contains(x), (1...4).contains(y) else { return nil }
+            return x == 1 || x == 4 || y == 1 || y == 4 ? .blue : .red
+        }
+        #expect(image == ringed)
+        var mirrored = try PixelImage(width: 6, height: 6, filledWith: .clear)
+        SyntheticCorpus.fill(&mirrored, (1, 1), origin: (4, 4), (0, -4), (-4, 0), .red, edge: .blue)
+        #expect(mirrored == ringed)
+        // A face too small to have an inside is all edge.
+        var small = try PixelImage(width: 2, height: 2, filledWith: .clear)
+        SyntheticCorpus.fill(&small, (0, 0), origin: (0, 0), (2, 0), (0, 2), .red, edge: .blue)
+        #expect(small == (try PixelImage(width: 2, height: 2, filledWith: .blue)))
+    }
+
+    @Test func `E-CORPUS-1 lattice lines follow each projection's tiles from the origin`() throws {
+        let color = RGBA8(44, 56, 88)
+        // The orthogonal grid: every 32nd column and row, counted from the origin, also left of and above it.
+        let square = try SyntheticCorpus.latticeLines(.orthogonal, origin: (5, 40), width: 70, height: 80, color: color)
+        #expect(square == (try expectedImage(width: 70, height: 80) { x, y in (x - 5) % 32 == 0 || (y - 40 + 64) % 32 == 0 ? color : nil }))
+        #expect(square[5, 0] == color && square[37, 1] == color && square[69, 79] == color && square[4, 9] == .clear && square[0, 8] == color)
+        for projection in [CorpusProjection.diamond48x28, .diamond2to1] {
+            let (tileWidth, tileHeight) = (projection.tileWidth, projection.tileHeight)
+            let (width, height) = (3 * tileWidth, 4 * tileHeight)
+            let lines = try SyntheticCorpus.latticeLines(projection, origin: (tileWidth, tileHeight), width: width, height: height, color: color)
+            var count = 0
+            for y in 0..<height {
+                for x in 0..<width {
+                    let pixel = try #require(lines[x, y])
+                    #expect(pixel == color || pixel == .clear)
+                    count += pixel == color ? 1 : 0
+                    // The lattice repeats every tile across and every tile down.
+                    if x + tileWidth < width { #expect(lines[x + tileWidth, y] == pixel, "\(projection) \(x), \(y)") }
+                    if y + tileHeight < height { #expect(lines[x, y + tileHeight] == pixel, "\(projection) \(x), \(y)") }
+                }
+            }
+            // Two lines cross every column once per tile height, each one pixel thick there; they share the
+            // pixels where they cross.
+            for x in 0..<width {
+                let column = (0..<height).filter { lines[x, $0] == color }.count
+                #expect(column <= 8 && column >= 4, "\(projection) column \(x): \(column)")
+            }
+            #expect(count * 4 < width * height && count >= 4 * width)
+            // The origin's own pixel is where the lines of `i` 0 and `j` 0 meet; the tile's middle is free.
+            #expect(lines[tileWidth, tileHeight] == color && lines[tileWidth - 1, tileHeight] == color)
+            #expect(lines[tileWidth, tileHeight + tileHeight / 2] == .clear && lines[tileWidth, tileHeight + 1] == .clear)
+            // Moving the origin moves the picture with it.
+            let moved = try SyntheticCorpus.latticeLines(projection, origin: (tileWidth + 3, tileHeight + 5), width: width, height: height, color: color)
+            #expect(moved[20 + 3, 9 + 5] == lines[20, 9] && moved[tileWidth + 3, tileHeight + 5] == color && moved != lines)
+        }
+        // The (48, 28) diamond's line of `i` 0, by hand: from the origin's pixel down to the left, the first
+        // pixel whose centre is on or below 14 x + 24 y = 0, so 7 rows for every 12 columns; the last column is
+        // the line of `j` 0 setting out to the right.
+        let diamond = try SyntheticCorpus.latticeLines(.diamond48x28, origin: (24, 0), width: 26, height: 15, color: .red)
+        #expect((0..<26).map { x in (0..<15).first { diamond[x, $0] == .red } } == [
+            14, 13, 13, 12, 11, 11, 10, 10, 9, 8, 8, 7, 7, 6, 6, 5, 4, 4, 3, 3, 2, 1, 1, 0, 0, 1,
+        ])
+        // One pixel is a lattice of its own; a size no image has is refused with the size.
+        #expect(try SyntheticCorpus.latticeLines(.orthogonal, origin: (0, 0), width: 1, height: 1, color: .red) == PixelImage(width: 1, height: 1, filledWith: .red))
+        #expect(try SyntheticCorpus.latticeLines(.orthogonal, origin: (1, 1), width: 1, height: 1, color: .red) == PixelImage(width: 1, height: 1, filledWith: .clear))
+        for (width, height) in [(0, 4), (4, 0), (-1, 4), (16385, 1)] {
+            #expect(throws: EngineError.malformedAssetHeader(width: width, height: height, byteCount: 0)) {
+                try SyntheticCorpus.latticeLines(.diamond2to1, origin: (0, 0), width: width, height: height, color: .red)
+            }
+        }
+    }
+
     @Test func `E-CORPUS-1 a box of no size or too large is refused`() throws {
         for (i, j) in [(0, 1), (1, 0), (-1, 1), (1, -3), (16385, 1), (1, 16385), (Int.max, Int.max), (Int.min, 1)] {
             #expect(throws: EngineError.malformedAssetHeader(width: i, height: j, byteCount: 0)) {
