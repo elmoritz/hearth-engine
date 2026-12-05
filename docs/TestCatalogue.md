@@ -406,6 +406,20 @@ Tested size 256x256 tiles; 4096x4096 must stay possible (E-LAYER-5, -6).
 | E-LIFE-3 | The engine never changes the host's pause state | P | Background and return keep the host's pause flag and frame counter |
 | E-LIFE-4 | Drawable size follows layout, never per frame; no stale or stretched frame | G+M | After each size change `drawableSize = bounds x scale` (±1 px); a marker sprite at its expected pixel; `nextDrawable` after a resize < 20 ms |
 
+### E-HOST: macOS host view (D19)
+
+`HearthHost` is a small AppKit library beside the engine, for a macOS shell (the viewer, a game's macOS adapter):
+`HostView` hosts the `CAMetalLayer` a `FrameLoop` draws into and forwards to the loop what AppKit tells the view.
+The engine core still owns no view. The tests drive an off-screen window whose backing scale and occlusion the test
+sets, against a loop that records what it is told and against `FrameLoop` over the loop's fakes.
+
+| Id | Requirement | Kind | Pass |
+|---|---|---|---|
+| E-HOST-1 | A view resize calls `layoutChanged(size:scale:)` exactly once per settled size, with the size in points; `HearthHost` imports AppKit and the engine only, and `HearthEngine` only Foundation, Metal, QuartzCore, os and Dispatch | P+S | Resizing an off-screen window through three sizes: one call per size, in points, and none for a resize to the size the view has, a move or a backing notification that changed nothing; no call without a window or a loop. The lints `engine-imports` and `host-imports` fail on any other import and the tree passes them |
+| E-HOST-2 | A backing-scale change (1x to 2x) calls `layoutChanged` with the new scale and the drawable size follows; the scale is stated once, by the view | P | With the window's backing scale injected: one call with scale 2 and the same points, the drawable at points x 2, the layer's `contentsScale` 2, and the next frame's `FrameContext.pixelsPerPoint` 2. A scale change at an unchanged pixel size requests a frame and writes no drawable size |
+| E-HOST-3 | Occlusion and window close map to the engine lifecycle | P | Driving the window's notifications: occluded pauses the loop (`.background`, no frame), visible resumes it (`.active`), close stops it (link invalidated); after close, and for another window's notifications, nothing reaches the loop |
+| E-HOST-4 | The host gets one `presented` callback per presented frame (the `FrameLoop.presented` signal HE-8 asked for) | P | Counting callbacks over N frames: N, each the frame's `presented` value; none for a refused frame or a tick that draws nothing, none from a loop the view no longer hosts |
+
 ### E-DBG: debug drawing
 
 | Id | Requirement | Kind | Pass |
