@@ -51,6 +51,9 @@ enum BoxOracle {
         /// A diamond whose axes run up the screen, away from the viewer: the view direction's `i` and `j` are
         /// negative, so the greater `i` is the farther.
         static let receding = Projection(name: "receding", i: (-24, -14), j: (24, -14), k: (0, -14))
+        /// A diamond whose height leans to the right: `k` has an x component, so both numbers of the view
+        /// direction come from all three vectors.
+        static let leaning = Projection(name: "leaning", i: (24, 14), j: (-24, 14), k: (6, -14))
         /// A flat view: height moves nothing on screen.
         static let flat = Projection(name: "flat", i: (32, 0), j: (0, 32), k: (0, 0))
     }
