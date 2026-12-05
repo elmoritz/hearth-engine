@@ -114,17 +114,17 @@
   "frame.instances.grid-diamond2to1": {
    "kind": "count",
    "unit": "instances",
-   "value": 7.0
+   "value": 8.0
   },
   "frame.instances.grid-diamond48x28": {
    "kind": "count",
    "unit": "instances",
-   "value": 7.0
+   "value": 8.0
   },
   "frame.instances.grid-orthogonal": {
    "kind": "count",
    "unit": "instances",
-   "value": 7.0
+   "value": 8.0
   },
   "frame.instances.overlay": {
    "kind": "count",
@@ -164,17 +164,17 @@
   "frame.texture_binds.grid-diamond2to1": {
    "kind": "count",
    "unit": "binds",
-   "value": 3.0
+   "value": 7.0
   },
   "frame.texture_binds.grid-diamond48x28": {
    "kind": "count",
    "unit": "binds",
-   "value": 3.0
+   "value": 7.0
   },
   "frame.texture_binds.grid-orthogonal": {
    "kind": "count",
    "unit": "binds",
-   "value": 3.0
+   "value": 7.0
   },
   "frame.texture_binds.overlay": {
    "kind": "count",

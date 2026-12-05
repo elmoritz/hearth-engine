@@ -30,6 +30,30 @@ enum Repo {
         return (process.terminationStatus, String(decoding: data, as: UTF8.self))
     }
 
+    /// Runs `git` with `arguments` in `directory` and returns what it printed, or `nil` when it failed.
+    static func git(_ arguments: [String], in directory: URL = root) -> Data? {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = ["git"] + arguments
+        process.currentDirectoryURL = directory
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return nil }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return process.terminationStatus == 0 ? data : nil
+    }
+
+    /// The bytes `path` (relative to the checkout) had where this branch left `main`: the base a changed
+    /// reference is shown against in the gallery (`old_view`, `diff`). `nil` when there is no `main` to ask,
+    /// and when the file was not there. On `main` itself the base is the head, so nothing has changed.
+    static func bytesAtBase(_ path: String, in directory: URL = root, trunk: String = "main") -> Data? {
+        guard let base = git(["merge-base", trunk, "HEAD"], in: directory) else { return nil }
+        let revision = String(decoding: base, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return git(["show", "\(revision):\(path)"], in: directory)
+    }
+
     /// Lints a throwaway tree holding `files` (path to lines) and returns the hits as `path:line: [rule]`.
     static func lint(fixture name: String, _ files: [String: [String]]) throws -> [String] {
         let directory = FileManager.default.temporaryDirectory

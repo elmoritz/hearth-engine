@@ -545,7 +545,12 @@ Inside `HearthHarness`:
   per height unit) and, from the same numbers, the engine's value (`grid(origin:)`). `box(footprint:height:projection:)`
   (HE-22) draws a box with those vectors, top and viewer-facing sides in three flat colours, and returns it as a
   `CorpusBox` with the pixel its ground corner lies at, so a sprite showing it at a grid point needs no number
-  that is not the projection's; three boxes per projection are entries of `generate()`.
+  that is not the projection's; three boxes per projection are entries of `generate()`. `box` takes a
+  `BoxPaint` (HE-106): the corpus's is three flat faces, and `shaded(_:)` is one hue on top, two shades of it
+  on the sides and a darker edge, the outermost pixels of every face, with the shape unchanged.
+  `latticeLines` draws a projection's lines of whole `i` and `j` from an origin, as thin as an edge. A scene
+  that paints its own boxes or ground (the grid scenes) makes synthetic textures of its own with these; they
+  are not entries of `generate()`.
 - **`Corpus/ContainerWriter`** (`KTX2File`, `ASTCBlock`, `MipChain`) and **`Corpus/TextureFixtures`**: synthetic
   containers for the texture tests: every field of a file settable so one fault can be written, ASTC void-extent
   blocks, box and wide-filter mips, the neighbour atlas and the trimmed sheet. Pages are sRGB unless asked and
@@ -597,11 +602,17 @@ Inside `HearthHarness`:
   `depth` (HE-6) holds what is ordered, every sprite keyed and submitted nearest first: a rear building whose
   glow a front one hides, a third at the front one's depth, a fence in two slices of one page with an animal
   between them, and a rig of two sheets; `grid(_:)` (HE-106) is what stands on a grid, one scene per test
-  projection (`grid-diamond48x28`, `grid-diamond2to1`, `grid-orthogonal`): the corpus boxes at the same grid
+  projection (`grid-diamond48x28`, `grid-diamond2to1`, `grid-orthogonal`): boxes of the corpus's shapes at the same grid
   points on each (`gridBoxes`: a 1x3 wall with a hut behind and in front, a 2x2 with a hut on both diagonals),
   every sprite on its grid point with a key that leaves its depth to the projection, submitted nearest first,
   and a marker walking a free row (`gridMarker(at:)`), a sprite at a fractional point. The points are chosen so
   that the depth of a box's ground corner orders every overlapping pair; the box sort (#24) takes that over.
+  Each box is a page of its own, painted in its hue with two shaded sides and a darker edge (`GridBox.paint`,
+  `BoxPaint.shaded`; six colours of the Okabe-Ito palette), and the lattice's lines lie on the ground
+  (`SyntheticCorpus.latticeLines`, one sprite of the target's size in `gridGroundBand`, under band 0): a person
+  must be able to tell which box covers which and how tall each is, which one colour for every box did not
+  allow (the owner's review of the first references). No two colours of a scene are one, so a pixel of a
+  render names what it shows.
   Their renders at time 0 are the engine's first stored references (E-GOLD-9). A scene carries its `budget` (`HarnessScene.Budget`: draws, texture
   binds, pipeline binds; `holds(_:)` checks a frame's `GPUCounters`), which is what the scene costs today
   (E-BATCH-2), and its `intent` (HE-28): the `IntentStatement`s that hold at every time. `depth` says which
@@ -777,9 +788,9 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   `ObservedReport` (`measure`, `files`, `probe`, `region`), `IDMap`, `PixelBox`, `QuadGeometry`, `ImageDifference`
   with `DifferenceTier`, `ReportSummary`, `ReportSchema` (`data()`, `validate(_:as:)`), `HarnessError`.
 - The harness tool: `HarnessTool.run(_:gpu:)` and `HarnessResult`; `HarnessGPU.makeCapturingRenderer`.
-- `SyntheticCorpus`, `CorpusProjection`, `CorpusEntry`, `CorpusBox`, `HarnessScene` (`catalogue()`, the scenes,
+- `SyntheticCorpus`, `CorpusProjection`, `CorpusEntry`, `CorpusBox`, `BoxPaint`, `HarnessScene` (`catalogue()`, the scenes,
   and for the grid scenes `grid(_:)`, `GridBox`, `gridBoxes`, `gridMarker(at:)`, `gridMarkerID`,
-  `gridMarkerColor`, `gridGround`), `SplitMix64`, `PixelImage.sha256`.
+  `gridMarkerColor`, `gridGround`, `gridLine`, `gridGroundBand`), `SplitMix64`, `PixelImage.sha256`.
 - `KTX2File`, `ASTCBlock`, `MipChain`, `TextureFixtures`, `Footprint`.
 - The oracle tier (HE-35): `OracleTier` (`vendor(export:tier:views:)`, `container(_:)`, `reference(_:pages:)`,
   `stampFile`, `listingFile`, `indexFile`) with `Vendored`; `OracleSources` (`init(data:)`) with `Container`,
@@ -823,8 +834,8 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   instance. Under a camera (HE-8) the corner function maps each vertex; the shared vertices are held bit for
   bit across seeded cameras on the plan (E-CAM-3), and E-TILE-2's sweep of rendered offsets and zooms through
   a camera is still to run. No scene of the scene catalogue holds tiles yet: the postcard still draws its numbered tiles
-  as quads, and the grid scenes (HE-106) stand their boxes on the clear colour. Ground under them is a change
-  of their stored references (E-GOLD-9).
+  as quads, and the grid scenes (HE-106) stand their boxes on the clear colour with the lattice's lines as one
+  sprite over it. Tiles under them are a change of their stored references (E-GOLD-9).
 - **The grid** (HE-22): whatever needs the lattice reads `GridProjection` and nothing else. Elevation (#23) is
   the `k` vector and `GridPadding.maxHeight`; the box sort (#24) reads `Sprite.grid` and `depth(of:)` inside
   `SpriteOrder.drawOrder`, which already takes the projection; tile layers (#25) draw `tileOutline` over
@@ -860,7 +871,9 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   against `TurnedReference` in its own tests. Ordered sprites are `depth` (HE-6). What stands on a grid is
   `grid(_:)` (HE-106), the same points on each test projection: elevation (#23) raises its boxes through
   `GridPoint.h`, the box sort (#24) takes over its order and adds E-SORT-3's cases that the ground corner's
-  depth cannot order, and each changes the stored references with it. A catalogue scene is a function of time
+  depth cannot order, and each changes the stored references with it. A scene whose reference a person must
+  read tells its parts apart in what the engine draws (a hue and an edge per box, lines on the ground) and
+  leaves numbers, legends and second views to the reference's companion (*Engine references*). A catalogue scene is a function of time
   (E-HAR-2 renders every one at two times), so a scene of things that stand still carries something that
   moves, as the grid scenes' marker. A new scene states its
   `Budget`; a scene that comes to cost more changes the number in the same diff. It also states its `intent`:
@@ -871,7 +884,18 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   `deviceName`, and `resolve`, which records a missing reference as a candidate from the single-pass render,
   writes the view of a stored one again and never replaces a file. Where the expectation can be computed, the
   test computes it as well (test rule 4), as E-GOLD-9 does. A changed reference is deleted and recorded again
-  by the next gate run, which fails; its difference from the base is `writeBaseDiff`. A second GPU family is
+  by the next gate run, which fails (`git rm` takes the emptied family folder with it: make it again). Its
+  difference from the base is written by every run after that: `EngineReference.baseDifference` hands
+  `writeBaseDiff` the bytes the file had where the branch left `main` (`Repo.bytesAtBase`, two `git` calls from
+  the test), on the tier the test compares on, and leaves the `old_view` and `diff` a gallery manifest names;
+  a new or unchanged reference gets none, and on `main` itself nothing has changed. What a person needs
+  beside a reference to read it is a companion, not a change of the scene for its own sake: `GridSceneSheet`
+  (`Golden/`, with the 5 by 7 face `ReviewText`) makes the grid scenes' from the stored reference's pixels and
+  the scene's data (a number on what shows of each box's top, found by the box's colour; the orthogonal
+  reference beside a diamond view; a legend), `EngineReference.writeGridSheets` writes it as
+  `<stem>.annotated.png` in the view folder on every passing run, and the gallery shows it as the row's render
+  under `render_label` "annotated for review". A companion is never stored under `Tests/` and never compared;
+  the owner approves the stored file (E-GOLD-7). A second GPU family is
   a folder made by hand beside `apple-m1` and the candidates the first run on that GPU records. Whether two
   generations may share references is a measurement nobody has made: a table in `GPUFamily` would say so.
 - **The final stage**: grade and dither (#11) are fields of `FinalStage` and lines of `final_color`, set from the

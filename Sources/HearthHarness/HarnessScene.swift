@@ -66,24 +66,34 @@ public struct HarnessScene: Sendable {
     }
 
     /// A box of the grid scenes: its footprint and height (one of `SyntheticCorpus.boxes`), the grid point its
-    /// ground corner stands on and the id of its order key.
+    /// ground corner stands on, the id of its order key and the hue it is painted in.
     public struct GridBox: Sendable, Equatable {
         public let i: Int
         public let j: Int
         public let height: Int
         public let at: GridPoint
         public let id: Int
+        /// The colour of its top. No two boxes share one, so a pixel of a render names its box.
+        public let hue: RGBA8
+
+        /// What the box is drawn in: its hue on top, two shades of it on the sides and a darker edge.
+        public var paint: BoxPaint { .shaded(hue) }
     }
 
     /// The boxes of every grid scene, as they are submitted: nearest first. A 2x2 with a 1x1 on both diagonals
     /// and a 1x3 wall with a 1x1 in front of it and behind it (E-SORT-3's named cases that need no box sort).
+    ///
+    /// Each has a hue of its own, six of the eight colours of the Okabe-Ito palette, which a reader with any
+    /// common colour-vision deficiency tells apart: without them two boxes that touch read as one shape and a
+    /// tall box as two stacked ones (the owner's review of the first references, HE-106). Black is no hue and
+    /// yellow is the marker's.
     public static let gridBoxes = [
-        GridBox(i: 1, j: 1, height: 1, at: GridPoint(i: 5, j: 5), id: 6),
-        GridBox(i: 2, j: 2, height: 1, at: GridPoint(i: 3, j: 3), id: 5),
-        GridBox(i: 1, j: 1, height: 1, at: GridPoint(i: 2, j: 2), id: 4),
-        GridBox(i: 1, j: 1, height: 1, at: GridPoint(i: 2, j: 1), id: 3),
-        GridBox(i: 1, j: 3, height: 2, at: GridPoint(i: 1, j: 0), id: 2),
-        GridBox(i: 1, j: 1, height: 1, at: GridPoint(i: 0, j: 0), id: 1),
+        GridBox(i: 1, j: 1, height: 1, at: GridPoint(i: 5, j: 5), id: 6, hue: RGBA8(0, 114, 178)),
+        GridBox(i: 2, j: 2, height: 1, at: GridPoint(i: 3, j: 3), id: 5, hue: RGBA8(204, 121, 167)),
+        GridBox(i: 1, j: 1, height: 1, at: GridPoint(i: 2, j: 2), id: 4, hue: RGBA8(0, 158, 115)),
+        GridBox(i: 1, j: 1, height: 1, at: GridPoint(i: 2, j: 1), id: 3, hue: RGBA8(213, 94, 0)),
+        GridBox(i: 1, j: 3, height: 2, at: GridPoint(i: 1, j: 0), id: 2, hue: RGBA8(86, 180, 233)),
+        GridBox(i: 1, j: 1, height: 1, at: GridPoint(i: 0, j: 0), id: 1, hue: RGBA8(230, 159, 0)),
     ]
 
     /// The id of the grid scenes' marker: above every box's, so that it is on top of a box at its own depth.
@@ -92,6 +102,20 @@ public struct HarnessScene: Sendable {
     public static let gridMarkerColor = RGBA8(255, 220, 60)
     /// The ground of the grid scenes: their clear colour.
     public static let gridGround = RGBA8(24, 32, 56)
+    /// The colour of the lattice lines on that ground: the same blue, a little lighter, so they stay faint.
+    public static let gridLine = RGBA8(44, 56, 88)
+    /// The band of the ground's lines: under band 0, where everything that stands on the grid is ordered.
+    public static let gridGroundBand = -1
+
+    /// Where grid (0, 0, 0) lies in a grid scene's target, and the target: the boxes 16 pixels inside its left
+    /// and top edge.
+    static func gridLayout(_ projection: CorpusProjection) -> (origin: (x: Int, y: Int), target: RenderTarget) {
+        switch projection {
+        case .diamond48x28: ((64, 30), RenderTarget(width: 160, height: 216))
+        case .diamond2to1: ((80, 32), RenderTarget(width: 200, height: 240))
+        case .orthogonal: ((16, 48), RenderTarget(width: 224, height: 256))
+        }
+    }
 
     /// Where the grid scenes' marker stands at `time`: it walks the free row `j = 2` from `i = 3` to `i = 5`
     /// once every four seconds.
@@ -99,40 +123,46 @@ public struct HarnessScene: Sendable {
         GridPoint(i: 3 + 2 * time.phase(period: 4), j: 2)
     }
 
-    /// What stands on a grid: the corpus boxes at grid points of `projection`, and a marker walking a free row.
-    /// The same points on each of the three test projections, so the projection is all that differs between the
-    /// three scenes.
+    /// What stands on a grid: boxes of the corpus's shapes at grid points of `projection`, a marker walking a
+    /// free row, and the lattice's lines on the ground under them. The same points on each of the three test
+    /// projections, so the projection is all that differs between the three scenes.
     ///
     /// Every sprite stands on its grid point (`Sprite.grid`, its rectangle relative to it) and has a key without
     /// a depth, so the order is the projection's (`GridProjection.depth(of:)`, E-GRID-5); they are submitted
     /// nearest first, so the keys, not the list, say what is on top. The points are chosen so that the depth of
     /// a box's ground corner orders every pair that overlaps on screen; the box sort (#24) is what orders boxes
-    /// in general. Everything is blended, three pages: one draw.
+    /// in general. The ground's lines are one sprite of the target's size on grid (0, 0, 0), in a band of its
+    /// own under everything else. Each box is a page of its own, painted in its hue with a darker edge
+    /// (`GridBox.paint`): synthetic textures of this scene, not entries of the corpus. Everything is blended,
+    /// seven pages: one draw.
     public static func grid(_ projection: CorpusProjection) throws(EngineError) -> HarnessScene {
-        // The origin puts the boxes 16 pixels inside the target's left and top edge.
-        let (origin, target): (WorldPoint, RenderTarget) =
-            switch projection {
-            case .diamond48x28: (WorldPoint(x: 64, y: 30), RenderTarget(width: 160, height: 216))
-            case .diamond2to1: (WorldPoint(x: 80, y: 32), RenderTarget(width: 200, height: 240))
-            case .orthogonal: (WorldPoint(x: 16, y: 48), RenderTarget(width: 224, height: 256))
-            }
-        let lattice = try projection.grid(origin: origin)
+        let (origin, target) = gridLayout(projection)
+        let lattice = try projection.grid(origin: WorldPoint(x: Double(origin.x), y: Double(origin.y)))
         var textures = [CorpusEntry]()
         var boxes = [Sprite]()
         for box in gridBoxes {
-            // The corpus box under the scene's own name, as every scene names its pages.
-            let name = "grid/\(projection.rawValue)/\(box.i)x\(box.j)x\(box.height)"
-            let drawn = try SyntheticCorpus.box(footprint: (box.i, box.j), height: box.height, projection: projection)
-            if !textures.contains(where: { $0.name == name }) {
-                textures.append(CorpusEntry(name: name, image: drawn.image))
-            }
+            // The scene's own name, as every scene names its pages: one page per box, since each has its paint.
+            let name = "grid/\(projection.rawValue)/\(box.id)-\(box.i)x\(box.j)x\(box.height)"
+            let drawn = try SyntheticCorpus.box(footprint: (box.i, box.j), height: box.height, projection: projection, paint: box.paint)
+            textures.append(CorpusEntry(name: name, image: drawn.image))
             // The image's ground corner on the grid point: the rectangle is relative to it.
             let rect = PixelRect(
                 x: Float(-drawn.anchorX), y: Float(-drawn.anchorY), width: Float(drawn.image.width), height: Float(drawn.image.height))
             boxes.append(
                 Sprite(rect: rect, layers: [SpriteLayer(fill: .texture(TextureID(name)))], order: SpriteOrder(id: box.id), grid: box.at))
         }
-        // By place in the frame: the marker is sprite 0 and the boxes follow as `gridBoxes` lists them.
+        // The ground: the lattice's lines over the whole target, its pixel at the origin on grid (0, 0, 0).
+        let groundName = "grid/\(projection.rawValue)/ground"
+        textures.append(
+            CorpusEntry(
+                name: groundName,
+                image: try SyntheticCorpus.latticeLines(projection, origin: origin, width: target.width, height: target.height, color: gridLine)))
+        let ground = Sprite(
+            rect: PixelRect(x: Float(-origin.x), y: Float(-origin.y), width: Float(target.width), height: Float(target.height)),
+            layers: [SpriteLayer(fill: .texture(TextureID(groundName)))], order: SpriteOrder(band: gridGroundBand, id: 0),
+            grid: GridPoint(i: 0, j: 0))
+        // By place in the frame: the marker is sprite 0, the boxes follow as `gridBoxes` lists them and the
+        // ground is last.
         var intent: [IntentStatement] = [.inFront("sprite:3", of: "sprite:4")]
         if projection != .orthogonal {
             // On a diamond the wall hides part of the hut behind it and the 2x2 part of the hut on its far
@@ -142,16 +172,16 @@ public struct HarnessScene: Sendable {
                 .inFront("sprite:5", of: "sprite:6"),
             ]
         }
-        intent += (0...gridBoxes.count).map { IntentStatement.visible("sprite:\($0)") }
+        intent += (0...gridBoxes.count + 1).map { IntentStatement.visible("sprite:\($0)") }
         intent.append(.draws(atMost: 1))
-        let budget = Budget(draws: 2, textureBinds: 3, pipelineBinds: 2)
+        let budget = Budget(draws: 2, textureBinds: 7, pipelineBinds: 2)
         return HarnessScene(
             name: "grid-\(projection.rawValue)", target: target, textures: textures, budget: budget, intent: intent
-        ) { [boxes] time in
+        ) { [boxes, ground] time in
             let marker = Sprite(
                 rect: PixelRect(x: -4, y: -8, width: 8, height: 8), layers: [SpriteLayer(fill: .color(gridMarkerColor))],
                 order: SpriteOrder(id: gridMarkerID), grid: gridMarker(at: time))
-            return FrameDescription(clearColor: gridGround, sprites: [marker] + boxes, projection: lattice)
+            return FrameDescription(clearColor: gridGround, sprites: [marker] + boxes + [ground], projection: lattice)
         }
     }
 

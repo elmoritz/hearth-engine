@@ -640,19 +640,20 @@ import Testing
             }
         }
         #expect(drawn > 40)
-        // Seven drawables on each of the three grid scenes, and every drawable of the five flat ones.
-        #expect(onGrid == 21 && inWorld > 40)
+        // Eight drawables on each of the three grid scenes, and every drawable of the five flat ones.
+        #expect(onGrid == 24 && inWorld > 40)
     }
 
     @Test func `E-RPT-3 with a nil device a grid scene lists its boxes by the projection's depth`() async throws {
         // The sprites by their place in the frame: the marker, then the boxes nearest first. Drawn rear first:
         // the hut behind the wall, the wall, the hut in front of it, the hut behind the 2x2, the marker (at
         // time 0 just behind the 2x2 on a diamond, and level with that hut on the orthogonal grid, where the
-        // greater id is on top), the 2x2 and the hut in front of it.
-        let order = ["sprite:6", "sprite:5", "sprite:4", "sprite:3", "sprite:0", "sprite:2", "sprite:1"]
+        // greater id is on top), the 2x2 and the hut in front of it. Under them all the ground's lines, the last
+        // sprite of the frame, in its own band.
+        let order = ["sprite:7", "sprite:6", "sprite:5", "sprite:4", "sprite:3", "sprite:0", "sprite:2", "sprite:1"]
         let points: [GridPoint?] = [
-            GridPoint(i: 0, j: 0), GridPoint(i: 1, j: 0), GridPoint(i: 2, j: 1), GridPoint(i: 2, j: 2), GridPoint(i: 3, j: 2),
-            GridPoint(i: 3, j: 3), GridPoint(i: 5, j: 5),
+            GridPoint(i: 0, j: 0), GridPoint(i: 0, j: 0), GridPoint(i: 1, j: 0), GridPoint(i: 2, j: 1), GridPoint(i: 2, j: 2),
+            GridPoint(i: 3, j: 2), GridPoint(i: 3, j: 3), GridPoint(i: 5, j: 5),
         ]
         // Where the unit box behind the wall lands: its image's box about the projected origin.
         let rear: [(rect: PixelRect, bounds: IntendedReport.Bounds)] = [
@@ -665,20 +666,25 @@ import Testing
             #expect(frame.image == nil && frame.idImage == nil && frame.report.observed == nil)
             let drawables = frame.report.intended.drawables
             #expect(drawables.map(\.id) == order, "\(projection)")
-            #expect(drawables.map(\.mapId) == Array(1...7))
+            #expect(drawables.map(\.mapId) == Array(1...8))
             #expect(drawables.map(\.grid) == points, "\(projection)")
-            // The keys are the description's: an id each, and the depth left to the grid.
-            #expect(drawables.map { $0.order?.id } == [1, 2, 3, 4, 7, 5, 6] && drawables.allSatisfy { $0.order?.depth == nil && $0.order?.band == 0 })
+            // The keys are the description's: an id each, the depth left to the grid, the ground in the band below.
+            #expect(drawables.map { $0.order?.id } == [0, 1, 2, 3, 4, 7, 5, 6] && drawables.allSatisfy { $0.order?.depth == nil })
+            #expect(drawables.map { $0.order?.band } == [-1, 0, 0, 0, 0, 0, 0, 0])
             #expect(drawables.allSatisfy { !$0.culled && $0.layers.count == 1 })
             // The rectangle is relative to the grid point; the bounds are where the box is drawn.
-            #expect(drawables[0].rect == rear[index].rect && drawables[0].bounds == rear[index].bounds, "\(projection)")
-            #expect(drawables[4].rect == PixelRect(x: -4, y: -8, width: 8, height: 8) && drawables[4].layers[0].draw?.texture == nil)
+            #expect(drawables[1].rect == rear[index].rect && drawables[1].bounds == rear[index].bounds, "\(projection)")
+            #expect(drawables[5].rect == PixelRect(x: -4, y: -8, width: 8, height: 8) && drawables[5].layers[0].draw?.texture == nil)
+            // The ground is the target, exactly: its page's corner at the target's.
+            let target = try HarnessScene.grid(projection).target
+            #expect(drawables[0].bounds == IntendedReport.Bounds(minX: 0, minY: 0, maxX: Float(target.width), maxY: Float(target.height)))
             let draws = drawables.flatMap { $0.layers.compactMap(\.draw) }
-            #expect(draws.map(\.index) == Array(0..<7) && draws.allSatisfy { $0.batch == 0 })
-            // One batch of the three boxes' pages, in the order first drawn.
+            #expect(draws.map(\.index) == Array(0..<8) && draws.allSatisfy { $0.batch == 0 })
+            // One batch of the ground's page and the six boxes', in the order first drawn.
             let name = "grid/\(projection.rawValue)/"
             #expect(frame.report.intended.batches == [IntendedReport.Batch(
-                first: 0, count: 7, blend: .premultipliedOver, textured: true, textures: [name + "1x1x1", name + "1x3x2", name + "2x2x1"])])
+                first: 0, count: 8, blend: .premultipliedOver, textured: true,
+                textures: ["ground", "1-1x1x1", "2-1x3x2", "3-1x1x1", "4-1x1x1", "5-2x2x1", "6-1x1x1"].map { name + $0 })])
         }
     }
 
@@ -702,8 +708,8 @@ import Testing
             // Without its key it is a sprite in world points again, and reports no grid point.
             lifted.sprites[3].order = nil
             let report = try ReportFixtures.report(lifted, target: scene.target, library)
-            #expect(report.intended.drawables.first?.id == "sprite:3" && report.intended.drawables.first?.grid == nil)
-            #expect(report.intended.drawables.dropFirst().allSatisfy { $0.grid != nil })
+            #expect(report.entry(id: "sprite:3")?.grid == nil && report.intended.drawables.count == 8)
+            #expect(report.intended.drawables.filter { $0.id != "sprite:3" }.allSatisfy { $0.grid != nil })
         }
     }
 
@@ -714,7 +720,7 @@ import Testing
                 let report = try await ReportFixtures.catalogue("grid-\(projection.rawValue)", time: seconds).report
                 let marker = try #require(report.entry(id: "sprite:0"))
                 #expect(marker.grid == GridPoint(i: i, j: 2), "\(projection) at \(seconds)")
-                #expect(report.intended.drawables.filter { $0.id != "sprite:0" }.compactMap(\.grid) == HarnessScene.gridBoxes.reversed().map(\.at))
+                #expect(report.intended.drawables.filter { $0.id != "sprite:0" }.compactMap(\.grid) == [GridPoint(i: 0, j: 0)] + HarnessScene.gridBoxes.reversed().map(\.at))
             }
             // Just before the walk starts again: the far end of the row, less a step.
             let late = try await ReportFixtures.catalogue("grid-\(projection.rawValue)", time: 3.999).report
