@@ -57,8 +57,9 @@ public struct SceneFile: Sendable, Hashable {
     /// grid point, and every order key a depth; version 7 adds a frame's `tiles` (`FrameDescription.tiles`, HE-7)
     /// to version 6, whose frames read as they did: no tile; version 8 adds a frame's `camera`
     /// (`FrameDescription.camera`, HE-8) and a sprite's `space` to version 7, whose frames read as they did: no
-    /// camera, every sprite in the world.
-    public static let version = 8
+    /// camera, every sprite in the world; version 9 adds a tile's `level` and `cliff` (HE-23) to version 8, whose
+    /// tiles read as they did: on the ground, without a cliff.
+    public static let version = 9
     /// The versions this build reads (E-SER-2). Each has a fixture in the tests that must keep decoding.
     /// Colour bytes are read as written in every version and mean what an `RGBA8` means today: a file written
     /// before HE-3 is not converted on read (Decisions D18 amendment, E-SER-4).
@@ -240,8 +241,8 @@ enum SceneFileCodec {
         ])
     }
 
-    /// A tile: its lattice point as `[i, j]`, its fills spelled as a quad's, and `null` for the crossfade or the
-    /// overlay it does not have.
+    /// A tile: its lattice point as `[i, j]`, its fills spelled as a quad's, and `null` for the crossfade, the
+    /// overlay or the cliff it does not have. Its level is written as it is, in the engine's range or not.
     private static func encode(_ tile: Tile) -> SceneJSON {
         let crossfade: SceneJSON =
             if let fade = tile.crossfade {
@@ -251,10 +252,12 @@ enum SceneFileCodec {
             }
         return .object([
             "at": .array([.int(tile.at.i), .int(tile.at.j)]),
+            "cliff": tile.cliff.map(encode) ?? .null,
             "crossfade": crossfade,
             "desaturate": .float(tile.desaturate),
             "dim": .float(tile.dim),
             "fill": encode(tile.fill),
+            "level": .int(tile.level),
             "overlay": tile.overlay.map(encode) ?? .null,
         ])
     }
@@ -473,7 +476,19 @@ enum SceneFileCodec {
     }
 
     private static func decodeTile(_ value: SceneValue, version: Int) throws(EngineError) -> Tile {
-        let members = try value.members(exactly: ["at", "crossfade", "desaturate", "dim", "fill", "overlay"])
+        // A tile of version 7 or 8 lies on the ground and has no cliff, and says so by not having the keys.
+        let raised = version >= 9
+        let flatKeys: Set<String> = ["at", "crossfade", "desaturate", "dim", "fill", "overlay"]
+        let members = try value.members(exactly: raised ? flatKeys.union(["cliff", "level"]) : flatKeys)
+        var level = 0
+        var cliff: Quad.Fill?
+        if raised {
+            let cliffValue = try members.value("cliff")
+            if !cliffValue.isNull {
+                cliff = try decodeFill(cliffValue, version: version)
+            }
+            level = try members.value("level").int()
+        }
         let atValue = try members.value("at")
         let at = try atValue.elements()
         guard at.count == 2 else { throw atValue.failure("expected i and j") }
@@ -489,7 +504,8 @@ enum SceneFileCodec {
             at: LatticePoint(i: try at[0].int(), j: try at[1].int()),
             fill: try decodeFill(try members.value("fill"), version: version), crossfade: crossfade,
             overlay: overlayValue.isNull ? nil : try decodeFill(overlayValue, version: version),
-            desaturate: try members.value("desaturate").float(), dim: try members.value("dim").float())
+            desaturate: try members.value("desaturate").float(), dim: try members.value("dim").float(), level: level,
+            cliff: cliff)
     }
 
     /// A projection is read as it is written and then held to the engine's own rules: one the engine would

@@ -222,7 +222,7 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   quads and the clear colour. Decode, float16 and encode are the identity on all 256 values, so an opaque draw
   reads back the bytes it was given.
 - **`SceneFile`** (`SceneFile.swift`, `SceneJSON.swift`): the scene file of D18. A scene is a list of tile layers
-  and a list of views (D24); a view is a name, a `RenderTarget` and a `FrameDescription`. Versions 1 to 8 name their
+  and a list of views (D24); a view is a name, a `RenderTarget` and a `FrameDescription`. Versions 1 to 9 name their
   layers and hold nothing else of them; their content is D16's (#25) and comes as a later version. The bytes are UTF-8
   JSON with one spelling (E-SER-3): keys sorted by UTF-8 bytes, two-space indent, a container that is empty or holds
   only scalars on one line, `Float` as Swift's shortest round-trip decimal without a trailing `.0` (and a `Double`,
@@ -260,6 +260,9 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   `[x, y]`, `Double`s written whole) and to a sprite `space` (`world` or `screen`). A camera the engine would
   refuse is refused on read at its path, with the engine's reason; a screen sprite with a grid point is written
   as it is. A frame of version 7 has no `camera` key and no camera, its sprites no `space` key: all in the world.
+  Version 9 (HE-23) adds to a tile `cliff` (`null` or a fill) and `level` (an integer, read exactly and written
+  as it is: the range is the renderer's to refuse). A tile of version 7 or 8 has neither key: on the ground,
+  without a cliff.
   Names compare as `String`s (canonical equivalence) while the bytes follow
   the scalars, so `==` scenes may encode differently; one value always encodes the same. `RenderOptions` are not
   in the file: they are the replaying caller's choice. Colour bytes are read as written in every version and mean
@@ -610,7 +613,7 @@ Inside `HearthHarness`:
   the export's file it was converted from and that file's SHA-256, per reference its size and the containers it
   is laid out from, each at a pixel, both written by hand; and `vendored`, per container file the SHA-256 of the
   bytes the conversion wrote, HE-113), the containers, three scene files written by hand (`oracle-glow`,
-  `oracle-buildings`, `oracle-tiles`, version 8, canonical) and their references. `OracleTier.vendor(export:tier:views:)`
+  `oracle-buildings`, `oracle-tiles`, version 9, canonical) and their references. `OracleTier.vendor(export:tier:views:)`
   is the conversion and the one entry point: it holds the pin to the stamp of the export's index (`corpus.json`),
   refuses a dirty export, a source the index does not list and a hash that is not the index's or not the file's,
   converts each source through `ForeignPNG` and `container(_:)` (`KTX2File`: RGBA8, sRGB, straight alpha, one
