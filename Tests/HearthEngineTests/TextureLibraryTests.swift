@@ -230,7 +230,7 @@ import Testing
         library.unload("a")
         gate.open()
         _ = try await load.value
-        #expect(library.usage == TextureUsage(bytes: 0, budget: .max, residentCount: 0, pendingCount: 0))
+        #expect(library.usage == TextureUsage(bytes: 0, layerBytes: 0, budget: .max, residentCount: 0, pendingCount: 0))
         #expect(throws: EngineError.missingTexture("a")) { try Self.plan(library, [Self.quad("a")]) }
         #expect(backend.census.live == 0)
     }

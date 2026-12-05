@@ -146,6 +146,28 @@ The engine imports nothing of the harness or the host view. Inside `HearthEngine
   terraced map costs what its draws cost: `tileOrder` and the faces are reserved per frame, never per tile
   (`plan.allocations_per_1000_terraced_tiles` is 0), and the 32x32 terraced map of the seam tests, 1024 tops
   and 3120 faces, is one draw (`draws.terraced32`).
+- **`TileLayer.swift`** (HE-25, D16, E-LAYER-2, -3, -5, -6): `TileLayer`, a retained tile layer as a resource:
+  a `Sendable` final class over one `OSAllocatedUnfairLock`, made over `GridBounds` and edited by region
+  (`edit(clearing:setting:)`: the region, clamped to the bounds, cleared, then the tiles set in order, a later
+  tile on one point replacing an earlier one). An edit is all or nothing: a tile that fails `Tile.check()` or
+  lies outside the bounds is `EngineError.invalidLayerEdit` (`TileLayerFault`) and nothing is applied. The
+  layer is kept in chunks of `chunkSide` (16) by 16 tiles, addressed by `ChunkAddress` (the lattice point
+  shifted right by 4: floor division for every `Int`; `origin` is the chunk's first point), in a table of the
+  chunks that hold a tile and no other, so storage is sparse. A `Chunk` is immutable: a cell per tile place
+  (0 none, else a palette index plus one), a level per cell and a palette of `TileLook`s (a tile minus its
+  point and level); a tile's lattice point is the chunk's origin plus its cell, added as integers. An edit
+  **rebuilds** exactly the chunks a set tile or the region falls in that hold a tile before or after
+  (decoded, edited, encoded with a fresh palette), counts them (`rebuilds`, E-LAYER-2), and publishes a new
+  `Storage` with the version one higher; an edit that touches no such chunk publishes nothing. A
+  `TileLayer.Snapshot` is one version, immutable (`version`, `bounds`, `tileCount`, `maxLevel`, `chunks` row by
+  row, `tile(at:)`, `tiles(in:)`), equal and hashed by the identity of its storage, so it is cheap to keep in a
+  frame description and an edit cannot reach a snapshot already taken (E-LAYER-3). Every snapshot shares the
+  chunks it did not change with the one before it; an edit copies the table of chunk references, O(chunks),
+  which at 4096x4096 would become a paged table behind the same API. `bytes` is counted from capacities: per
+  chunk its arrays' capacities times their strides plus `chunkOverhead`, per layer the table's capacity times
+  its entry plus `layerOverhead`; a layer cleared whole costs `layerOverhead` (E-LAYER-5). Made with a
+  `TextureLibrary` (`accountedIn:`), a layer posts its bytes to that library's registry when it is made and on
+  every edit, under its own lock, and takes them out in `deinit` (below, *Accounting*).
 - **`SpriteOrder.swift`** (HE-6): `SpriteOrder`, the total order key of a sprite, (band, depth, id, part),
   ascending, the greater on top (E-SORT-1). `Sprite.order` is optional: sprites without a key are drawn first, in
   the order given, and a frame with no key sorts nothing; the keyed ones follow, by the key, each sprite's layers
@@ -541,7 +563,11 @@ Texture rules the code holds:
   frame that is refused records no use.
 - **Accounting (E-MEM-1).** Bytes are `MTLTexture.allocatedSize`, counted from admission (before the upload) until
   release; a load that does not fit evicts least-recently-used residents, or throws `textureOverBudget` and evicts
-  nothing. The registry keeps a file source's URL only, never a `.bytes` payload.
+  nothing. The registry keeps a file source's URL only, never a `.bytes` payload. Tile layers made with the
+  library (HE-25, E-LAYER-5) are accounted beside the pages, by the layer's identity (`accountLayer`,
+  `releaseLayer`): `usage.bytes` is pages plus layers and `usage.layerBytes` the layers' part. A layer is never
+  evicted or purged and its edit is never refused for the budget, since a layer is not regenerable; a load fits
+  in the budget less the layers' bytes, evicting textures to make room or throwing `textureOverBudget`.
 - **Flags (D1).** An sRGB page has an `_srgb` format, so the GPU decodes
   before it filters; a linear page's texels are linear light and read back encoded; a straight page is multiplied by
   alpha after sampling, in linear light. The mapping is `TexturePolicy.sampling`, one function. A straight page that
@@ -811,7 +837,12 @@ Inside `HearthHarness`:
   container), `render(_:target:options:)`, `capabilities`, `counters`. No view, no display link, no clock.
 - `TextureLibrary` (`Sendable`): `load(_:from:)`, `replace(_:with:)`, `unload(_:)`,
   `preload(_:onProgress:)`, `purge(_:)`, `usage`, `info(_:)`. With `TextureSource` (`.file(URL)`, `.bytes(Data)`),
-  `TextureInfo`, `TextureUsage`, `TextureSet`, `PreloadResult`, `PurgeLevel`.
+  `TextureInfo`, `TextureUsage` (`bytes`, `layerBytes`, `budget`, `residentCount`, `pendingCount`), `TextureSet`,
+  `PreloadResult`, `PurgeLevel`.
+- `TileLayer` (`Sendable`; `init(bounds:accountedIn:)`, `chunkSide`, `bounds`, `edit(clearing:setting:)`,
+  `snapshot()`, `bytes`, `rebuilds`) with `TileLayer.Snapshot` (`version`, `bounds`, `tileCount`, `maxLevel`,
+  `chunks`, `tile(at:)`, `tiles(in:)`), `ChunkAddress` (`i`, `j`, `init(containing:)`, `origin`, row-by-row
+  `Comparable`) and `TileLayerFault` (`tile(index:_:)`, `outsideBounds(index:)`).
 - `TextureContainer` (`init(data:)`), `TextureRegion`, `TextureTrim`, `TextureEncoding`, `TextureColorSpace`,
   `TextureAlpha`, `ContainerFault`, `KTX2Layout` (the subset's numbers, shared with the harness writer).
 - `GPURestrictions`, `GPUFeatures`, `GPUCapabilities`, `GPUCounters`.
@@ -891,7 +922,8 @@ Inside `HearthHarness`:
   `textureOverBudget`, `missingRegion`, `textureDescriptorRefused`, `unreadableAsset`, `unsupportedTextureEncoding`,
   `invalidSceneFile(path:reason:)`, `unsupportedSceneVersion`, `invalidSprite(index:_:)`,
   `idMapOverflow(drawables:limit:)`, `invalidGrid(_:)`, `framesInFlight(limit:)`, `invalidTile(index:_:)`,
-  `invalidCamera(_:)`. Every throwing function is `throws(EngineError)`.
+  `invalidCamera(_:)`, `invalidLayerEdit(_:)`, `invalidLayerTile(layer:at:_:)`, `layersNotDescribed`. Every
+  throwing function is `throws(EngineError)`.
 
 At `package` access, for the harness and not for a consumer (HE-27): `DrawList`, `IDColor`, `FrameCapture` and
 `OffscreenRenderer.capture(_:target:options:)` with `OffscreenRenderer.init(device:restrictions:textureBudget:idMap:)`,

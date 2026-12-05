@@ -25,8 +25,11 @@ public struct TextureInfo: Sendable, Hashable {
 
 /// The library's accounting (E-MEM-1).
 public struct TextureUsage: Sendable, Hashable {
-    /// Bytes allocated for pages: residents plus pages of loads still uploading.
+    /// Bytes the budget counts: pages (residents plus pages of loads still uploading) and the tile layers
+    /// accounted here (`layerBytes`, E-LAYER-5).
     public let bytes: Int
+    /// The part of `bytes` that tile layers hold. Never evicted or purged.
+    public let layerBytes: Int
     public let budget: Int
     public let residentCount: Int
     public let pendingCount: Int
@@ -150,9 +153,19 @@ public final class TextureLibrary: Sendable {
         state.withLock { state in
             let registry = state.registry
             return TextureUsage(
-                bytes: registry.bytes, budget: registry.budget, residentCount: registry.residentCount,
-                pendingCount: registry.pendingCount)
+                bytes: registry.bytes + registry.layerBytes, layerBytes: registry.layerBytes, budget: registry.budget,
+                residentCount: registry.residentCount, pendingCount: registry.pendingCount)
         }
+    }
+
+    /// Sets what tile layer `layer` holds (E-LAYER-5): the layer calls it when it is made and after every edit.
+    func accountLayer(_ layer: ObjectIdentifier, bytes: Int) {
+        state.withLock { $0.registry.accountLayer(layer, bytes: bytes) }
+    }
+
+    /// Takes a released layer's bytes out of the account.
+    func releaseLayer(_ layer: ObjectIdentifier) {
+        state.withLock { $0.registry.releaseLayer(layer) }
     }
 
     /// The info of `id` while it is resident.

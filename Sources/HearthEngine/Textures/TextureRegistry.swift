@@ -122,7 +122,13 @@ struct TextureRegistry: Sendable {
 
     private(set) var entries: [TextureID: Entry] = [:]
     var budget: Int
+    /// Bytes of pages: residents and loads still uploading. Layers are apart from these (`layerBytes`).
     private(set) var bytes = 0
+    /// What each tile layer accounted in this library holds (E-LAYER-5), by the layer's identity. Never evicted:
+    /// a layer is not regenerable, so it shrinks the room textures have and nothing else.
+    private(set) var layers: [ObjectIdentifier: Int] = [:]
+    /// The sum of `layers`.
+    private(set) var layerBytes = 0
     private(set) var table = TextureTable.empty
     /// How often a new table was published; a frame never publishes (challenge 5).
     private(set) var publishes = 0
@@ -175,23 +181,25 @@ struct TextureRegistry: Sendable {
         return token
     }
 
-    /// Accounts `need` bytes for the page of load `token`, evicting least-recently-used residents until it fits.
-    /// Returns `false` when the load was superseded or unloaded meanwhile (nothing accounted), and throws
-    /// `textureOverBudget`, evicting nothing, when the page cannot fit.
+    /// Accounts `need` bytes for the page of load `token`, evicting least-recently-used residents until it fits
+    /// beside the layers' bytes, which are never evicted (E-LAYER-5). Returns `false` when the load was superseded
+    /// or unloaded meanwhile (nothing accounted), and throws `textureOverBudget`, evicting nothing, when the page
+    /// cannot fit.
     mutating func admit(_ id: TextureID, token: UInt64, bytes need: Int) throws(EngineError) -> Bool {
         guard entries[id]?.token == token else { return false }
-        guard need <= budget else { throw .textureOverBudget(id: id, bytes: need, budget: budget) }
+        let room = budget - layerBytes
+        guard need <= room else { throw .textureOverBudget(id: id, bytes: need, budget: budget) }
         var victims = [TextureID]()
         var total = bytes
         let candidates = entries.compactMap { key, entry -> (TextureID, UInt64, Int)? in
             guard key != id, case .resident(let resident) = entry.state else { return nil }
             return (key, entry.lastUse, resident.page.allocatedSize)
         }.sorted { $0.1 < $1.1 }
-        for (key, _, size) in candidates where total + need > budget {
+        for (key, _, size) in candidates where total + need > room {
             victims.append(key)
             total -= size
         }
-        guard total + need <= budget else { throw .textureOverBudget(id: id, bytes: need, budget: budget) }
+        guard total + need <= room else { throw .textureOverBudget(id: id, bytes: need, budget: budget) }
         for key in victims {
             evict(key)
         }
@@ -230,6 +238,18 @@ struct TextureRegistry: Sendable {
             entry.state = .failed(error)
             entries[id] = entry
         }
+    }
+
+    /// Sets what the layer `layer` holds to `bytes`: on its creation and after every edit. Never refused and
+    /// never evicts: the next load makes room among textures (E-LAYER-5).
+    mutating func accountLayer(_ layer: ObjectIdentifier, bytes: Int) {
+        layerBytes += bytes - (layers[layer] ?? 0)
+        layers[layer] = bytes
+    }
+
+    /// Takes a released layer's bytes out of the account.
+    mutating func releaseLayer(_ layer: ObjectIdentifier) {
+        layerBytes -= layers.removeValue(forKey: layer) ?? 0
     }
 
     mutating func unload(_ id: TextureID) {

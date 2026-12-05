@@ -128,9 +128,27 @@ public enum EngineError: Error, Sendable, Equatable, CustomStringConvertible {
     case invalidTile(index: Int, TileFault)
     /// A camera that cannot exist: a value that is not finite, or a scale nothing maps back through (E-CAM-1).
     case invalidCamera(CameraFault)
+    /// An edit of a tile layer that is refused whole: a tile that breaks a rule of `Tile`, or one outside the
+    /// layer's bounds (E-LAYER-2). Nothing of the edit is applied.
+    case invalidLayerEdit(TileLayerFault)
+    /// A tile of the layer at this place in `FrameDescription.tileLayers`, at this lattice point, cannot be
+    /// drawn: the faults of `invalidTile`, for a tile that has no index in `FrameDescription.tiles`. Of several
+    /// faulty tiles the first drawn is named, as for loose tiles; a layer on a frame without a usable projection
+    /// names its first tile row by row.
+    case invalidLayerTile(layer: Int, at: LatticePoint, TileFault)
+    /// A frame report names a drawable by its place in the description (`tile:<index>`), and a tile of a
+    /// retained layer has none: the report of a frame with a visible layer tile is refused until the report
+    /// says layer tiles (a later version).
+    case layersNotDescribed
 
     public var description: String {
         switch self {
+        case .invalidLayerEdit(let fault):
+            "layer edit refused: \(fault)"
+        case .invalidLayerTile(let layer, let at, let fault):
+            "tile (\(at.i), \(at.j)) of layer \(layer): \(fault)"
+        case .layersNotDescribed:
+            "the frame draws tiles of a retained layer, which this format does not describe"
         case .invalidCamera(let fault):
             "invalid camera: \(fault)"
         case .invalidTile(let index, let fault):
