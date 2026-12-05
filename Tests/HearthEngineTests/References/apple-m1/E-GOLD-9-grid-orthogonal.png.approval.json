@@ -1,0 +1,10 @@
+{
+  "approved_at": "2026-12-05T06:32:39.734Z",
+  "approved_by": "u_0WmmRsF8EowPqT9IYp8D2w",
+  "gallery": "https://claude.ai/artifact/Gss5RAMXWrayBQTPHJQHiY",
+  "gallery_row": "HE-106-E-GOLD-9-orthogonal",
+  "image": "Tests/HearthEngineTests/References/apple-m1/E-GOLD-9-grid-orthogonal.png",
+  "round": 2,
+  "schema": "hearth.reference-approval/1",
+  "sha256": "a1270f3b8a65ed674de38f1a98b6ca06fec8bcb00695ce0e40e9354f5763206f"
+}
