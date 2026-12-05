@@ -13,7 +13,8 @@ rules live here, with a self-test, and nothing in them needs a network.
 
 stage   Checks the manifest the loop wrote for a ticket's candidates (a JSON list; per image `path`,
         `catalogue_id`, `variant`, `gpu_family`, `intent`, `view`, optionally `gates`, `render`, `diff`,
-        and `old_view` when the reference changed since REV) and copies into DIR what the loop uploads.
+        `render_label`, and `old_view` when the reference changed since REV) and copies into DIR what the
+        loop uploads.
         Prints, per row id, the files, the row field each URL fills and the label of each composite.
         What the owner is shown is the image as the engine draws it (E-GOLD-7, the Decision on HE-66): a
         stored reference is the premultiplied readback, and a viewer that blends its alpha shows every
@@ -25,7 +26,10 @@ stage   Checks the manifest the loop wrote for a ticket's candidates (a JSON lis
         other bytes, or a composite is missing or not the file the view was written with. This script
         decodes no image and converts nothing: the pixels are the harness's, and the harness writes a
         view only for the bytes that are the encoding of the image it composited. The render is
-        copied as it is, without a view: nothing here knows whether it holds transparency.
+        copied as it is, without a view: nothing here knows whether it holds transparency. A render
+        that is not the plain readback says so in `render_label`, one line of at most 80 characters
+        (HE-106: "annotated for review", a reading aid made from the stored reference); the label is
+        printed with the plan, goes into the row as `render_label` and is refused without a `render`.
         A reference that changed since REV must name its `diff` (D22 rule 1), and the diff is held to the
         two images (HE-86): `ReferenceStore.writeBaseDiff` writes the old view with the difference map
         beside it and records in the view the map's hash and the hash of the candidate it was measured
@@ -127,6 +131,8 @@ URL_FIELDS = VIEW_FIELDS + ("render_url",) + OLD_VIEW_FIELDS + ("diff_url",)
 CANDIDATE_FIELDS = VIEW_FIELDS + ("render_url",)
 DECISION_FIELDS = ("decision_note", "decided_at", "decided_by", "decided_sha256")
 NOTE_LIMIT = 4000
+# What a manifest may say of its render in `render_label`, and the row beside `render_url` (HE-106).
+RENDER_LABEL_LIMIT = 80
 
 
 class Refused(Exception):
@@ -477,6 +483,15 @@ def manifest_entries(manifest, ticket, root):
                 if why:
                     no("%s: %s" % (field, why))
                 entry[field] = p
+        label = e.get("render_label")
+        if label is not None:
+            # A render that is not the plain readback says what it is (HE-106: "annotated for review"), so the
+            # owner does not take a reading aid for the image under approval.
+            if "render" not in entry:
+                no("render_label: a label for no render")
+            if not text(label) or "\n" in text(label) or len(text(label)) > RENDER_LABEL_LIMIT:
+                no("render_label is not one line of text of at most %d characters" % RENDER_LABEL_LIMIT)
+            entry["render_label"] = text(label)
         try:
             entry["view"] = load_view(root, e.get("view"), entry["sha256"])
         except Refused as x:
@@ -557,6 +572,8 @@ def stage(ticket, base, manifest, out_dir, root=ROOT):
             raise Refused("manifest entry %d: diff: named for a reference with no other image at the base" % k)
         if "render" in e:
             put("render_url", "render", os.path.join(root, e["render"]))
+            if "render_label" in e:
+                labels[label_field("render_url")] = e["render_label"]
         plan.append({"id": e["id"], "path": e["path"], "sha256": e["sha256"], "changed": changed,
                      "uploads": uploads, "labels": labels})
     os.makedirs(out_dir, exist_ok=True)
@@ -717,6 +734,11 @@ def rows_for(ticket, rnd, manifest, urls, staged, now, root=ROOT):
                 raise Refused("%s: %s was staged and has no URL" % (e["id"], field))
             if field in row and field not in s["uploads"]:
                 raise Refused("%s: %s has a URL and was not staged" % (e["id"], field))
+        # The label of a render goes with the render's own picture, never with the reference standing in for it.
+        if "render_label" in e:
+            if "render_url" not in row:
+                raise Refused("%s: render_label without a render_url" % e["id"])
+            row["render_label"] = e["render_label"]
         row.setdefault("render_url", row["reference_url"])
         rows.append(row)
     return rows
@@ -1407,6 +1429,34 @@ def self_test():
         check("E-GOLD-7 stage: a changed reference stages the diff its old view records",
               staged(changed, "diff_url") == png + b"diff"
               and changed["uploads"]["diff_url"] == os.path.join(out_dir, rid + ".diff.png"))
+        # HE-106: a render that is a reading aid says so, and the label travels with its picture.
+        label_dir = os.path.join(tmp, "staged-label")
+        labelled_render = dict(new_entry, render=render, render_label="  annotated for review ")
+        with_label = stage(7, "main", [labelled_render], label_dir, root)[0]
+        check("stage: a render's label goes into the plan beside its picture, and the reference stays byte for byte",
+              with_label["labels"] == {"render_label": "annotated for review"}
+              and staged(with_label, "render_url") == png + b"render"
+              and digest(staged(with_label, "reference_url")) == n_sha == with_label["sha256"]
+              and sorted(with_label["uploads"]) == ["reference_url", "render_url"]
+              and stage(7, "main", [dict(new_entry, render=render)], label_dir, root)[0]["labels"] == {}
+              and stage(7, "main", [dict(changed_entry, render_label="annotated for review")], label_dir, root)[0]["labels"]
+              == {"reference_label": "over #1E232B", "reference_light_label": "over #F3F2EE", "render_label": "annotated for review"}
+              and stage(7, "main", [dict(labelled_render, render_label="x" * 80)], label_dir, root)[0]["labels"]
+              == {"render_label": "x" * 80})
+
+        def label_why(e):
+            return why_refused(lambda: stage(7, "main", [e], os.path.join(tmp, "staged-no-label"), root))
+
+        bad_label = "manifest entry 0: render_label is not one line of text of at most 80 characters"
+        check("stage: a render label without a render, empty, of two lines, too long or no text is refused, nothing copied",
+              label_why(dict(new_entry, render_label="annotated for review")) == "manifest entry 0: render_label: a label for no render"
+              and label_why(dict(labelled_render, render_label="")) == bad_label
+              and label_why(dict(labelled_render, render_label="  ")) == bad_label
+              and label_why(dict(labelled_render, render_label="annotated\nfor review")) == bad_label
+              and label_why(dict(labelled_render, render_label="x" * 81)) == bad_label
+              and label_why(dict(labelled_render, render_label=3)) == bad_label
+              and label_why(dict(labelled_render, render_label=["annotated"])) == bad_label
+              and not os.path.exists(os.path.join(tmp, "staged-no-label")))
         both_dir = os.path.join(tmp, "staged-both")
         old_composites = view(None, "E-TEX-1-a.old-edges", (b"old over dark", b"old over light"), sha=h, diff=recorded)
         both = stage(7, "main", [dict(changed_entry, old_view=old_composites)], both_dir, root)[0]
@@ -1773,6 +1823,23 @@ def self_test():
         def rows_why(e, **urls):
             return why_refused(lambda: rows7([e], {rid: dict(urls, reference_url=link)}))
 
+        # HE-106: the row says what its render is, and only beside the render's own picture.
+        lid = "HE-7-E-TEX-3-new"
+        row_labelled = rows7([labelled_render], {lid: {"reference_url": link, "render_url": link + "?r"}})[0]
+        check("rows: a labelled render's row carries the label beside the render's URL, and no other row has one",
+              row_labelled["render_label"] == "annotated for review" and row_labelled["render_url"] == link + "?r"
+              and row_labelled["reference_url"] == link and row_labelled["sha256"] == n_sha
+              and row_labelled["status"] == "in_review" and "reference_label" not in row_labelled
+              and "render_label" not in rows7([dict(new_entry, render=render)],
+                                              {lid: {"reference_url": link, "render_url": link + "?r"}})[0]
+              and "render_label" not in rows7([new_entry], {lid: {"reference_url": link}})[0])
+        check("rows: a render label with no URL of the render is refused, never put beside the reference",
+              why_refused(lambda: rows7([labelled_render], {lid: {"reference_url": link}}))
+              == lid + ": render_label without a render_url"
+              and why_refused(lambda: rows7([dict(new_entry, render_label="annotated for review")], {lid: {"reference_url": link}}))
+              == "manifest entry 0: render_label: a label for no render"
+              and why_refused(lambda: rows7([labelled_render], {lid: {"reference_url": link, "render_label": "mine"}}))
+              == lid + ": render_label is not a row field a URL fills")
         opaque_now = dict(changed_entry, view=view(p, "E-TEX-1-a.opaque"))
         labelled = rows7([dict(changed_entry, old_view=old_composites)],
                          {rid: {"reference_url": link, "reference_light_url": link + "?l", "old_reference_url": link + "?o",

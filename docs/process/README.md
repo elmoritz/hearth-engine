@@ -168,7 +168,11 @@ The loop never waits for it and no agent ever writes a decision into it.
 `render_url`, for a changed reference `old_reference_url` and `diff_url`, and `submitted_at`. A partly transparent
 image has two pictures, so its row also carries `reference_light_url`, and `reference_label` and
 `reference_light_label` ("over #1E232B", "over #F3F2EE"); a changed reference that was partly transparent likewise
-`old_reference_light_url` and the two `old_reference_*_label` fields. `sha256` is always the hash of the stored
+`old_reference_light_url` and the two `old_reference_*_label` fields. A render that is not the plain readback
+says what it is in `render_label` (HE-106): the grid scenes' render is the annotated companion of the stored
+reference, labelled "annotated for review", a reading aid made from the stored file that the owner reads beside
+the reference and does not approve. The manifest entry names the label as `render_label` beside `render`; `stage`
+prints it with the plan and `rows` writes it into the row, and both refuse a label without a render. `sha256` is always the hash of the stored
 file at `path`, never of a picture of it. A decision is the
 page's to write: `status`, `decision_note`, `decided_at`, `decided_by` and `decided_sha256`, the hash the owner saw
 (the row's `sha256`).
