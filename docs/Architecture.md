@@ -130,8 +130,18 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   walls would be its neighbours' to draw, and the upper end bounds the draws of one tile. Sprites needed
   nothing: `GridPoint.h` was placed along `k` since HE-22. **Not built:** the crossfade target and the
   overlay lie on the lifted top and are still blended after every ground (E-PASS-3), so on a tile that a
-  nearer raised tile hides they show through it; and every face of every cliff is drawn, hidden or not, since
-  a loose tile does not know its neighbours (a retained layer does, #25).
+  nearer raised tile hides they show through it; every face of every cliff is drawn, hidden or not, since
+  a loose tile does not know its neighbours (a retained layer does, #25); and **raised tiles occlude tiles
+  only.** Every quad and every sprite is planned after every tile (`FramePlan.init`: the grounds, the quads,
+  what the tiles blend, then "Sprites after every quad"), so a quad or a sprite that stands behind a nearer
+  raised tile is drawn over that tile's cliff and top. `GridPoint.h` places a sprite on a terrace; nothing
+  hides it behind one. The sprite order (`SpriteOrder`, and the box sort of #24) is an order among sprites
+  and knows no tile, so no id of either proves this picture, and none of E-ELEV-1..3 draws a sprite behind
+  a raised tile. The fix is the one the blended tile layers need: tiles, quads and sprites interleaved by
+  depth, which changes E-PASS-3's order and the batch count, or a depth attachment the ground writes. A
+  terraced map costs what its draws cost: `tileOrder` and the faces are reserved per frame, never per tile
+  (`plan.allocations_per_1000_terraced_tiles` is 0), and the 32x32 terraced map of the seam tests, 1024 tops
+  and 3120 faces, is one draw (`draws.terraced32`).
 - **`SpriteOrder.swift`** (HE-6): `SpriteOrder`, the total order key of a sprite without a box, (band, depth, id,
   part), ascending, the greater on top (E-SORT-1). `Sprite.order` is optional: sprites without a key are drawn
   first, in the order given, and a frame with no key sorts nothing; the keyed ones follow, by the key alone, each
@@ -878,7 +888,13 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   (`GridPadding.maxHeight`); picking (#26, E-PICK-3) answers with the last tile of `tileOrder` whose prism
   holds the point. Blended tile layers under a nearer raised tile are the open end (*Not built*, above):
   drawing them right means interleaving them with nearer grounds, which is a change of E-PASS-3's order and
-  of the batch count, or a depth attachment. Per-corner heights (D13's slopes) are further fields of `Tile`
+  of the batch count, or a depth attachment. Quads and sprites are the same open end, wider: they are drawn
+  after every tile and no raised tile hides one that stands behind it. Whatever puts something on a terraced
+  map (the box sort of #24, a retained layer of #25) inherits that: its own ids compare sprites with sprites
+  and layers with loose tiles, and pass with a sprite painted over the cliff in front of it. It needs a row
+  of its own (a sprite behind a cliff, judged by the scan of `ElevationGPUTests.Terrace`) before a consumer
+  stands anything behind a raised tile. Of several faulty tiles a raised frame names the first drawn, not
+  the lowest index (`EngineError.invalidTile`). Per-corner heights (D13's slopes) are further fields of `Tile`
   and a level per vertex in the corner function, which then no longer shares one level across the outline.
   A per-tile colour (#42) is a field beside `dim` and of `Shading`, and a highlight layer a second list of tiles drawn with
   the blended ones. An outline that is not four vertices needs a draw of its own (a fan per tile), not this
@@ -889,7 +905,8 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   sprite over it. Tiles under them are a change of their stored references (E-GOLD-9).
 - **The grid** (HE-22): whatever needs the lattice reads `GridProjection` and nothing else. Elevation (HE-23) is
   the `k` vector, `cliffEdges` and `GridPadding.maxHeight`; the box sort (#24) reads `Sprite.grid` and `depth(of:)` inside
-  `SpriteOrder.drawOrder`, which already takes the projection; tile layers (#25) draw `tileOutline` over
+  `SpriteOrder.drawOrder`, which already takes the projection, and orders boxes among boxes: a box stands on a
+  raised tile through `GridPoint.h`, and is not hidden by a nearer raised tile (*Elevation*, Not built); tile layers (#25) draw `tileOutline` over
   `visibleTiles` of a camera's `WorldRect`; picking (#26) is `gridPoint(at:height:)`. A tile that is not a
   parallelogram is another `outline` (and, for hex, a finer lattice); the camera (HE-8) hands `visibleTiles`
   its rectangle as `visibleWorld(width:height:)`. The three test projections are the harness's
@@ -925,7 +942,8 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   it. Elevation (HE-23) left these scenes as they were, every box on the ground: its three ids are analytic,
   and the references were candidates in the owner's review. A scene of terraces, with boxes raised through
   `GridPoint.h` on raised tiles, is a scene of its own and a stored reference of its own when a ticket needs
-  a person to look at one. A scene whose reference a person must
+  a person to look at one; a box behind a raised tile in it shows the picture *Elevation* lists as not
+  built. A scene whose reference a person must
   read tells its parts apart in what the engine draws (a hue and an edge per box, lines on the ground) and
   leaves numbers, legends and second views to the reference's companion (*Engine references*). A catalogue scene is a function of time
   (E-HAR-2 renders every one at two times), so a scene of things that stand still carries something that

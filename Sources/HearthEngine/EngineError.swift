@@ -112,7 +112,10 @@ public enum EngineError: Error, Sendable, Equatable, CustomStringConvertible {
     /// that number, so it is a caller of the submitter that sees this.
     case framesInFlight(limit: Int)
     /// The tile at this index of the frame cannot be drawn: no projection or one whose outline is not four
-    /// vertices, a value that is not finite, a vertex past a `Float`, a trimmed fill (E-TILE-1..5).
+    /// vertices, a value that is not finite, a vertex past a `Float`, a trimmed fill (E-TILE-1..5), a level
+    /// outside its range (E-ELEV-1). The index is the tile's in `FrameDescription.tiles`. Of several faulty
+    /// tiles the one named is the first that is drawn: the lowest index in a frame on the ground, and the
+    /// farthest, ties by the lower index, in a frame with a raised tile, whose tiles are drawn far to near.
     case invalidTile(index: Int, TileFault)
     /// A camera that cannot exist: a value that is not finite, or a scale nothing maps back through (E-CAM-1).
     case invalidCamera(CameraFault)

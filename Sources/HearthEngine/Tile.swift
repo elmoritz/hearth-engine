@@ -35,6 +35,11 @@
 ///
 /// The crossfade target and the overlay lie on the lifted top and are still blended after every ground: on a
 /// tile that a nearer raised tile hides they show through that tile.
+///
+/// Raised tiles hide one another and nothing else. Every quad and every sprite of the frame is drawn after
+/// every tile, so one that stands behind a nearer raised tile is drawn over that tile's cliff and top instead
+/// of being hidden by them: a sprite's `GridPoint.h` places it, and its order is among sprites only. Until the
+/// engine orders them with the ground, a frame is right when nothing stands where a raised tile would hide it.
 public struct Tile: Sendable, Hashable {
     /// The highest level a tile can have. A cliff is one draw per level step and facing edge, so the bound is
     /// what keeps the draws of one tile bounded.
