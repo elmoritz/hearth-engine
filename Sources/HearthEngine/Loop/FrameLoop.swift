@@ -242,7 +242,8 @@ public final class FrameLoop {
     /// The last refusal reported, so a frame refused on every tick is logged once.
     private var lastRefusal: EngineError?
     /// The sort cycles of the last frame submitted, so a cycle that lasts is reported once (E-SORT-8).
-    private var lastSortCycles: Set<SortCycle> = []
+    /// Ordered as the sort orders them (by band, then ids), so equal lists are equal sets.
+    private var lastSortCycles: [SortCycle] = []
 
     private static let log = Logger(subsystem: "HearthEngine", category: "FrameLoop")
 
@@ -427,11 +428,14 @@ public final class FrameLoop {
             lastRefusal = nil
             // A cycle the frame before did not have is reported, one warning each: compared as values, so a
             // second cycle beside a lasting one, and a cycle that gained or lost a box, are new.
+            // Arrays, not sets: nothing is allocated per frame, and a lasting cycle costs one comparison.
             let cycles = submitter.sortCycles
-            for cycle in cycles where !lastSortCycles.contains(cycle) {
-                emit(.warning(.sortCycle(cycle)))
+            if cycles != lastSortCycles {
+                for cycle in cycles where !lastSortCycles.contains(cycle) {
+                    emit(.warning(.sortCycle(cycle)))
+                }
+                lastSortCycles = cycles
             }
-            lastSortCycles = Set(cycles)
             onPresented?(shown)
         } catch {
             if error != lastRefusal {
