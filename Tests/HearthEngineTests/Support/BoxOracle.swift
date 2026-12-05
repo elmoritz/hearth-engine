@@ -48,6 +48,9 @@ enum BoxOracle {
         /// A 2:1 diamond whose height step is a quarter tile: the view weighs height half as much as on the test
         /// projections (E-SORT-10).
         static let quarterStep = Projection(name: "diamond64x32-step8", i: (32, 16), j: (-32, 16), k: (0, -8))
+        /// A diamond whose axes run up the screen, away from the viewer: the view direction's `i` and `j` are
+        /// negative, so the greater `i` is the farther.
+        static let receding = Projection(name: "receding", i: (-24, -14), j: (24, -14), k: (0, -14))
         /// A flat view: height moves nothing on screen.
         static let flat = Projection(name: "flat", i: (32, 0), j: (0, 32), k: (0, 0))
     }

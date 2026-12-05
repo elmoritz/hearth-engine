@@ -342,7 +342,7 @@ enum BoxSort {
         }
 
         mutating func pop() -> Int? {
-            guard let last = items.popLast() else { return nil }
+            guard let last = items.popLast() else { return nil }  // cov:allow - the sort pops only after a push: a stall always finds a source
             guard !items.isEmpty else { return last }
             let top = items[0]
             items[0] = last

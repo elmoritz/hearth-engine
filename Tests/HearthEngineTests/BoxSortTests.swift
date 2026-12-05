@@ -373,6 +373,36 @@ struct BoxSortTests {
         }
     }
 
+    @Test func `E-SORT-3 a projection whose axes run away from the viewer orders by them the other way`() throws {
+        let projection = Projection.receding
+        let grid = try projection.engine()
+        let view = BoxSort.View(grid)
+        #expect(view.direction.x < 0 && view.direction.y < 0 && view.direction.z == 1)
+        var related = 0
+        for seed in Self.seeds.prefix(500) {
+            let judgement = BoxOracle.Judgement(BoxOracle.boxes(seed: seed), projection)
+            let extents = judgement.boxes.map(Self.extent)
+            for a in extents.indices {
+                for b in extents.indices where b > a {
+                    let expected: BoxSort.Relation =
+                        switch judgement.verdicts[a][b] {
+                        case .firstInFront: .inFront
+                        case .secondInFront: .behind
+                        case .apart, .undecided: .none
+                        }
+                    #expect(BoxSort.relation(extents[a], extents[b], view: view) == expected, "seed \(seed): \(a) \(b)")
+                    if expected != .none { related += 1 }
+                }
+            }
+        }
+        #expect(related > 500)
+        // Neighbours along i: the one at the greater i is behind; and a mover inside a box near its far end too.
+        #expect(try Self.relation(Box.tiles(2, 0, 0, size: (1, 1), height: 1), Box.tiles(1, 0, 0, size: (1, 1), height: 1), projection) == .behind)
+        let wide = BoxSort.Extent(min: SIMD3(0, 0, 0), max: SIMD3(4, 1, 1))
+        let inside = BoxSort.Extent(min: SIMD3(3.5, 0.25, 0), max: SIMD3(3.9, 0.75, 1))
+        #expect(BoxSort.relation(inside, wide, view: view) == .behind)
+    }
+
     @Test func `E-SORT-3 a flat projection orders boxes by height alone`() throws {
         let flat = Projection.flat
         let low = Box.tiles(0, 0, 0, size: (2, 2), height: 1)
