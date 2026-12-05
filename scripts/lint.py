@@ -18,6 +18,11 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
+# An import of a module outside the listed ones: attributes (`@testable`), a declaration kind
+# (`import struct Foundation.URL`) and a submodule (`import os.log`) are read through to the module's name.
+IMPORT = (r"^\s*(?:@\w+(?:\([^)]*\))?\s+)*import\s+(?:(?:typealias|struct|class|enum|protocol|let|var|func)\s+)?"
+          r"(?!(?:typealias|struct|class|enum|protocol|let|var|func|%s)\b)\w")
+
 # (rule, enforces, path regex, exempt path regex or None, pattern, message)
 RULES = [
     ("clock", "E-HAR-2", r"^(Sources|Tests)/.*\.swift$", r"DisplayLink",
@@ -71,6 +76,11 @@ RULES = [
      "a package dependency; the engine has none"),
     ("manifest", "E-CORPUS-2", r"^(Sources|Tests)/.*\.swift$", None, r"\b(layers|tile|sheet)\.json\b",
      "a kit manifest name; the engine never reads a kit manifest (D21)"),
+    ("engine-imports", "E-HOST-1", r"^Sources/HearthEngine/.*\.swift$", None,
+     IMPORT % "Foundation|Metal|QuartzCore|os|Dispatch",
+     "HearthEngine imports Foundation, Metal, QuartzCore, os and Dispatch only (Architecture, module map)"),
+    ("host-imports", "E-HOST-1", r"^Sources/HearthHost/.*\.swift$", None, IMPORT % "AppKit|HearthEngine",
+     "HearthHost imports AppKit and HearthEngine only (Architecture, module map)"),
 ]
 EMOJI = re.compile("[%s-%s%s-%s%s%s%s]" % tuple(chr(c) for c in (0x1F000, 0x1FAFF, 0x2600, 0x27BF, 0x2B50, 0x2B55, 0xFE0F)))
 EMOJI_PATHS = re.compile(r"\.(swift|metal|h|md|py|sh|json|yml|yaml|txt)$|^scripts/[^/.]+$|^Package\.swift$")
@@ -205,6 +215,23 @@ def self_test():
                                    ("if d.argumentBuffersSupport == .tier1 {}", [])],
         "Sources/Engine/GPU/TextureDoor.swift": [("let t = device.makeTexture(descriptor: d)", [])],
         "Sources/Engine/GPU/TexturePolicy.swift": [("static let shaderWrite = TextureUsageFlags(rawValue: 4)", [])],
+        "Sources/HearthEngine/I.swift": [("import Foundation", []),
+                                         ("import os.log", []),
+                                         ("import struct Foundation.URL", []),
+                                         ("import Dispatch", []),
+                                         ("// import AppKit", []),
+                                         ("let importer = 1", []),
+                                         ("import AppKit", ["engine-imports"]),
+                                         ("  import UIKit", ["engine-imports"]),
+                                         ("@testable import HearthHarness", ["engine-imports"]),
+                                         ("import class AppKit.NSView", ["engine-imports"]),
+                                         ("import Metal4Shim", ["engine-imports"])],
+        "Sources/HearthHost/H.swift": [("import AppKit", []),
+                                       ("import HearthEngine", []),
+                                       ("import Metal", ["host-imports"]),
+                                       ("import HearthHarness", ["host-imports"]),
+                                       ("@_exported import Foundation", ["host-imports"])],
+        "Sources/HearthHarness/X.swift": [("import CryptoKit", []), ("import AppKit", [])],
         "Tests/EngineTests/T.swift": [("try await Task.sleep(for: .seconds(1))", ["sleep"]),
                                       ("let x = try! f()", []),
                                       ("let s = load(\"sheet.json\")", ["manifest"])],

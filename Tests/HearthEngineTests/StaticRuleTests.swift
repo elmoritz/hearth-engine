@@ -39,6 +39,41 @@ import Testing
         #expect(hits == ["Package.swift:1: [deps]", "Sources/Engine/A.swift:1: [concurrency]", "Sources/Engine/A.swift:2: [concurrency]"])
     }
 
+    // MARK: E-HOST-1, the static half: what each library may import
+
+    @Test func `E-HOST-1 the import lints fail on AppKit in the engine and on Metal in the host`() throws {
+        let hits = try Repo.lint(fixture: "imports", [
+            "Sources/HearthEngine/A.swift": ["import AppKit", "  import UIKit", "@testable import HearthHarness", "import class AppKit.NSView"],
+            "Sources/HearthHost/B.swift": ["import Metal", "import HearthHarness", "@_exported import Foundation"],
+        ])
+        #expect(hits == [
+            "Sources/HearthEngine/A.swift:1: [engine-imports]", "Sources/HearthEngine/A.swift:2: [engine-imports]",
+            "Sources/HearthEngine/A.swift:3: [engine-imports]", "Sources/HearthEngine/A.swift:4: [engine-imports]",
+            "Sources/HearthHost/B.swift:1: [host-imports]", "Sources/HearthHost/B.swift:2: [host-imports]",
+            "Sources/HearthHost/B.swift:3: [host-imports]",
+        ])
+    }
+
+    @Test func `E-HOST-1 the import lints pass the allowed modules submodules and comments`() throws {
+        let hits = try Repo.lint(fixture: "imports-edge", [
+            "Sources/HearthEngine/A.swift": [
+                "import Foundation", "import Metal", "import QuartzCore", "import os.log", "import Dispatch",
+                "import struct Foundation.URL", "// import AppKit", "let importer = 1",
+            ],
+            "Sources/HearthHost/B.swift": ["#if os(macOS)", "import AppKit", "import HearthEngine", "#endif"],
+            "Sources/HearthHarness/C.swift": ["import CryptoKit", "import AppKit"],
+            "Tests/EngineTests/T.swift": ["import AppKit", "@testable import HearthHost"],
+        ])
+        #expect(hits == [])
+    }
+
+    @Test func `E-HOST-1 the import lints pass the tree`() throws {
+        #expect(try Repo.lintTree().filter { $0.contains("[engine-imports]") || $0.contains("[host-imports]") } == [])
+        // The lints read the two libraries the module map draws a line around, and the host library exists.
+        #expect(Repo.sourceFiles().contains { $0.hasPrefix("Sources/HearthEngine/") && $0.hasSuffix(".swift") })
+        #expect(Repo.sourceFiles().contains { $0.hasPrefix("Sources/HearthHost/") && $0.hasSuffix(".swift") })
+    }
+
     // MARK: E-HAR-2, the lint half
 
     @Test func `E-HAR-2 the clock lint fails on each clock read the catalogue names`() throws {
