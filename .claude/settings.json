@@ -50,7 +50,6 @@
       "Bash(dirname:*)",
       "Bash(realpath:*)",
       "Bash(tee:*)",
-      "Bash(env:*)",
       "Bash(which:*)",
       "Bash(command -v:*)",
       "Bash(ps:*)",
