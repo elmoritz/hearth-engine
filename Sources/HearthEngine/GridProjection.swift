@@ -62,12 +62,19 @@ public enum GridFault: Error, Sendable, Equatable, CustomStringConvertible {
     case axesParallel
     /// The tile outline has fewer than three vertices.
     case outlineTooShort(vertices: Int)
+    /// A visible-tile budget no zoom can keep (E-LAYER-7): below 1, or less than what one padded tile in a view
+    /// zoomed in without end already shows.
+    case budgetTooSmall(Int)
+    /// A view whose width or height is not positive.
+    case viewNotPositive
 
     public var description: String {
         switch self {
         case .valueNotFinite(let what): "its \(what) is not finite"
         case .axesParallel: "its axes i and j do not span the plane"
         case .outlineTooShort(let vertices): "a tile outline of \(vertices) vertices is not a polygon"
+        case .budgetTooSmall(let budget): "no zoom keeps the visible tiles within a budget of \(budget)"
+        case .viewNotPositive: "a view without area shows no tile"
         }
     }
 }
@@ -389,53 +396,104 @@ public struct GridProjection: Sendable, Hashable {
     public func visibleTiles(
         in rect: WorldRect, padding: GridPadding = .none, within bounds: GridBounds
     ) throws(EngineError) -> GridRange {
-        let values = [
-            ("rect.minX", rect.minX), ("rect.minY", rect.minY), ("rect.maxX", rect.maxX), ("rect.maxY", rect.maxY),
-            ("padding.maxHeight", padding.maxHeight), ("padding.left", padding.left), ("padding.right", padding.right),
-            ("padding.top", padding.top), ("padding.bottom", padding.bottom),
-        ]
-        for (name, value) in values where !value.isFinite {
-            throw .invalidGrid(.valueNotFinite(name))
+        var rows = [GridRange.Row]()
+        try eachVisibleRow(in: rect, padding: padding, within: bounds) { j, run in
+            rows.append(GridRange.Row(j: j, i: run))
         }
+        return GridRange(rows: rows)
+    }
+
+    /// `visibleTiles` as a walk: `body` is called with each row `j` that has a visible tile and its run of `i`,
+    /// rows ascending. It allocates nothing, so a frame that culls a retained layer pays per row and never per
+    /// tile (E-LAYER-4). Throws what `visibleTiles` throws.
+    func eachVisibleRow(
+        in rect: WorldRect, padding: GridPadding, within bounds: GridBounds, _ body: (Int, ClosedRange<Int>) -> Void
+    ) throws(EngineError) {
+        try GridProjection.requireFinite(
+            ("rect.minX", rect.minX), ("rect.minY", rect.minY), ("rect.maxX", rect.maxX), ("rect.maxY", rect.maxY))
+        try GridProjection.requireFinite(padding)
         let extent = extent(padding)
         // A tile intersects when its lattice point lies in the rectangle grown by the extent; the rows of that
         // rectangle's corners bound the rows to look at.
         var low = Double.infinity
         var high = -Double.infinity
-        for x in [rect.minX - extent.maxX, rect.maxX - extent.minX] {
-            for y in [rect.minY - extent.maxY, rect.maxY - extent.minY] {
-                let row = gridPoint(at: WorldPoint(x: x, y: y)).j
-                low = min(low, row)
-                high = max(high, row)
-            }
+        func corner(_ x: Double, _ y: Double) {
+            let row = gridPoint(at: WorldPoint(x: x, y: y)).j
+            low = min(low, row)
+            high = max(high, row)
         }
+        corner(rect.minX - extent.maxX, rect.minY - extent.maxY)
+        corner(rect.minX - extent.maxX, rect.maxY - extent.minY)
+        corner(rect.maxX - extent.minX, rect.minY - extent.maxY)
+        corner(rect.maxX - extent.minX, rect.maxY - extent.minY)
         let first = GridProjection.clamped(low.rounded(.down) - 1, to: bounds.j)
         let last = GridProjection.clamped(high.rounded(.up) + 1, to: bounds.j)
-        var rows = [GridRange.Row]()
-        guard first <= last else { return GridRange(rows: rows) }
+        guard first <= last else { return }
+        // Along the row x rises with i or falls with it, and so does y: each constraint is a prefix or a
+        // suffix of the row, and the run is what the four leave.
+        let risingX = i.x >= 0
+        let risingY = i.y >= 0
         for j in first...last {
             func box(_ i: Int) -> WorldRect {
                 self.bounds(at: worldPoint(of: LatticePoint(i: i, j: j)), extent)
             }
-            // Along the row x rises with i or falls with it, and so does y: each constraint is a prefix or a
-            // suffix of the row, and the run is what the four leave.
-            let risingX = self.i.x >= 0
-            let risingY = self.i.y >= 0
-            let starts = [
+            let start = max(
                 GridProjection.first(in: bounds.i) { risingX ? box($0).maxX >= rect.minX : box($0).minX <= rect.maxX },
-                GridProjection.first(in: bounds.i) { risingY ? box($0).maxY >= rect.minY : box($0).minY <= rect.maxY },
-            ]
-            let ends = [
+                GridProjection.first(in: bounds.i) { risingY ? box($0).maxY >= rect.minY : box($0).minY <= rect.maxY })
+            let end = min(
                 GridProjection.first(in: bounds.i) { risingX ? box($0).minX > rect.maxX : box($0).maxX < rect.minX },
-                GridProjection.first(in: bounds.i) { risingY ? box($0).minY > rect.maxY : box($0).maxY < rect.minY },
-            ]
-            let start = max(starts[0], starts[1])
-            let end = min(ends[0], ends[1]) - 1
+                GridProjection.first(in: bounds.i) { risingY ? box($0).minY > rect.maxY : box($0).maxY < rect.minY }) - 1
             if start <= end {
-                rows.append(GridRange.Row(j: j, i: start...end))
+                body(j, start...end)
             }
         }
-        return GridRange(rows: rows)
+    }
+
+    /// Throws `invalidGrid(.valueNotFinite)` naming the first value that is not finite.
+    private static func requireFinite(_ values: (String, Double)...) throws(EngineError) {
+        for (name, value) in values where !value.isFinite {
+            throw .invalidGrid(.valueNotFinite(name))
+        }
+    }
+
+    private static func requireFinite(_ padding: GridPadding) throws(EngineError) {
+        try requireFinite(
+            ("padding.maxHeight", padding.maxHeight), ("padding.left", padding.left), ("padding.right", padding.right),
+            ("padding.top", padding.top), ("padding.bottom", padding.bottom))
+    }
+
+    /// The least `Camera.scale` at which no pan of a view of `viewWidth` by `viewHeight` points shows more than
+    /// `visibleTileBudget` tiles (`visibleTiles` of the view's world rectangle with this padding, E-LAYER-7): the
+    /// camera's minimum zoom. The camera holds no range; the host clamps its zoom to this.
+    ///
+    /// The bound: a tile is visible when its lattice point lies in the view's rectangle grown by the padded
+    /// tile's box, and the cells of the lattice anchored at those points do not overlap and lie in that
+    /// rectangle grown once more by a cell's box. So `count * cellArea <= (w + extentX + cellX) * (h + extentY +
+    /// cellY)` for a view of `w` by `h` world units, and the scale is where the right side equals the budget's
+    /// area. Throws `invalidGrid`: `.valueNotFinite` for a side or a padding that is not finite,
+    /// `.viewNotPositive` for a side that is not positive, `.budgetTooSmall` for a budget below 1 or below what
+    /// the padded tile alone needs.
+    public func minimumScale(
+        visibleTileBudget budget: Int, viewWidth: Double, viewHeight: Double, padding: GridPadding = .none
+    ) throws(EngineError) -> Double {
+        try GridProjection.requireFinite(("viewWidth", viewWidth), ("viewHeight", viewHeight))
+        try GridProjection.requireFinite(padding)
+        guard viewWidth > 0, viewHeight > 0 else { throw .invalidGrid(.viewNotPositive) }
+        let extent = extent(padding)
+        let reachX = extent.maxX - extent.minX + abs(i.x) + abs(j.x)
+        let reachY = extent.maxY - extent.minY + abs(i.y) + abs(j.y)
+        let room = Double(budget) * abs(area)
+        // With u = 1 / scale: (viewWidth * u + reachX) * (viewHeight * u + reachY) = room, solved for the
+        // positive root in the form that does not cancel.
+        let constant = reachX * reachY - room
+        guard budget >= 1, constant < 0 else { throw .invalidGrid(.budgetTooSmall(budget)) }
+        let linear = viewWidth * reachY + viewHeight * reachX
+        let quadratic = viewWidth * viewHeight
+        let root = -2 * constant / (linear + (linear * linear - 4 * quadratic * constant).squareRoot())
+        // A view so large that the scale is past a `Double`: no camera can be that close.
+        let scale = 1 / root
+        guard scale.isFinite else { throw .invalidGrid(.budgetTooSmall(budget)) }
+        return scale
     }
 
     /// `value` as an `Int` of `range`: the nearest end for a value outside it, the lower end for NaN.

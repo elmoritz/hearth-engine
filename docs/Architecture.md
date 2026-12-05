@@ -239,7 +239,17 @@ The engine imports nothing of the harness or the host view. Inside `HearthEngine
   `GridBounds` whose `tileBounds` (outline, raised by `GridPadding.maxHeight`, widened by the overhang) intersect
   a `WorldRect`, edges included, as one run of `i` per row (`GridRange`). The runs are found by binary search on
   that predicate itself, which is monotone along a row under rounding; the inverse only bounds the rows
-  (E-GRID-4). To the grid a camera is the world rectangle the screen shows (`Camera.visibleWorld`, HE-8).
+  (E-GRID-4). `eachVisibleRow` (internal, HE-25) is the same walk handing each row and its run to a body and
+  allocating nothing, which `visibleTiles` collects and a frame's retained layers walk in place (E-LAYER-4).
+  `minimumScale(visibleTileBudget:viewWidth:viewHeight:padding:)` (HE-25, E-LAYER-7) is the least camera scale
+  at which no pan of a view shows more tiles than the budget: a visible tile's lattice point lies in the view's
+  rectangle grown by the padded tile's box, and the lattice's cells anchored there do not overlap and lie in it
+  grown once more by a cell's box, so `count * cellArea <= (w + extentX + cellX) * (h + extentY + cellY)`; the
+  scale is the positive root of that product equal to the budget's area, solved in the form that does not
+  cancel. A budget below 1 or below what the padded tile needs, or a view whose scale is past a `Double`, is
+  `GridFault.budgetTooSmall`; a side not positive `viewNotPositive`. The camera holds no range: the host clamps
+  its zoom to this, and a level of detail would take over below it.
+  To the grid a camera is the world rectangle the screen shows (`Camera.visibleWorld`, HE-8).
   A frame may carry one projection (`FrameDescription.projection`) and a sprite a grid point (`Sprite.grid`).
   Such a sprite's `rect` is relative to the point: `FramePlan` moves it by `GridProjection.placed(_:at:)`, the
   one place a grid point becomes target pixels (the sum in `Double`, narrowed once), before anything else reads
@@ -890,10 +900,11 @@ Inside `HearthHarness`:
   layer that moves this way at an `EngineTime`.
 - `GridProjection` (`i`, `j`, `k`, `origin`, `outline`; `init(i:j:k:origin:outline:)`, `diamond`, `orthogonal`,
   `parallelogram`; `worldPoint(of:)` for a `GridPoint` and for a `LatticePoint`, `gridPoint(at:height:)`,
-  `tileOutline(_:)`, `placed(_:at:)`, `depth(of:)`, `tileBounds(_:padding:)`, `visibleTiles(in:padding:within:)`)
+  `tileOutline(_:)`, `placed(_:at:)`, `depth(of:)`, `tileBounds(_:padding:)`, `visibleTiles(in:padding:within:)`,
+  `minimumScale(visibleTileBudget:viewWidth:viewHeight:padding:)`)
   with `WorldPoint` (`WorldVector`), `GridPoint`, `LatticePoint` (`init(staggeredColumn:row:)`, `staggered`),
   `WorldRect` (`intersects`), `GridPadding`, `GridBounds`, `GridRange` (`rows`, `count`, `contains`) and
-  `GridFault` (`valueNotFinite`, `axesParallel`, `outlineTooShort`).
+  `GridFault` (`valueNotFinite`, `axesParallel`, `outlineTooShort`, `budgetTooSmall`, `viewNotPositive`).
 - `SRGB` (`linear(fromEncoded:)`, `encoded(fromLinear:)`, `linear(fromByte:)`, `byte(fromLinear:)`) and
   `RGBA8.premultiplied()`, which turns a straight colour into the form the engine composites.
 - `RenderTarget` (size and `PixelFormat`), `RenderOptions` (`missingTexture`: throw, the default, or draw the
