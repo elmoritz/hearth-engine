@@ -148,6 +148,7 @@ import Testing
         #expect(try rebuilds([]) == 0 && layer.snapshot().version == version)
         #expect(try rebuilds(clearing: GridBounds(i: 100...150, j: 100...150), []) == 0 && layer.snapshot().version == version)
         #expect(try rebuilds(clearing: GridBounds(i: 500...600, j: 0...5), []) == 0 && layer.snapshot().version == version)
+        #expect(try rebuilds(clearing: GridBounds(i: -16...0, j: 500...600), []) == 0 && layer.snapshot().version == version)
         // The same tile set twice: a rebuild each time, and a new version each time.
         #expect(try rebuilds([Self.tile(40, 40, 9)]) == 1)
         #expect(try rebuilds([Self.tile(40, 40, 9)]) == 1 && layer.snapshot().version == version + 2)

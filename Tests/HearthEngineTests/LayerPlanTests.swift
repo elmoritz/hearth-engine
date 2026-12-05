@@ -232,6 +232,11 @@ import Testing
         // The first layer that holds a tile, at its first tile row by row.
         let first = LatticePoint(i: 2, j: 3)
         #expect(Self.failure(FrameDescription(tileLayers: [empty, layer])) == .invalidLayerTile(layer: 1, at: first, .withoutProjection))
+        // Row by row across the chunks of one row: the first row wins, then the least column, whichever chunk.
+        let across = [Self.mapTile(20, 0, raised: false), Self.mapTile(3, 5, raised: false), Self.mapTile(18, 0, raised: false)]
+        #expect(Self.failure(FrameDescription(tileLayers: [try Self.snapshot(across)])) == .invalidLayerTile(layer: 0, at: LatticePoint(i: 18, j: 0), .withoutProjection))
+        let sameRow = [Self.mapTile(18, 0, raised: false), Self.mapTile(3, 0, raised: false)]
+        #expect(Self.failure(FrameDescription(tileLayers: [try Self.snapshot(sameRow)])) == .invalidLayerTile(layer: 0, at: LatticePoint(i: 3, j: 0), .withoutProjection))
         let triangle = try GridProjection(
             i: WorldVector(x: 32, y: 0), j: WorldVector(x: 0, y: 32), outline: [LatticePoint(i: 0, j: 0), LatticePoint(i: 1, j: 0), LatticePoint(i: 0, j: 1)])
         #expect(Self.failure(FrameDescription(projection: triangle, tileLayers: [layer])) == .invalidLayerTile(layer: 0, at: first, .outlineNotQuadrilateral(vertices: 3)))
@@ -292,6 +297,11 @@ import Testing
         // A frame of empty layers alone plans nothing.
         let alone = try Self.plan(FrameDescription(projection: projection, tileLayers: [new, cleared]))
         #expect(alone.draws.isEmpty && alone.batches.isEmpty)
+        // An empty layer beside one that holds tiles changes nothing of it, before it or after it.
+        let full = try Self.snapshot(Self.map(raised: true).filter { (0..<6).contains($0.at.i) && (0..<6).contains($0.at.j) })
+        let one = try Self.plan(FrameDescription(projection: projection, tileLayers: [full]))
+        let beside = try Self.plan(FrameDescription(projection: projection, tileLayers: [new, full, cleared]))
+        #expect(one.draws.count > 36 && Self.same(beside, one), "\(one.draws.count)")
     }
 
     @Test func `E-LAYER-1 a layer of level-0 tiles keeps its row order`() throws {
@@ -519,6 +529,11 @@ import Testing
         let range = try projection.visibleTiles(in: Self.rect(camera), padding: .none, within: small.bounds)
         let expected = range.rows.flatMap { row in row.i.compactMap { small.tile(at: LatticePoint(i: $0, j: row.j))?.at } }
         #expect(flat.trace?.layerTiles.map(\.tile.at) == expected && expected.count > 10 && expected.count < 64)
+        // A sparse layer: a row's run crosses chunks that hold nothing, and its tiles are still found row by row.
+        let sparse = try Self.snapshot([(40, 40), (5, 33), (0, 0), (33, 0)].map { Tile(at: LatticePoint(i: $0.0, j: $0.1), fill: .color(TilePlanTests.color($0.0))) })
+        #expect(sparse.chunks.count == 4)
+        let cells = try Self.plan(FrameDescription(projection: try GridProjection.orthogonal(cell: 4), tileLayers: [sparse]))
+        #expect(TilePlanTests.numbers(cells) == [0, 33, 5, 40])
         // At the minimum zoom, centred over a small map: every tile.
         let minimum = try projection.minimumScale(visibleTileBudget: 4000, viewWidth: 256, viewHeight: 192)
         let middle = projection.worldPoint(of: GridPoint(i: 4, j: 4))
