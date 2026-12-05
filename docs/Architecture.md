@@ -268,7 +268,7 @@ The engine imports nothing of the harness or the host view. Inside `HearthEngine
   quads and the clear colour. Decode, float16 and encode are the identity on all 256 values, so an opaque draw
   reads back the bytes it was given.
 - **`SceneFile`** (`SceneFile.swift`, `SceneJSON.swift`): the scene file of D18. A scene is a list of tile layers
-  and a list of views (D24); a view is a name, a `RenderTarget` and a `FrameDescription`. Versions 1 to 9 name their
+  and a list of views (D24); a view is a name, a `RenderTarget` and a `FrameDescription`. Versions 1 to 10 name their
   layers and hold nothing else of them; their content is D16's (#25) and comes as a later version. The bytes are UTF-8
   JSON with one spelling (E-SER-3): keys sorted by UTF-8 bytes, two-space indent, a container that is empty or holds
   only scalars on one line, `Float` as Swift's shortest round-trip decimal without a trailing `.0` (and a `Double`,
@@ -309,6 +309,9 @@ The engine imports nothing of the harness or the host view. Inside `HearthEngine
   Version 9 (HE-23) adds to a tile `cliff` (`null` or a fill) and `level` (an integer, read exactly and written
   as it is: the range is the renderer's to refuse). A tile of version 7 or 8 has neither key: on the ground,
   without a cliff.
+  Version 10 (HE-24) adds to a sprite `box` (`null`, or `max` and `min` as `[i, j, h]`, `Double`s written
+  whole, as the box is: relative to `grid`, an inverted or unplaced box written as it is). A sprite of version 9
+  or earlier has no `box` key and no box.
   Names compare as `String`s (canonical equivalence) while the bytes follow
   the scalars, so `==` scenes may encode differently; one value always encodes the same. `RenderOptions` are not
   in the file: they are the replaying caller's choice. Colour bytes are read as written in every version and mean
@@ -695,7 +698,7 @@ Inside `HearthHarness`:
   the export's file it was converted from and that file's SHA-256, per reference its size and the containers it
   is laid out from, each at a pixel, both written by hand; and `vendored`, per container file the SHA-256 of the
   bytes the conversion wrote, HE-113), the containers, three scene files written by hand (`oracle-glow`,
-  `oracle-buildings`, `oracle-tiles`, version 9, canonical) and their references. `OracleTier.vendor(export:tier:views:)`
+  `oracle-buildings`, `oracle-tiles`, version 10, canonical) and their references. `OracleTier.vendor(export:tier:views:)`
   is the conversion and the one entry point: it holds the pin to the stamp of the export's index (`corpus.json`),
   refuses a dirty export, a source the index does not list and a hash that is not the index's or not the file's,
   converts each source through `ForeignPNG` and `container(_:)` (`KTX2File`: RGBA8, sRGB, straight alpha, one
@@ -742,8 +745,9 @@ Inside `HearthHarness`:
   (E-BATCH-2), and its `intent` (HE-28): the `IntentStatement`s that hold at every time. `depth` says which
   building is in front of which, what stays visible and that it is one draw; `bars` says the colour of two bars
   above the slider's rows.
-- **`Report/`** (HE-27): the frame report of D22, `hearth.frame-report` version 2 (HE-22: a drawable's `grid`
-  point, and an order key whose `depth` may be `null`; version 1 still reads), described in
+- **`Report/`** (HE-27): the frame report of D22, `hearth.frame-report` version 3 (HE-22, version 2: a
+  drawable's `grid` point, and an order key whose `depth` may be `null`; HE-24, version 3: a sprite's `sortBox`;
+  versions 1 and 2 still read), described in
   `docs/schema/frame-report.md`. `FrameReport` is a `scene` (name, view, source, time as a `Double`, target, the
   hash of the frame as a scene file), an `IntendedReport` and an optional `ObservedReport`. The intended half is the
   engine's `DrawList` with each drawable named (`tile:0`, `quad:3`, `sprite:5`; the tile's id form came with HE-7
@@ -752,7 +756,8 @@ Inside `HearthHarness`:
   drawn, off the target: the engine culls nothing yet). `grid` is the sprite's grid point as the description
   holds it (`DrawList.Drawable.grid`), `null` for a quad and a sprite in world points; `rect` is the
   description's too, relative to that point, while `bounds` and each draw's quad are where it lands. `sortBox`
-  is written `null` until the engine has one (#24). `ObservedReport.measure` is pure CPU over an id image and a readback: visible pixels and their box per
+  is the sprite's box as the description holds it (`DrawList.Drawable.box`, relative to `grid`), `null` without
+  one. `ObservedReport.measure` is pure CPU over an id image and a readback: visible pixels and their box per
   drawable, its footprint (pixel centres inside the quads of its drawn layers that are not glows) and the fraction
   of it where the map names a later drawable, with who (`hidden`, an upper bound for a sprite with transparent
   texels in its quad). `probe` and `region` read the framebuffer as it is; `ImageDifference` holds the near-exact
@@ -1071,11 +1076,13 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   that vendors a kit split in linear light (D1 consequences 2 and 3). Overruling D1 for display values would be a
   ticket that changes the two places above, `RGBA8.premultiplied()`, the harness's composite and un-premultiply,
   `MipChain`, and the goldens and stored references that pin them.
-- **The frame report**: a field is a version. What the engine does not have yet is `null` (`sortBox`) or absent
-  (a consumer's id and hit shape, #26; tween state, #10; a culling decision, #25): the ticket that adds the value
-  adds the next `FrameReport.version`, a schema file beside the others, and a reader that still reads the earlier
-  ones, as HE-22 did for `grid` (version 2: `FrameReportCodec.decode(_:version:)` branches where the versions
-  differ, and `ReportSchema.data(version:)` returns each schema). Intent statements and the receipt joined at `verify` (HE-28): a new kind of statement is a case of
+- **The frame report**: a field is a version. What the engine does not have yet is absent (a consumer's id and
+  hit shape, #26; tween state, #10; a culling decision, #25): the ticket that adds the value adds the next
+  `FrameReport.version`, a schema file beside the others, and a reader that still reads the earlier ones, as
+  HE-22 did for `grid` (version 2) and HE-24 for `sortBox` (version 3, which version 2 held as `null`):
+  `FrameReportCodec.decode(_:version:)` branches where the versions differ, and `ReportSchema.data(version:)`
+  returns each schema. The sort's relation and its cycles are not in the report: E-DBG-2's wireframe of the
+  boxes reads `sortBox` and the frame's projection. Intent statements and the receipt joined at `verify` (HE-28): a new kind of statement is a case of
   `IntentStatement` with its sentence and its rule, read from the report alone; statements in a scene file are a
   later scene-file version that spells those cases, and until then only catalogue scenes carry them. A receipt
   field is a `Receipt.version`. Picking (#26) queries `DrawList` and

@@ -2,7 +2,7 @@ import Foundation
 import HearthEngine
 
 /// The frame report of D22: what a frame is meant to draw (`intended`, which needs no GPU) and what it drew
-/// (`observed`, measured from the id map and the image). Published as `hearth.frame-report` version 2
+/// (`observed`, measured from the id map and the image). Published as `hearth.frame-report` version 3
 /// (`ReportSchema`, `docs/schema/frame-report.md`).
 ///
 /// A report holds no date, commit, host name or path: it is a function of a scene and a time, so two runs give
@@ -10,10 +10,12 @@ import HearthEngine
 public struct FrameReport: Sendable, Equatable {
     public static let format = "hearth.frame-report"
     /// The version this build writes. Version 2 (HE-22) adds a drawable's grid point, `null` in version 1, and
-    /// lets an order key's depth be `null`: the grid's.
-    public static let version = 2
-    /// The versions this build reads. A report of version 1 reads as it did: no drawable on the grid.
-    public static let supportedVersions: ClosedRange<Int> = 1...2
+    /// lets an order key's depth be `null`: the grid's. Version 3 (HE-24) fills a sprite's `sortBox`, `null` in
+    /// versions 1 and 2.
+    public static let version = 3
+    /// The versions this build reads. A report of version 1 reads as it did: no drawable on the grid; one of
+    /// version 2 has no sort box.
+    public static let supportedVersions: ClosedRange<Int> = 1...3
 
     public enum Source: String, Sendable, Equatable, CaseIterable {
         /// A scene of `HarnessScene.catalogue()`, evaluated at `time`.
@@ -220,15 +222,19 @@ public struct IntendedReport: Sendable, Equatable {
         /// quad are where it is drawn. A tile's is its lattice point at height 0, and its `rect` the box of the
         /// tile outline relative to that point.
         public var grid: GridPoint?
+        /// The sprite's sort box as the description holds it, relative to `grid` as `rect` is (version 3, HE-24);
+        /// nil for a sprite without one, a quad and a tile.
+        public var sortBox: SortBox?
 
         public var culled: Bool { culledReason != nil }
 
         public init(
             id: String, mapId: Int, order: SpriteOrder?, rect: PixelRect, canvas: CanvasSize?, mirrorAxis: Float?,
             tint: RGBA8, alpha: Float, mode: Sprite.FillMode, bounds: Bounds?, culledReason: CulledReason?, layers: [Layer],
-            grid: GridPoint? = nil
+            grid: GridPoint? = nil, sortBox: SortBox? = nil
         ) {
             self.grid = grid
+            self.sortBox = sortBox
             self.id = id
             self.mapId = mapId
             self.order = order
@@ -315,7 +321,7 @@ public struct IntendedReport: Sendable, Equatable {
                 id: id, mapId: place + 1, order: drawable.order, rect: drawable.rect, canvas: drawable.canvas,
                 mirrorAxis: drawable.mirrorAxis, tint: drawable.tint, alpha: drawable.alpha, mode: drawable.mode,
                 bounds: bounds, culledReason: Self.culled(rect: drawable.rect, bounds: bounds, target: target), layers: layers,
-                grid: drawable.grid))
+                grid: drawable.grid, sortBox: drawable.box))
         }
         self.drawables = drawables
         batches = list.batches.map { batch in

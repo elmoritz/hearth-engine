@@ -79,6 +79,21 @@ import Testing
     /// holds spelled as it was. A frame of version 1 or 2 gains its empty list of sprites after its quads; a
     /// sprite of version 3 gains what version 4 says of it: no canvas, no mirror axis, every layer at rest.
     static func asCurrent(_ text: String, from version: Int) -> String {
+        // A sprite of version 9 or earlier gains what version 10 says of it: no sort box, after its alpha. Only a
+        // sprite has an `alpha`.
+        asVersion9(text, from: version).split(separator: "\n", omittingEmptySubsequences: false)
+            .map { line -> String in
+                if version >= 10 {
+                    return String(line)
+                }
+                let indent = String(line.prefix { $0 == " " })
+                return line.dropFirst(indent.count).hasPrefix("\"alpha\": ") ? "\(line)\n\(indent)\"box\": null," : String(line)
+            }
+            .joined(separator: "\n")
+    }
+
+    /// `asCurrent` up to what version 9 said, under the current version's number.
+    static func asVersion9(_ text: String, from version: Int) -> String {
         // A tile of version 7 or 8 gains what version 9 says of it: no cliff, after its lattice point, and
         // level 0, before its overlay. Only a tile has an `at` or, as a key, an `overlay`.
         asVersion8(text, from: version).split(separator: "\n", omittingEmptySubsequences: false)
@@ -619,7 +634,7 @@ import Testing
             #expect(try Self.encode(decoded) == bytes)
         }
         #expect(String(decoding: try Self.encode(SceneFile()), as: UTF8.self)
-            == "{\n  \"format\": \"hearth-scene\",\n  \"layers\": [],\n  \"version\": 9,\n  \"views\": []\n}\n")
+            == "{\n  \"format\": \"hearth-scene\",\n  \"layers\": [],\n  \"version\": 10,\n  \"views\": []\n}\n")
     }
 
     @Test func `E-SER-1 1000 seeded corruptions throw a typed error or decode`() throws {
@@ -958,8 +973,13 @@ import Testing
         let bytes = try Self.fixture(version: 9)
         let scene = try Self.decode(bytes)
         #expect(scene == Self.fixtureSceneV9)
-        #expect(String(decoding: try Self.encode(scene), as: UTF8.self) == String(decoding: bytes, as: UTF8.self))
-        #expect(try Self.encode(Self.fixtureSceneV9) == bytes)
+        // Written back as the current version, with everything version 9 holds spelled the same way.
+        let current = Self.asCurrent(String(decoding: bytes, as: UTF8.self), from: 9)
+        #expect(String(decoding: try Self.encode(scene), as: UTF8.self) == current)
+        #expect(String(decoding: try Self.encode(Self.fixtureSceneV9), as: UTF8.self) == current)
+        #expect(try Self.decode(current) == scene)
+        // A sprite of version 9 has no sort box.
+        #expect(scene.views.allSatisfy { $0.frame.sprites.allSatisfy { $0.box == nil } })
         let frame = try #require(scene.view(named: "main")).frame
         #expect(frame.tiles.map(\.level) == [0, 3] && frame.tiles.map(\.cliff) == [nil, .region("sheet", "cell1", .nearest)])
         // It differs from version 8's scene in what version 9 added and in nothing else.
@@ -974,6 +994,106 @@ import Testing
         ]
         for (index, expected) in known.enumerated() {
             #expect(try Self.decode(try Self.fixture(version: index + 1)) == expected, "version \(index + 1)")
+        }
+    }
+
+    /// The version 10 fixture: version 9's scene with a box on its first sprite and a flat one on its third.
+    static let fixtureSceneV10: SceneFile = {
+        var scene = fixtureSceneV9
+        scene.views[0].frame.sprites[0].box = SortBox(min: GridPoint(i: -0.5, j: 0, h: 0), max: GridPoint(i: 1, j: 2.25, h: 3))
+        scene.views[0].frame.sprites[2].box = SortBox(footprintI: 1, footprintJ: 1, height: 0)
+        return scene
+    }()
+
+    @Test func `E-SER-2 a version-10 fixture decodes and a version-9 sprite has no box`() throws {
+        let bytes = try Self.fixture(version: 10)
+        let scene = try Self.decode(bytes)
+        #expect(scene == Self.fixtureSceneV10)
+        #expect(String(decoding: try Self.encode(scene), as: UTF8.self) == String(decoding: bytes, as: UTF8.self))
+        #expect(try Self.encode(Self.fixtureSceneV10) == bytes)
+        #expect(scene.views[0].frame.sprites.map(\.box) == [
+            SortBox(min: GridPoint(i: -0.5, j: 0, h: 0), max: GridPoint(i: 1, j: 2.25, h: 3)), nil,
+            SortBox(min: GridPoint(i: 0, j: 0, h: 0), max: GridPoint(i: 1, j: 1, h: 0)),
+        ])
+        // It differs from version 9's scene in what version 10 added and in nothing else.
+        var plain = scene
+        plain.views[0].frame.sprites[0].box = nil
+        plain.views[0].frame.sprites[2].box = nil
+        #expect(plain == Self.fixtureSceneV9 && scene != Self.fixtureSceneV9)
+        // Versions 5 to 9 have sprites without a box, and decode to the scenes they always did.
+        let known = [Self.fixtureSceneV5, Self.fixtureSceneV6, Self.fixtureSceneV7, Self.fixtureSceneV8, Self.fixtureSceneV9]
+        for (index, expected) in known.enumerated() {
+            let earlier = try Self.decode(try Self.fixture(version: index + 5))
+            #expect(earlier == expected, "version \(index + 5)")
+            #expect(earlier.views.allSatisfy { $0.frame.sprites.allSatisfy { $0.box == nil } })
+        }
+    }
+
+    /// One sprite of a version-10 file, with a box, in a frame on a grid.
+    static let boxText = "\"box\": {\"max\": [1, 2, 0.5], \"min\": [0, 0, 0]}"
+    static let boxBase = """
+        {"format": "hearth-scene", "layers": [], "version": 10, "views": [{"name": "v", "target": {"format": "rgba8Unorm", "height": 1, "width": 1}, \
+        "frame": {"camera": null, "clearColor": [0, 0, 0, 0], "projection": null, "quads": [], "tiles": [], "sprites": [{"alpha": 1, \(boxText), \
+        "canvas": null, "grid": {"h": 0, "i": 1, "j": 2}, "inserts": [], "mirrorAxis": null, "mode": {"plain": {}}, \
+        "order": {"band": 0, "depth": null, "id": 1, "part": 0}, "rect": {"height": 1, "width": 1, "x": 0, "y": 0}, "space": "world", \
+        "stack": [], "tint": [255, 255, 255, 255]}]}}]}
+        """
+
+    @Test func `E-SER-1 a boxed sprite round-trips`() throws {
+        var random = SplitMix64(seed: 0xB0C5_5E10)
+        let decoded = try Self.decode(Self.boxBase)
+        #expect(decoded.views[0].frame.sprites[0].box == SortBox(min: GridPoint(i: 0, j: 0, h: 0), max: GridPoint(i: 1, j: 2, h: 0.5)))
+        for _ in 0..<1000 {
+            var scene = decoded
+            func value() -> Double { Double(Int64.random(in: -1_000_000...1_000_000, using: &random)) / Double([1, 3, 7, 1024][Int.random(in: 0...3, using: &random)]) }
+            scene.views[0].frame.sprites[0].box = random.next() % 5 == 0 ? nil : SortBox(min: GridPoint(i: value(), j: value(), h: value()), max: GridPoint(i: value(), j: value(), h: value()))
+            let bytes = try Self.encode(scene)
+            let back = try Self.decode(bytes)
+            // Equal, the box included, and byte for byte the same on the way out again.
+            #expect(back == scene)
+            #expect(try Self.encode(back) == bytes)
+        }
+        // A box lost on the way would show: the decoded frame is not equal without it.
+        var lost = decoded
+        lost.views[0].frame.sprites[0].box = nil
+        #expect(lost != decoded)
+    }
+
+    @Test func `E-SER-2 a box that is not two points of three numbers is refused at its path`() throws {
+        let path = "views[0].frame.sprites[0].box"
+        func edited(_ to: String) -> EngineError? {
+            Self.failure(Self.boxBase.replacingOccurrences(of: Self.boxText, with: "\"box\": \(to)"))
+        }
+        #expect(edited("null") == nil)
+        #expect(edited("7") == .invalidSceneFile(path: path, reason: "expected an object"))
+        #expect(Self.path(of: edited("{\"max\": [1, 2, 3]}")) == "\(path).min")
+        #expect(Self.path(of: edited("{\"max\": [1, 2, 3], \"min\": [0, 0, 0], \"mid\": [0, 0, 0]}")) == "\(path).mid")
+        #expect(edited("{\"max\": [1, 2, 3], \"min\": [0, 0]}") == .invalidSceneFile(path: "\(path).min", reason: "expected i, j and h"))
+        #expect(edited("{\"max\": [1, 2, 3, 4], \"min\": [0, 0, 0]}") == .invalidSceneFile(path: "\(path).max", reason: "expected i, j and h"))
+        #expect(Self.path(of: edited("{\"max\": [1, \"2\", 3], \"min\": [0, 0, 0]}")) == "\(path).max[1]")
+        #expect(Self.path(of: edited("{\"max\": {\"i\": 1}, \"min\": [0, 0, 0]}")) == "\(path).max")
+        // Version 10 always says it, if only that there is none; version 9 never does.
+        #expect(Self.failure(Self.boxBase.replacingOccurrences(of: "\(Self.boxText), ", with: "")) == .invalidSceneFile(path: path, reason: "missing"))
+        let asNine = Self.boxBase.replacingOccurrences(of: "\"version\": 10", with: "\"version\": 9")
+        #expect(Self.failure(asNine) == .invalidSceneFile(path: path, reason: "unknown key"))
+        #expect(try Self.decode(asNine.replacingOccurrences(of: "\(Self.boxText), ", with: "")).views[0].frame.sprites[0].box == nil)
+    }
+
+    @Test func `E-SER-1 a box value that is not finite is refused on write by name`() throws {
+        let names = ["min.i", "min.j", "min.h", "max.i", "max.j", "max.h"]
+        for (place, name) in names.enumerated() {
+            var scene = try Self.decode(Self.boxBase)
+            var box = try #require(scene.views[0].frame.sprites[0].box)
+            switch place {
+            case 0: box.min.i = .nan
+            case 1: box.min.j = .infinity
+            case 2: box.min.h = -.infinity
+            case 3: box.max.i = .nan
+            case 4: box.max.j = .infinity
+            default: box.max.h = -.infinity
+            }
+            scene.views[0].frame.sprites[0].box = box
+            #expect(Self.encodeFailure(scene) == .invalidSceneFile(path: "views[0].frame.sprites[0].box.\(name)", reason: "not a finite number"))
         }
     }
 
@@ -1873,7 +1993,7 @@ import Testing
     }
 
     @Test func `E-SER-2 a fixture exists for every supported version`() throws {
-        #expect(SceneFile.version == 9 && SceneFile.supportedVersions == 1...9)
+        #expect(SceneFile.version == 10 && SceneFile.supportedVersions == 1...10)
         #expect(SceneFile.supportedVersions.upperBound == SceneFile.version)
         for version in SceneFile.supportedVersions {
             let bytes = try Self.fixture(version: version)
@@ -1886,7 +2006,7 @@ import Testing
     }
 
     @Test func `E-SER-2 an unknown version throws unsupportedSceneVersion`() {
-        for version in [0, -1, 10, 999, Int.max, Int.min] {
+        for version in [0, -1, 11, 999, Int.max, Int.min] {
             let text = Self.base.replacingOccurrences(of: "\"version\": 1", with: "\"version\": \(version)")
             #expect(Self.failure(text) == .unsupportedSceneVersion(version))
         }
@@ -1902,13 +2022,13 @@ import Testing
     }
 
     @Test func `E-SER-2 the version is read before the body`() {
-        let newer = Self.base.replacingOccurrences(of: "\"version\": 1", with: "\"version\": 10")
+        let newer = Self.base.replacingOccurrences(of: "\"version\": 1", with: "\"version\": 11")
             .replacingOccurrences(of: "\"layers\": [{\"name\": \"a\"}]", with: "\"layers\": 7, \"tiles\": {}")
-        #expect(Self.failure(newer) == .unsupportedSceneVersion(10))
+        #expect(Self.failure(newer) == .unsupportedSceneVersion(11))
         #expect(Self.path(of: Self.failure(newer.replacingOccurrences(of: "\"hearth-scene\"", with: "\"other\""))) == "format")
         #expect(Self.failure(newer.replacingOccurrences(of: "\"format\": \"hearth-scene\", ", with: ""))
             == .invalidSceneFile(path: "format", reason: "missing"))
-        #expect(Self.failure("{\"version\": 10, \"format\": \"hearth-scene\"}") == .unsupportedSceneVersion(10))
+        #expect(Self.failure("{\"version\": 11, \"format\": \"hearth-scene\"}") == .unsupportedSceneVersion(11))
     }
 
     @Test func `E-SER-2 error descriptions name the version and the path`() {
@@ -2200,7 +2320,7 @@ import Testing
     @Test func `E-SER-4 the blend fixture is refused under an unknown version or with a colour byte out of range`() throws {
         let text = String(decoding: try Self.blendFixture(), as: UTF8.self)
         #expect(Self.failure(text) == nil)
-        for version in [0, 10] {
+        for version in [0, 11] {
             #expect(Self.failure(text.replacingOccurrences(of: "\"version\": 1,", with: "\"version\": \(version),")) == .unsupportedSceneVersion(version))
         }
         // No clamp and no wrap on read, in any version this build reads. From version 3 a frame says what its

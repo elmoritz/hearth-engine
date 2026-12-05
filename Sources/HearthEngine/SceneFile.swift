@@ -58,8 +58,9 @@ public struct SceneFile: Sendable, Hashable {
     /// to version 6, whose frames read as they did: no tile; version 8 adds a frame's `camera`
     /// (`FrameDescription.camera`, HE-8) and a sprite's `space` to version 7, whose frames read as they did: no
     /// camera, every sprite in the world; version 9 adds a tile's `level` and `cliff` (HE-23) to version 8, whose
-    /// tiles read as they did: on the ground, without a cliff.
-    public static let version = 9
+    /// tiles read as they did: on the ground, without a cliff; version 10 adds a sprite's sort `box` (HE-24) to
+    /// version 9, whose sprites read as they did: without a box.
+    public static let version = 10
     /// The versions this build reads (E-SER-2). Each has a fixture in the tests that must keep decoding.
     /// Colour bytes are read as written in every version and mean what an `RGBA8` means today: a file written
     /// before HE-3 is not converted on read (Decisions D18 amendment, E-SER-4).
@@ -125,6 +126,11 @@ public struct SceneFile: Sendable, Hashable {
                     throw .invalidSceneFile(path: "\(path).frame.sprites[\(spriteIndex)].\(field)", reason: "not a finite number")
                 }
                 try sprite.eachGridValue { (field, value) throws(EngineError) in
+                    guard value.isFinite else {
+                        throw .invalidSceneFile(path: "\(path).frame.sprites[\(spriteIndex)].\(field)", reason: "not a finite number")
+                    }
+                }
+                try sprite.eachBoxValue { (field, value) throws(EngineError) in
                     guard value.isFinite else {
                         throw .invalidSceneFile(path: "\(path).frame.sprites[\(spriteIndex)].\(field)", reason: "not a finite number")
                     }
@@ -318,8 +324,19 @@ enum SceneFileCodec {
             } else {
                 .null
             }
+        // A box's two corners as `[i, j, h]`, written whole.
+        let box: SceneJSON =
+            if let box = sprite.box {
+                .object([
+                    "max": .array([.double(box.max.i), .double(box.max.j), .double(box.max.h)]),
+                    "min": .array([.double(box.min.i), .double(box.min.j), .double(box.min.h)]),
+                ])
+            } else {
+                .null
+            }
         return .object([
             "alpha": .float(sprite.alpha),
+            "box": box,
             "canvas": canvas,
             "grid": sprite.grid.map(encode) ?? .null,
             "order": order,
@@ -562,7 +579,24 @@ enum SceneFileCodec {
         // A sprite of version 7 or earlier is in the world, and says so by not having the key.
         let spaced = version >= 8
         if spaced { keys.insert("space") }
+        // A sprite of version 9 or earlier has no sort box.
+        let boxed = version >= 10
+        if boxed { keys.insert("box") }
         let members = try value.members(exactly: keys)
+        var box: SortBox?
+        if boxed {
+            let boxValue = try members.value("box")
+            if !boxValue.isNull {
+                let corners = try boxValue.members(exactly: ["max", "min"])
+                func corner(_ key: String) throws(EngineError) -> GridPoint {
+                    let cornerValue = try corners.value(key)
+                    let elements = try cornerValue.elements()
+                    guard elements.count == 3 else { throw cornerValue.failure("expected i, j and h") }
+                    return GridPoint(i: try elements[0].double(), j: try elements[1].double(), h: try elements[2].double())
+                }
+                box = SortBox(min: try corner("min"), max: try corner("max"))
+            }
+        }
         var space = Sprite.Space.world
         if spaced {
             space = try SceneSpelling.named(try members.value("space"), "space") { (space: Sprite.Space) in space.sceneName }
@@ -623,7 +657,7 @@ enum SceneFileCodec {
             rect: try decodeRect(try members.value("rect")), stack: stack, inserts: inserts,
             tint: try decodeColor(try members.value("tint")), alpha: try members.value("alpha").float(),
             mode: try decodeMode(try members.value("mode")), canvas: canvas, mirrorAxis: mirrorAxis, order: order, grid: grid,
-            space: space)
+            box: box, space: space)
     }
 
     private static func decodeLayer(_ value: SceneValue, version: Int) throws(EngineError) -> SpriteLayer {

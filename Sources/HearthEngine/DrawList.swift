@@ -75,6 +75,9 @@ package struct DrawList: Sendable, Hashable {
         /// projection's outline relative to that point: what its ground's fills are laid over. Its layers are
         /// the ground, the faces of its cliff from the top down, the crossfade target and the overlay.
         package var grid: GridPoint?
+        /// The sprite's sort box as the description holds it, relative to `grid` (HE-24); nil for a sprite without
+        /// one, a quad and a tile.
+        package var box: SortBox?
     }
 
     package struct Point: Sendable, Hashable {
@@ -197,7 +200,7 @@ package struct DrawList: Sendable, Hashable {
             drawables.append(Drawable(
                 source: .sprite(span.sprite), order: sprite.order, rect: sprite.rect, canvas: sprite.canvas,
                 mirrorAxis: sprite.mirrorAxis, tint: sprite.tint, alpha: sprite.alpha, mode: sprite.mode, layers: layers,
-                grid: sprite.grid))
+                grid: sprite.grid, box: sprite.box))
         }
         self.drawables = drawables
         self.draws = draws

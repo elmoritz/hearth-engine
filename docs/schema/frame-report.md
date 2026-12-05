@@ -1,12 +1,13 @@
 # The frame report
 
-`hearth.frame-report`, version 2 (D22, E-RPT-1). The schema is
-[`Sources/HearthHarness/Report/frame-report-2.schema.json`](../../Sources/HearthHarness/Report/frame-report-2.schema.json),
+`hearth.frame-report`, version 3 (D22, E-RPT-1). The schema is
+[`Sources/HearthHarness/Report/frame-report-3.schema.json`](../../Sources/HearthHarness/Report/frame-report-3.schema.json),
 a resource of the `HearthHarness` target and the one copy: `ReportSchema.data()` returns it and
 `ReportSchema.validate` holds a document to it. This page says what the fields mean; the schema says what is
-allowed. The schema of version 1, which the reader still reads, is
-[`frame-report-1.schema.json`](../../Sources/HearthHarness/Report/frame-report-1.schema.json) beside it
-(`ReportSchema.data(version: 1)`).
+allowed. The schemas of versions 1 and 2, which the reader still reads, are
+[`frame-report-1.schema.json`](../../Sources/HearthHarness/Report/frame-report-1.schema.json) and
+[`frame-report-2.schema.json`](../../Sources/HearthHarness/Report/frame-report-2.schema.json) beside it
+(`ReportSchema.data(version:)`).
 
 A report is a function of a scene and a time. It holds no date, commit, host name or path (those are the
 receipt's), every list has a stated order, and the bytes are the scene file's JSON spelling: keys sorted by their
@@ -34,7 +35,7 @@ key):
 | `order` | The sort key (`band`, `depth`, `id`, `part`), or `null`. Since version 2 `depth` is `null` for a key that leaves its depth to the grid: the projection's depth of the grid point |
 | `rect`, `canvas`, `mirrorAxis`, `tint`, `alpha`, `mode` | As the description holds them. The `rect` of a sprite with a grid point is relative to that point; `bounds` and each draw's `quad` are where it is drawn |
 | `grid` | Since version 2 (HE-22): where the sprite stands on the frame's grid, `i` and `j` in tiles and `h` in height units, as `Double`s; `null` for a quad and for a sprite placed in world points. Always `null` in version 1 |
-| `sortBox` | `null`: the engine has no sort box yet (#24). The ticket that adds it adds a report version |
+| `sortBox` | Since version 3 (HE-24): the sprite's sort box as the description holds it, `max` and `min` each `h`, `i`, `j` as `Double`s, relative to `grid` as `rect` is; `null` for a sprite without one, a quad and a tile. Always `null` in versions 1 and 2 |
 | `bounds` | The box of the corners of its draws, in target pixels; `null` without a draw |
 | `culled`, `culledReason` | Whether it leaves nothing on the target, and why: `noArea`, `nothingDrawn`, `offTarget`. The engine culls nothing yet; this is what the description and the geometry say |
 | `layers` | One per layer the sprite walks, bottom first, inserts at their slots; a quad is one surface layer |
@@ -107,9 +108,11 @@ The reader reads `format`, then `version`, then the body of that version; a vers
 |---|---|---|
 | 1 | HE-27 | The report |
 | 2 | HE-22 | A drawable's `grid` point; an order key's `depth` may be `null` |
+| 3 | HE-24 | A sprite's `sortBox` |
 
 The writer writes the current version. A report of version 1 reads as it did (no drawable on the grid, every
-key with a depth; a grid point or a `null` depth in it is refused) and is written back as version 2.
+key with a depth; a grid point or a `null` depth in it is refused) and is written back as version 3; one of
+version 2 reads with every `sortBox` `null` (a box in it is refused).
 
 Tiles (HE-7) added the id form `tile:<index>` and no field, so no version: a frame without tiles lists
 the drawables it did (`scene.sha256` follows the scene file's version, as it always has), and a tile's entry is

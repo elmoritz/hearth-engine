@@ -474,12 +474,12 @@ import Testing
             return url.path
         }
         let (_, report, _) = try Self.rendered(Self.stack, in: "unreadable-report")
-        let future = try file("future.report.json", String(decoding: try ReportFixtures.edited(try Data(contentsOf: report), "version") { _ in .int(3) }, as: UTF8.self))
+        let future = try file("future.report.json", String(decoding: try ReportFixtures.edited(try Data(contentsOf: report), "version") { _ in .int(FrameReport.version + 1) }, as: UTF8.self))
         let cases: [([String], String, String)] = [
             (["report", "--scene", directory.appendingPathComponent("absent.json").path], "readFailed", "cannot read absent.json: "),
             (["report", "--scene", try file("not.json", "{\"format\": \"other\"}")], "engine", "invalid scene file at format: expected \"hearth-scene\""),
             (["report", "--scene", try file("new.json", "{\"format\": \"hearth-scene\", \"version\": 99}")], "engine", "unsupported scene file version 99"),
-            (["report", "--from", future], "unsupportedReportVersion", "unsupported frame report version 3"),
+            (["report", "--from", future], "unsupportedReportVersion", "unsupported frame report version \(FrameReport.version + 1)"),
             (["verify", "--from", directory.appendingPathComponent("absent.report.json").path], "readFailed", "cannot read absent.report.json: "),
             (["pick", "--from", try file("bad.report.json", "[]"), "--at", "1,1"], "invalidReport", "invalid frame report at file: expected an object"),
             (["probe", "--image", try file("text.png", "not a png"), "--at", "0,0"], "png", "text.png is not a PNG the harness wrote: signature"),

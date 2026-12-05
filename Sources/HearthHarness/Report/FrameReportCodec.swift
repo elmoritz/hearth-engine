@@ -118,15 +118,19 @@ enum FrameReportCodec {
             "tint": SceneSpelling.color(drawable.tint),
             "alpha": .float(drawable.alpha),
             "mode": SceneSpelling.mode(drawable.mode),
-            // A grid point since version 2 (HE-22), null without one. The engine has no sort box yet (#24):
-            // present, and null.
-            "grid": drawable.grid.map { .object(["h": .double($0.h), "i": .double($0.i), "j": .double($0.j)]) } ?? .null,
-            "sortBox": .null,
+            // A grid point since version 2 (HE-22), null without one; a sort box since version 3 (HE-24).
+            "grid": drawable.grid.map(point) ?? .null,
+            "sortBox": drawable.sortBox.map { .object(["max": point($0.max), "min": point($0.min)]) } ?? .null,
             "bounds": bounds,
             "culled": .bool(drawable.culled),
             "culledReason": drawable.culledReason.map { .string($0.rawValue) } ?? .null,
             "layers": .array(drawable.layers.map(encode)),
         ])
+    }
+
+    /// A grid point as `h`, `i`, `j`, each a `Double` written whole.
+    static func point(_ point: GridPoint) -> SceneJSON {
+        .object(["h": .double(point.h), "i": .double(point.i), "j": .double(point.j)])
     }
 
     static func encode(_ layer: IntendedReport.Layer) -> SceneJSON {
@@ -323,16 +327,21 @@ enum FrameReportCodec {
             "id", "mapId", "order", "rect", "canvas", "mirrorAxis", "tint", "alpha", "mode", "grid", "sortBox", "bounds",
             "culled", "culledReason", "layers",
         ])
-        // The grid point is version 2's; the sort box is nobody's yet (#24).
+        // The grid point is version 2's, the sort box version 3's.
         let onGrid = version >= 2
         let gridValue = try members.value("grid")
         var grid: GridPoint?
-        if onGrid, let point = try optional(gridValue)?.members(exactly: ["h", "i", "j"]) {
-            grid = GridPoint(i: try point.value("i").double(), j: try point.value("j").double(), h: try point.value("h").double())
+        if onGrid, let point = optional(gridValue) {
+            grid = try decodePoint(point)
         }
         guard onGrid || gridValue.isNull else { throw gridValue.failure("expected null in version \(version)") }
-        let sortBox = try members.value("sortBox")
-        guard sortBox.isNull else { throw sortBox.failure("expected null in version \(version)") }
+        let boxed = version >= 3
+        let sortBoxValue = try members.value("sortBox")
+        var sortBox: SortBox?
+        if boxed, let corners = try optional(sortBoxValue)?.members(exactly: ["max", "min"]) {
+            sortBox = SortBox(min: try decodePoint(try corners.value("min")), max: try decodePoint(try corners.value("max")))
+        }
+        guard boxed || sortBoxValue.isNull else { throw sortBoxValue.failure("expected null in version \(version)") }
         var order: SpriteOrder?
         if let key = try optional(try members.value("order"))?.members(exactly: ["band", "depth", "id", "part"]) {
             // A depth left to the grid is version 2's too.
@@ -370,7 +379,12 @@ enum FrameReportCodec {
             mirrorAxis: try optional(try members.value("mirrorAxis"))?.float(),
             tint: try SceneSpelling.color(try members.value("tint")), alpha: try members.value("alpha").float(),
             mode: try SceneSpelling.mode(try members.value("mode")), bounds: bounds, culledReason: culledReason, layers: layers,
-            grid: grid)
+            grid: grid, sortBox: sortBox)
+    }
+
+    private static func decodePoint(_ value: SceneValue) throws(EngineError) -> GridPoint {
+        let point = try value.members(exactly: ["h", "i", "j"])
+        return GridPoint(i: try point.value("i").double(), j: try point.value("j").double(), h: try point.value("h").double())
     }
 
     private static func decodeLayer(_ value: SceneValue) throws(EngineError) -> IntendedReport.Layer {

@@ -1,7 +1,7 @@
 {
   "format": "hearth-scene",
   "layers": [],
-  "version": 9,
+  "version": 10,
   "views": [
     {
       "frame": {
@@ -12,6 +12,7 @@
         "sprites": [
           {
             "alpha": 1,
+            "box": null,
             "canvas": null,
             "grid": null,
             "inserts": [],

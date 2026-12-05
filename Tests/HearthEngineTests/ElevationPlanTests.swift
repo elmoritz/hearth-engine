@@ -636,7 +636,7 @@ import Testing
             Issue.record("not a report of three drawables")
             return
         }
-        #expect(root["version"] == .int(2) && tile["grid"] == .object(["h": .int(2), "i": .int(1), "j": .int(0)]))
+        #expect(root["version"] == .int(FrameReport.version) && tile["grid"] == .object(["h": .int(2), "i": .int(1), "j": .int(0)]))
     }
 
     // MARK: E-ELEV-3

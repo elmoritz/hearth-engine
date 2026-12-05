@@ -21,7 +21,10 @@ let package = Package(
         .target(
             name: "HearthHarness", dependencies: ["HearthEngine"],
             // E-RPT-1: the published schema of the frame report, one file per version, each the one copy.
-            resources: [.copy("Report/frame-report-1.schema.json"), .copy("Report/frame-report-2.schema.json")],
+            resources: [
+                .copy("Report/frame-report-1.schema.json"), .copy("Report/frame-report-2.schema.json"),
+                .copy("Report/frame-report-3.schema.json"),
+            ],
             swiftSettings: strict),
         // D22: the headless harness as a command; `HarnessTool.run` in HearthHarness holds everything it does.
         .executableTarget(name: "hearth-harness", dependencies: ["HearthHarness"], swiftSettings: strict),

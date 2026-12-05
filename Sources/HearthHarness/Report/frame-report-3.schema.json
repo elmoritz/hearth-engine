@@ -1,0 +1,409 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/elmoritz/hearth-engine/docs/schema/frame-report-3",
+  "title": "hearth.frame-report version 3",
+  "description": "The frame report of the headless harness (D22): what a frame is meant to draw, and what it drew. Version 2 adds a drawable's grid point and lets an order key leave its depth to the grid; version 3 adds a sprite's sort box. The definitions 'summary' and 'toolOutput' describe the bounded summary of a report and the one object every harness command prints.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "version", "scene", "intended", "observed"],
+  "properties": {
+    "format": {"const": "hearth.frame-report"},
+    "version": {"const": 3},
+    "scene": {"$ref": "#/$defs/scene"},
+    "intended": {"$ref": "#/$defs/intended"},
+    "observed": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/observed"}]}
+  },
+  "$defs": {
+    "color": {
+      "description": "r, g, b, a as stored: sRGB-encoded, premultiplied in linear light.",
+      "type": "array", "minItems": 4, "maxItems": 4,
+      "items": {"type": "integer", "minimum": 0, "maximum": 255}
+    },
+    "sha256": {"type": "string"},
+    "blend": {"enum": ["opaque", "premultipliedOver"]},
+    "nullableString": {"type": ["string", "null"]},
+    "rect": {
+      "type": "object", "additionalProperties": false, "required": ["x", "y", "width", "height"],
+      "properties": {"x": {"type": "number"}, "y": {"type": "number"}, "width": {"type": "number"}, "height": {"type": "number"}}
+    },
+    "pixelBox": {
+      "description": "Whole pixels, both ends included.",
+      "type": "object", "additionalProperties": false, "required": ["minX", "minY", "maxX", "maxY"],
+      "properties": {
+        "minX": {"type": "integer", "minimum": 0}, "minY": {"type": "integer", "minimum": 0},
+        "maxX": {"type": "integer", "minimum": 0}, "maxY": {"type": "integer", "minimum": 0}
+      }
+    },
+    "gridPoint": {
+      "description": "i and j in tiles, h in height units, as Doubles.",
+      "type": "object", "additionalProperties": false, "required": ["h", "i", "j"],
+      "properties": {"h": {"type": "number"}, "i": {"type": "number"}, "j": {"type": "number"}}
+    },
+    "fill": {
+      "description": "Exactly one of a colour, a whole texture by name and a named region of one, as a scene file of version 5 spells it.",
+      "type": "object", "additionalProperties": false, "minProperties": 1, "maxProperties": 1,
+      "properties": {
+        "color": {"$ref": "#/$defs/color"},
+        "texture": {"type": "string"},
+        "region": {
+          "type": "object", "additionalProperties": false, "required": ["name", "sampling", "texture"],
+          "properties": {"name": {"type": "string"}, "sampling": {"enum": ["nearest", "linear"]}, "texture": {"type": "string"}}
+        }
+      }
+    },
+    "pose": {
+      "description": "The layer's animation state: at rest, turned about a pivot on the canvas, or one cell of a sheet.",
+      "type": "object", "additionalProperties": false, "minProperties": 1, "maxProperties": 1,
+      "properties": {
+        "rest": {"type": "object", "additionalProperties": false, "properties": {}},
+        "turned": {
+          "type": "object", "additionalProperties": false, "required": ["degrees", "pivot"],
+          "properties": {
+            "degrees": {"type": "number"},
+            "pivot": {
+              "type": "object", "additionalProperties": false, "required": ["x", "y"],
+              "properties": {"x": {"type": "number"}, "y": {"type": "number"}}
+            }
+          }
+        },
+        "cell": {
+          "type": "object", "additionalProperties": false, "required": ["column", "count", "row", "rows"],
+          "properties": {
+            "column": {"type": "integer"}, "count": {"type": "integer"}, "row": {"type": "integer"}, "rows": {"type": "integer"}
+          }
+        }
+      }
+    },
+    "mode": {
+      "type": "object", "additionalProperties": false, "minProperties": 1, "maxProperties": 1,
+      "properties": {
+        "plain": {"type": "object", "additionalProperties": false, "properties": {}},
+        "silhouette": {"$ref": "#/$defs/color"},
+        "desaturated": {
+          "type": "object", "additionalProperties": false, "required": ["amount", "dim"],
+          "properties": {"amount": {"type": "number"}, "dim": {"type": "number"}}
+        }
+      }
+    },
+    "scene": {
+      "type": "object", "additionalProperties": false, "required": ["name", "view", "source", "time", "target", "sha256"],
+      "properties": {
+        "name": {"type": "string"},
+        "view": {"type": "string"},
+        "source": {"enum": ["catalogue", "file"]},
+        "time": {"description": "Seconds, a Double; null for a scene file, which holds one frame.", "type": ["number", "null"]},
+        "target": {
+          "type": "object", "additionalProperties": false, "required": ["format", "width", "height"],
+          "properties": {
+            "format": {"enum": ["rgba8Unorm", "bgra8Unorm", "rgba16Float"]},
+            "width": {"type": "integer", "minimum": 1}, "height": {"type": "integer", "minimum": 1}
+          }
+        },
+        "sha256": {"description": "Of the frame as a scene file of one view, canonically encoded.", "$ref": "#/$defs/sha256"}
+      }
+    },
+    "draw": {
+      "type": "object", "additionalProperties": false, "required": ["index", "batch", "quad", "texture", "color", "blend"],
+      "properties": {
+        "index": {"type": "integer", "minimum": 0},
+        "batch": {"type": "integer", "minimum": 0},
+        "quad": {
+          "description": "The four corners that are rasterised, in target pixels: top-left, top-right, bottom-left, bottom-right.",
+          "type": "array", "minItems": 4, "maxItems": 4,
+          "items": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "number"}}
+        },
+        "texture": {
+          "description": "The rectangle of the page the draw samples, in texels, and the page's size; null for a colour.",
+          "type": ["object", "null"], "additionalProperties": false,
+          "required": ["name", "x", "y", "width", "height", "pageWidth", "pageHeight"],
+          "properties": {
+            "name": {"type": "string"}, "x": {"type": "integer"}, "y": {"type": "integer"}, "width": {"type": "integer"},
+            "height": {"type": "integer"}, "pageWidth": {"type": "integer"}, "pageHeight": {"type": "integer"}
+          }
+        },
+        "color": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/color"}]},
+        "blend": {"$ref": "#/$defs/blend"}
+      }
+    },
+    "layer": {
+      "type": "object", "additionalProperties": false,
+      "required": ["kind", "intensity", "fill", "pose", "state", "reason", "substitute", "draw"],
+      "properties": {
+        "kind": {"enum": ["surface", "glow"]},
+        "intensity": {"type": "number"},
+        "fill": {"$ref": "#/$defs/fill"},
+        "pose": {"$ref": "#/$defs/pose"},
+        "state": {"enum": ["drawn", "absent"]},
+        "reason": {"enum": ["noArea", "faded", "glowUnderSilhouette", "notResident", null]},
+        "substitute": {"enum": ["placeholder", "fallback", null]},
+        "draw": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/draw"}]}
+      }
+    },
+    "drawable": {
+      "type": "object", "additionalProperties": false,
+      "required": [
+        "id", "mapId", "order", "rect", "canvas", "mirrorAxis", "tint", "alpha", "mode", "grid", "sortBox", "bounds", "culled",
+        "culledReason", "layers"
+      ],
+      "properties": {
+        "id": {"description": "tile:<index>, quad:<index> or sprite:<index>: the place in the description.", "type": "string"},
+        "mapId": {"description": "The id in the id map: the place in draw order plus 1.", "type": "integer", "minimum": 1},
+        "order": {
+          "type": ["object", "null"], "additionalProperties": false, "required": ["band", "depth", "id", "part"],
+          "properties": {
+            "band": {"type": "integer"},
+            "depth": {"description": "Null when the key leaves its depth to the grid: the projection's depth of the grid point.", "type": ["number", "null"]},
+            "id": {"type": "integer"}, "part": {"type": "integer"}
+          }
+        },
+        "rect": {"description": "As the description holds it: relative to the grid point when there is one.", "$ref": "#/$defs/rect"},
+        "canvas": {
+          "type": ["object", "null"], "additionalProperties": false, "required": ["height", "width"],
+          "properties": {"height": {"type": "number"}, "width": {"type": "number"}}
+        },
+        "mirrorAxis": {"type": ["number", "null"]},
+        "tint": {"$ref": "#/$defs/color"},
+        "alpha": {"type": "number"},
+        "mode": {"$ref": "#/$defs/mode"},
+        "grid": {
+          "description": "Where the sprite stands on the frame's grid: i and j in tiles, h in height units, as Doubles. Null for a quad and for a sprite placed in world points. A tile's lattice point, at the height of its level.",
+          "type": ["object", "null"], "additionalProperties": false, "required": ["h", "i", "j"],
+          "properties": {"h": {"type": "number"}, "i": {"type": "number"}, "j": {"type": "number"}}
+        },
+        "sortBox": {
+          "description": "The sprite's sort box as the description holds it: its two corners relative to the grid point, as rect is. Null for a sprite without one, a quad and a tile.",
+          "type": ["object", "null"], "additionalProperties": false, "required": ["max", "min"],
+          "properties": {"max": {"$ref": "#/$defs/gridPoint"}, "min": {"$ref": "#/$defs/gridPoint"}}
+        },
+        "bounds": {
+          "description": "The box of the corners of its draws; null without a draw.",
+          "type": ["object", "null"], "additionalProperties": false, "required": ["minX", "minY", "maxX", "maxY"],
+          "properties": {"minX": {"type": "number"}, "minY": {"type": "number"}, "maxX": {"type": "number"}, "maxY": {"type": "number"}}
+        },
+        "culled": {"type": "boolean"},
+        "culledReason": {"enum": ["noArea", "nothingDrawn", "offTarget", null]},
+        "layers": {"type": "array", "items": {"$ref": "#/$defs/layer"}}
+      }
+    },
+    "batch": {
+      "type": "object", "additionalProperties": false, "required": ["first", "count", "blend", "stage", "textures"],
+      "properties": {
+        "first": {"type": "integer", "minimum": 0},
+        "count": {"type": "integer", "minimum": 1},
+        "blend": {"$ref": "#/$defs/blend"},
+        "stage": {"enum": ["solid", "textured"]},
+        "textures": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "intended": {
+      "description": "One entry per drawable in draw order, and the batches that draw them. Needs no GPU.",
+      "type": "object", "additionalProperties": false, "required": ["drawables", "batches", "sceneDraws"],
+      "properties": {
+        "drawables": {"type": "array", "items": {"$ref": "#/$defs/drawable"}},
+        "batches": {"type": "array", "items": {"$ref": "#/$defs/batch"}},
+        "sceneDraws": {"description": "Draw calls of the scene, the final stage not counted.", "type": "integer", "minimum": 0}
+      }
+    },
+    "file": {
+      "type": "object", "additionalProperties": false, "required": ["file", "sha256"],
+      "properties": {
+        "file": {
+          "description": "A file name beside the report: letters, digits, '-', '_' and '.', and not '.' or '..'. The reader refuses any other.",
+          "type": "string"
+        },
+        "sha256": {"$ref": "#/$defs/sha256"}
+      }
+    },
+    "observedDrawable": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "visiblePixels", "bounds", "footprintPixels", "hidden", "hiddenBy"],
+      "properties": {
+        "id": {"type": "string"},
+        "visiblePixels": {"type": "integer", "minimum": 0},
+        "bounds": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/pixelBox"}]},
+        "footprintPixels": {"type": "integer", "minimum": 0},
+        "hidden": {
+          "description": "The fraction of the footprint where the id map names a later drawable; an upper bound for a sprite with transparent texels inside its quad. Null without a footprint.",
+          "type": ["number", "null"], "minimum": 0, "maximum": 1
+        },
+        "hiddenBy": {
+          "type": "array",
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["id", "pixels"],
+            "properties": {"id": {"type": "string"}, "pixels": {"type": "integer", "minimum": 1}}
+          }
+        }
+      }
+    },
+    "probe": {
+      "type": "object", "additionalProperties": false, "required": ["x", "y", "color", "id"],
+      "properties": {
+        "x": {"type": "integer", "minimum": 0}, "y": {"type": "integer", "minimum": 0},
+        "color": {"$ref": "#/$defs/color"}, "id": {"$ref": "#/$defs/nullableString"}
+      }
+    },
+    "region": {
+      "type": "object", "additionalProperties": false,
+      "required": ["x", "y", "width", "height", "pixels", "min", "max", "mean", "uniform"],
+      "properties": {
+        "x": {"type": "integer", "minimum": 0}, "y": {"type": "integer", "minimum": 0},
+        "width": {"type": "integer", "minimum": 1}, "height": {"type": "integer", "minimum": 1},
+        "pixels": {"type": "integer", "minimum": 1},
+        "min": {"$ref": "#/$defs/color"}, "max": {"$ref": "#/$defs/color"},
+        "mean": {"type": "array", "minItems": 4, "maxItems": 4, "items": {"type": "number", "minimum": 0, "maximum": 255}},
+        "uniform": {"type": "boolean"}
+      }
+    },
+    "difference": {
+      "type": "object", "additionalProperties": false,
+      "required": [
+        "tier", "passed", "pixelCount", "pixelsOverTypical", "maximumDelta", "flipMean", "flipPercentile99", "regions",
+        "omittedRegions"
+      ],
+      "properties": {
+        "tier": {"enum": ["exact", "near", "flip"]},
+        "passed": {"type": "boolean"},
+        "pixelCount": {"type": "integer", "minimum": 1},
+        "pixelsOverTypical": {"type": "integer", "minimum": 0},
+        "maximumDelta": {"type": "integer", "minimum": 0, "maximum": 255},
+        "flipMean": {"type": "number", "minimum": 0, "maximum": 1},
+        "flipPercentile99": {"type": "number", "minimum": 0, "maximum": 1},
+        "regions": {
+          "description": "The worst regions, at most 8: by largest difference, then size, then top-left.",
+          "type": "array", "maxItems": 8,
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["minX", "minY", "maxX", "maxY", "pixels", "maximumDelta"],
+            "properties": {
+              "minX": {"type": "integer", "minimum": 0}, "minY": {"type": "integer", "minimum": 0},
+              "maxX": {"type": "integer", "minimum": 0}, "maxY": {"type": "integer", "minimum": 0},
+              "pixels": {"type": "integer", "minimum": 1}, "maximumDelta": {"type": "integer", "minimum": 1, "maximum": 255}
+            }
+          }
+        },
+        "omittedRegions": {"type": "integer", "minimum": 0}
+      }
+    },
+    "observed": {
+      "description": "Measured from the id map and the image of one frame on one GPU.",
+      "type": "object", "additionalProperties": false,
+      "required": ["gpu", "image", "idMap", "counters", "drawables", "probes", "regions", "difference"],
+      "properties": {
+        "gpu": {"type": "string"},
+        "image": {"$ref": "#/$defs/file"},
+        "idMap": {"$ref": "#/$defs/file"},
+        "counters": {
+          "type": "object", "additionalProperties": false,
+          "required": ["renderPasses", "draws", "instances", "pipelineBinds", "textureBinds"],
+          "properties": {
+            "renderPasses": {"type": "integer", "minimum": 0}, "draws": {"type": "integer", "minimum": 0},
+            "instances": {"type": "integer", "minimum": 0}, "pipelineBinds": {"type": "integer", "minimum": 0},
+            "textureBinds": {"type": "integer", "minimum": 0}
+          }
+        },
+        "drawables": {"type": "array", "items": {"$ref": "#/$defs/observedDrawable"}},
+        "probes": {"type": "array", "items": {"$ref": "#/$defs/probe"}},
+        "regions": {"type": "array", "items": {"$ref": "#/$defs/region"}},
+        "difference": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/difference"}]}
+      }
+    },
+    "count": {"type": "integer", "minimum": 0},
+    "summary": {
+      "description": "A report in at most 64 KB: counts, and lists of at most 16 entries that say how many they left out.",
+      "type": "object", "additionalProperties": false,
+      "required": ["format", "version", "scene", "observed", "counts", "culled", "bands", "textures", "batches", "mostHidden"],
+      "properties": {
+        "format": {"const": "hearth.frame-report-summary"},
+        "version": {"const": 1},
+        "scene": {"$ref": "#/$defs/scene"},
+        "observed": {"type": "boolean"},
+        "counts": {
+          "type": "object", "additionalProperties": false,
+          "required": ["drawables", "layers", "absentLayers", "draws", "batches", "visible"],
+          "properties": {
+            "drawables": {"$ref": "#/$defs/count"}, "layers": {"$ref": "#/$defs/count"},
+            "absentLayers": {"$ref": "#/$defs/count"}, "draws": {"$ref": "#/$defs/count"},
+            "batches": {"$ref": "#/$defs/count"},
+            "visible": {"description": "Drawables with visible pixels; null without an observed half.", "type": ["integer", "null"], "minimum": 0}
+          }
+        },
+        "culled": {
+          "type": "object", "additionalProperties": false, "required": ["noArea", "nothingDrawn", "offTarget"],
+          "properties": {
+            "noArea": {"$ref": "#/$defs/count"}, "nothingDrawn": {"$ref": "#/$defs/count"}, "offTarget": {"$ref": "#/$defs/count"}
+          }
+        },
+        "bands": {
+          "type": "object", "additionalProperties": false, "required": ["listed", "omitted"],
+          "properties": {
+            "listed": {
+              "type": "array", "maxItems": 16,
+              "items": {
+                "type": "object", "additionalProperties": false, "required": ["band", "drawables"],
+                "properties": {"band": {"type": ["integer", "null"]}, "drawables": {"type": "integer", "minimum": 1}}
+              }
+            },
+            "omitted": {"$ref": "#/$defs/count"}
+          }
+        },
+        "textures": {
+          "type": "object", "additionalProperties": false, "required": ["listed", "omitted"],
+          "properties": {
+            "listed": {
+              "type": "array", "maxItems": 16,
+              "items": {
+                "type": "object", "additionalProperties": false, "required": ["name", "truncated", "draws"],
+                "properties": {"name": {"type": "string"}, "truncated": {"type": "boolean"}, "draws": {"type": "integer", "minimum": 1}}
+              }
+            },
+            "omitted": {"$ref": "#/$defs/count"}
+          }
+        },
+        "batches": {
+          "type": "object", "additionalProperties": false, "required": ["listed", "omitted"],
+          "properties": {
+            "listed": {
+              "type": "array", "maxItems": 16,
+              "items": {
+                "type": "object", "additionalProperties": false, "required": ["first", "count", "blend", "stage", "textures"],
+                "properties": {
+                  "first": {"$ref": "#/$defs/count"}, "count": {"type": "integer", "minimum": 1},
+                  "blend": {"$ref": "#/$defs/blend"}, "stage": {"enum": ["solid", "textured"]},
+                  "textures": {"description": "How many pages it binds.", "$ref": "#/$defs/count"}
+                }
+              }
+            },
+            "omitted": {"$ref": "#/$defs/count"}
+          }
+        },
+        "mostHidden": {
+          "type": "object", "additionalProperties": false, "required": ["listed", "omitted"],
+          "properties": {
+            "listed": {
+              "type": "array", "maxItems": 16,
+              "items": {
+                "type": "object", "additionalProperties": false, "required": ["id", "hidden"],
+                "properties": {"id": {"type": "string"}, "hidden": {"type": "number", "minimum": 0, "maximum": 1}}
+              }
+            },
+            "omitted": {"$ref": "#/$defs/count"}
+          }
+        }
+      }
+    },
+    "toolOutput": {
+      "description": "The one object a harness command prints. Exit 0 with ok true; 1 when what was asked failed, 2 for a usage error or unreadable input, 3 when a GPU is needed and there is none.",
+      "type": "object", "additionalProperties": false, "required": ["command", "ok", "error", "outputs", "result"],
+      "properties": {
+        "command": {"type": "string"},
+        "ok": {"type": "boolean"},
+        "error": {
+          "type": ["object", "null"], "additionalProperties": false, "required": ["code", "message"],
+          "properties": {"code": {"type": "string"}, "message": {"type": "string"}}
+        },
+        "outputs": {"type": "array", "items": {"$ref": "#/$defs/file"}},
+        "result": {"type": ["object", "null"]}
+      }
+    }
+  }
+}
