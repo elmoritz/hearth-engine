@@ -23,7 +23,7 @@ import Testing
             + manifest.components(separatedBy: ".testTarget(").count - 1
             + manifest.components(separatedBy: ".executableTarget(").count - 1
         let settings = manifest.components(separatedBy: "swiftSettings: strict)").count - 1
-        #expect(targets == 4)
+        #expect(targets == 5)
         #expect(settings == targets)
     }
 

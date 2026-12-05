@@ -18,7 +18,8 @@ HE-7 a frame holds the ground as tiles on its grid projection: opaque, clipped b
 vertices, a per-tile overlay, dim and desaturation, and a crossfade between two fills. Since HE-8 a frame may be
 in world units under a camera: one scale, one translation and the display's pixels per point, with an exact
 inverse, one snapping rule and sprites in screen space. Since HE-23 the ground has height (D13): a tile has an
-integer level and cliff-face art, and a terraced map is drawn far to near without a seam.
+integer level and cliff-face art, and a terraced map is drawn far to near without a seam. Since HE-131 a macOS
+shell hosts the frame loop in `HearthHost.HostView`, a library beside the engine; the engine still owns no view.
 
 ## Invariants
 
@@ -58,12 +59,13 @@ One package (`Package.swift`: Swift 6 language mode and warnings as errors on ev
 
 | Target | Path | Owns | May import |
 |---|---|---|---|
-| `HearthEngine` | `Sources/HearthEngine` | The engine: values, errors, the frame plan, the GPU boundary, shaders, the frame loop | Metal, QuartzCore, Foundation, os |
+| `HearthEngine` | `Sources/HearthEngine` | The engine: values, errors, the frame plan, the GPU boundary, shaders, the frame loop | Metal, QuartzCore, Foundation, os (and Dispatch, which Foundation re-exports); lint `engine-imports` (E-HOST-1) |
+| `HearthHost` | `Sources/HearthHost` | The AppKit host view of a macOS shell (D19 amendment, HE-131): `HostView`, which hosts the loop's `CAMetalLayer` and tells the loop its layout, scale and lifecycle. Optional, beside the engine; macOS only (on iOS the module is empty) | AppKit, `HearthEngine`; lint `host-imports` (E-HOST-1) |
 | `HearthHarness` | `Sources/HearthHarness` | What tests, the D22 harness tool and later the viewer and the benchmark app are built on: device probe, receipts, golden comparison, synthetic corpus, scene catalogue, the frame report and the tool's commands | `HearthEngine`, Metal, Foundation, CryptoKit |
 | `hearth-harness` | `Sources/hearth-harness` | The D22 harness as a command: `HarnessCommand` hands the process's arguments to `HarnessTool.run`, prints what it returns and exits with its code. No logic of its own; the test target depends on it so that the entry is compiled and reached by a test | `HearthHarness`, Foundation |
-| `HearthEngineTests` | `Tests/HearthEngineTests` | The E and B suites that run on the Mac; `Fixtures/` holds a scene file of every version the engine reads (E-SER-2) and the version-1 file whose rendering is pinned (E-SER-4); `Oracle/` is the vendored oracle tier of the art corpus (HE-35, E-CORPUS-3), the one folder with binary assets; `References/<family>/` holds the engine's own stored references, one folder per GPU family (HE-106, E-GOLD-10): renders of synthetic scenes, PNGs `ReferenceStore` wrote, excluded from the target and read in the checkout | both |
+| `HearthEngineTests` | `Tests/HearthEngineTests` | The E and B suites that run on the Mac; `Fixtures/` holds a scene file of every version the engine reads (E-SER-2) and the version-1 file whose rendering is pinned (E-SER-4); `Oracle/` is the vendored oracle tier of the art corpus (HE-35, E-CORPUS-3), the one folder with binary assets; `References/<family>/` holds the engine's own stored references, one folder per GPU family (HE-106, E-GOLD-10): renders of synthetic scenes, PNGs `ReferenceStore` wrote, excluded from the target and read in the checkout | the three libraries, `hearth-harness`, AppKit for the host view's tests |
 
-The engine imports nothing of the harness. Inside `HearthEngine`:
+The engine imports nothing of the harness or the host view. Inside `HearthEngine`:
 
 - **Values** (`EngineTime.swift`, `PixelImage.swift`, `FrameDescription.swift`, `EngineError.swift`): plain `Sendable`
   values with no GPU object and no closure. A `Sprite` (HE-4) is one of them: a rectangle, a stack of
@@ -517,6 +519,27 @@ Texture rules the code holds:
   the alignment half (the level cap, the reader's refusal, the sheet refusals); what the mips and the margin contain
   it never reads, and a page that breaks that half loads and bleeds.
 
+Inside `HearthHost` (HE-131, D19 amendment; every file `#if os(macOS)`):
+
+- **`HostView`** (`NSView`, `@MainActor`): its backing layer is `metalLayer`, a `CAMetalLayer` (redraw policy
+  `.never`: AppKit never draws into it), on which the host builds its `FrameLoop` as on iOS and then calls
+  `attach(_:)`. The view talks to the loop through the internal `HostedLoop` (`layoutChanged`, `lifecycle`,
+  `onPresented`, `invalidate`), to which `FrameLoop` conforms here; the tests count calls through it. **Layout**
+  (E-HOST-1, -2): `setFrameSize`, `viewDidChangeBackingProperties`, `viewDidMoveToWindow` and `attach` go to one
+  rule: with a window and a loop, the layer's `contentsScale` becomes the window's `backingScaleFactor` and the
+  loop is told `bounds.size` in points with that scale when the pair differs from what this loop was last told.
+  A resize to the size the view has, a move, or a backing notification that changed nothing tells nothing; a
+  view in no window tells nothing (there is no scale). The view is the one reader of the backing scale; the loop
+  hands it to the frames (`FrameContext.pixelsPerPoint`). **Lifecycle** (E-HOST-3): the view observes its own
+  window's `didChangeOcclusionStateNotification` and `willCloseNotification` (selector observers for that window
+  only, removed by name when the view leaves it: removing the view from every notification would also drop
+  AppKit's own). Visible is `.active`; occluded, or in no window, `.background`, written only when it differs
+  from the loop's. Close sets `.background` (which waits for the last buffer to be scheduled), invalidates the
+  loop, clears its `onPresented` and lets go of it, so nothing reaches it afterwards. While attached the view owns
+  the loop's `lifecycle`; `isPaused`, `interacting` and `setNeedsFrame()` stay the host's. **Presented**
+  (E-HOST-4): `attach` sets the loop's `onPresented` to call the view's (the view held weakly) and clears it on a
+  loop it replaces. No second display link: `CAMetalDisplayLink` drives macOS 14 already.
+
 Inside `HearthHarness`:
 
 - **`HarnessGPU`**: the one place that asks for the system device. The provider is injectable and
@@ -822,6 +845,10 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
 `OffscreenRenderer.capture(_:target:options:)` with `OffscreenRenderer.init(device:restrictions:textureBudget:idMap:)`,
 `TextureLibrary.described(budget:)` and `install(_:image:)`, `SceneJSON`, `SceneValue`, `SceneMembers`,
 `SceneSpelling`.
+
+`HearthHost` (macOS):
+
+- `HostView` (`init(frame:)`, `metalLayer`, `attach(_ loop: FrameLoop)`, `onPresented`).
 
 `HearthHarness`:
 

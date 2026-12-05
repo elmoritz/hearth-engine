@@ -164,6 +164,9 @@ go through the harness of D22, not through UI automation of the window.
 **D19 amendment (owner, 2026-12-01): a game may ship on macOS.** The tower defence (D25) is built and playtested on
 macOS first and ported to iPadOS after its slice. A game's macOS shell uses the same AppKit host view and display-link
 adapter as the viewer. Neither becomes a product surface of the engine, and no engine feature exists for macOS alone.
+The host view is `HearthHost` (HE-131, supervisor 2026-12-05): a small AppKit library beside the engine, an
+optional convenience for a macOS shell, whose loop the existing `CAMetalDisplayLink` driver paces; `HearthEngine`
+imports no AppKit and still owns no view.
 The floor device for D10's budgets stays the iPad (9th gen): a game's performance on the Mac is no evidence; its
 peak-wave scene files are measured on the device (D25 consequence 4).
 

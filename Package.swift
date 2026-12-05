@@ -10,10 +10,14 @@ let package = Package(
     products: [
         .library(name: "HearthEngine", targets: ["HearthEngine"]),
         .library(name: "HearthHarness", targets: ["HearthHarness"]),
+        .library(name: "HearthHost", targets: ["HearthHost"]),
     ],
     dependencies: [],
     targets: [
         .target(name: "HearthEngine", resources: [.process("Shaders")], swiftSettings: strict),
+        // D19 amendment, E-HOST-1: the AppKit host view of a macOS shell, beside the engine. macOS only: on iOS the
+        // module is empty.
+        .target(name: "HearthHost", dependencies: ["HearthEngine"], swiftSettings: strict),
         .target(
             name: "HearthHarness", dependencies: ["HearthEngine"],
             // E-RPT-1: the published schema of the frame report, one file per version, each the one copy.
@@ -22,7 +26,7 @@ let package = Package(
         // D22: the headless harness as a command; `HarnessTool.run` in HearthHarness holds everything it does.
         .executableTarget(name: "hearth-harness", dependencies: ["HearthHarness"], swiftSettings: strict),
         .testTarget(
-            name: "HearthEngineTests", dependencies: ["HearthEngine", "HearthHarness", "hearth-harness"],
+            name: "HearthEngineTests", dependencies: ["HearthEngine", "HearthHarness", "HearthHost", "hearth-harness"],
             // E-GOLD-10: the engine's stored references, per GPU family, are read and recorded in the checkout
             // (`ReferenceStore`), not from the bundle.
             exclude: ["References"],
