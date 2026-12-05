@@ -99,9 +99,34 @@ struct FramePlan {
         var third: SIMD2<Float>
         var fourth: SIMD2<Float>
 
+        static let zero = Corners(first: .zero, second: .zero, third: .zero, fourth: .zero)
+
+        /// The least and the greatest coordinates of the four vertices: the corners of the box the shader
+        /// measures a boxed vertex in.
+        var low: SIMD2<Float> { pointwiseMin(pointwiseMin(first, second), pointwiseMin(third, fourth)) }
+        var high: SIMD2<Float> { pointwiseMax(pointwiseMax(first, second), pointwiseMax(third, fourth)) }
+
         var box: PixelRect {
-            let low = pointwiseMin(pointwiseMin(first, second), pointwiseMin(third, fourth))
-            let high = pointwiseMax(pointwiseMax(first, second), pointwiseMax(third, fourth))
+            let low = low
+            let high = high
+            return PixelRect(x: low.x, y: low.y, width: high.x - low.x, height: high.y - low.y)
+        }
+
+        /// The vertex at `index` of the outline, counted around it: the fourth is followed by the first.
+        func vertex(_ index: Int) -> SIMD2<Float> {
+            switch index & 3 {
+            case 0: first
+            case 1: second
+            case 2: third
+            default: fourth
+            }
+        }
+
+        /// The box around these vertices and `other`'s: one level step of a tile, its outline at two
+        /// neighbouring levels, which is what a cliff's art is laid over (E-ELEV-2).
+        func box(with other: Corners) -> PixelRect {
+            let low = pointwiseMin(low, other.low)
+            let high = pointwiseMax(high, other.high)
             return PixelRect(x: low.x, y: low.y, width: high.x - low.x, height: high.y - low.y)
         }
 
@@ -121,15 +146,17 @@ struct FramePlan {
     /// four vertices, convex and in perimeter order. With `shared` off (the tile tests' control) each tile snaps its own anchor and its own
     /// edges to whole pixels, and neighbours no longer agree. Under a `camera` a vertex is that world point
     /// through the camera, still narrowed once: one function of the same integers, so the vertices two tiles
-    /// share stay the same `Float`s at any zoom and pan (E-CAM-3).
+    /// share stay the same `Float`s at any zoom and pan (E-CAM-3). At a `level` every vertex is the lattice
+    /// point `(i, j, level)`, lifted along the projection's `k` inside the same transform (E-ELEV-1): tiles of
+    /// one level share their vertices as flat ones do, and level 0 is the flat tile bit for bit (E-ELEV-3).
     static func corners(
-        of tile: LatticePoint, on projection: GridProjection, shared: Bool = true, camera: Camera? = nil
+        of tile: LatticePoint, on projection: GridProjection, level: Int = 0, shared: Bool = true, camera: Camera? = nil
     ) -> Corners {
         func vertex(_ index: Int) -> SIMD2<Float> {
             let offset = projection.outline[index]
-            var world = projection.tileVertex(tile, offset)
+            var world = projection.tileVertex(tile, offset, level: level)
             if !shared {
-                let anchor = projection.worldPoint(of: tile)
+                let anchor = projection.tileVertex(tile, LatticePoint(i: 0, j: 0), level: level)
                 let x = Double(offset.i) * projection.i.x + Double(offset.j) * projection.j.x
                 let y = Double(offset.i) * projection.i.y + Double(offset.j) * projection.j.y
                 world = WorldPoint(x: anchor.x.rounded() + x.rounded(), y: anchor.y.rounded() + y.rounded())
@@ -139,6 +166,39 @@ struct FramePlan {
             return SIMD2(Float(pixel.x), Float(pixel.y))
         }
         return Corners(first: vertex(0), second: vertex(1), third: vertex(2), fourth: vertex(3))
+    }
+
+    /// The order a frame's tiles are drawn in once one of them is raised (E-ELEV-2): far to near, by
+    /// `GridProjection.depth(of:)` of each tile's lattice point on the ground, ties in the order given. A raised
+    /// tile covers what is behind it and nothing in front of it, and tiles of one depth do not overlap, so
+    /// drawn this way every tile's top and cliff are covered by exactly the tiles nearer the viewer. Pure, and
+    /// independent of how the tiles were submitted but for ties. Nil for tiles that are all on the ground,
+    /// which are drawn in the order given (E-ELEV-3).
+    static func tileOrder(of tiles: [Tile], on projection: GridProjection) -> [Int]? {
+        guard tiles.contains(where: { $0.level != 0 }) else { return nil }
+        let depths = tiles.map { projection.depth(of: GridPoint(i: Double($0.at.i), j: Double($0.at.j))) }
+        return tiles.indices.sorted { depths[$0] != depths[$1] ? depths[$0] < depths[$1] : $0 < $1 }
+    }
+
+    /// The most draws `tile` is on a projection with `cliffEdges` edges facing the viewer: its ground, its
+    /// crossfade target, its overlay and one face per level step and facing edge. What the plan reserves; a
+    /// level outside its range, which the plan refuses later, reserves as the nearest end of the range.
+    static func drawCount(of tile: Tile, cliffEdges: Int) -> Int {
+        let steps = min(max(tile.cliffSteps, 0), Tile.maximumLevel)
+        return 1 + (tile.crossfade == nil ? 0 : 1) + (tile.overlay == nil ? 0 : 1) + steps * cliffEdges
+    }
+
+    /// The part of the uv rectangle `uv`, which lies over `slab`, that the box from `low` to `high` takes of
+    /// it: what a cliff face shows of the art laid over its level step (E-ELEV-2). An axis the slab has no
+    /// extent on shows the rectangle's start.
+    static func part(of uv: SIMD4<Float>, over slab: PixelRect, low: SIMD2<Float>, high: SIMD2<Float>) -> SIMD4<Float> {
+        func along(_ start: Float, _ end: Float, _ origin: Float, _ extent: Float, _ from: Float, _ to: Float) -> SIMD2<Float> {
+            guard extent > 0 else { return SIMD2(start, start) }
+            return SIMD2(start + (from - origin) / extent * (end - start), start + (to - origin) / extent * (end - start))
+        }
+        let u = along(uv.x, uv.z, slab.x, slab.width, low.x, high.x)
+        let v = along(uv.y, uv.w, slab.y, slab.height, low.y, high.y)
+        return SIMD4(u.x, v.x, u.y, v.y)
     }
 
     /// How every layer of `tile` is shaded (E-TILE-4): toward its luminance by `desaturate`, its light times
@@ -288,7 +348,8 @@ struct FramePlan {
         var quads: [Outcome] = []
         /// One list per entry of `FramePlan.sprites`, one outcome per layer `Sprite.eachLayer` visits.
         var sprites: [[Outcome]] = []
-        /// One list per tile of the description, in its order: the ground, then the crossfade target and the
+        /// One list per tile of the description, in its order, whatever order the tiles are drawn in: the
+        /// ground, then the faces of its cliff from the top down (E-ELEV-2), then the crossfade target and the
         /// overlay of a tile that has them.
         var tiles: [[Outcome]] = []
     }
@@ -327,14 +388,21 @@ struct FramePlan {
         for sprite in frame.sprites {
             capacity += sprite.stack.count + sprite.inserts.count
         }
+        // Which sides of a raised tile face the viewer is the projection's, found once (E-ELEV-2). A frame
+        // without a cliff to draw asks nothing.
+        var cliffEdges = [Int]()
+        if let projection = frame.projection, projection.outline.count == 4, frame.tiles.contains(where: { $0.cliffSteps > 0 }) {
+            cliffEdges = projection.cliffEdges
+        }
         for tile in frame.tiles {
-            capacity += 1 + (tile.crossfade == nil ? 0 : 1) + (tile.overlay == nil ? 0 : 1)
+            capacity += FramePlan.drawCount(of: tile, cliffEdges: cliffEdges.count)
         }
         draws.reserveCapacity(capacity)
         places.reserveCapacity(capacity)
         // The ground first: every tile's opaque fill, in the order given, each on the four vertices of its
         // outline (E-TILE-1). A frame without tiles takes no step of this.
         var tileCorners = [Corners]()
+        var tileOrder: [Int]?
         if !frame.tiles.isEmpty {
             guard let projection = frame.projection else { throw .invalidTile(index: 0, .withoutProjection) }
             guard projection.outline.count == 4 else {
@@ -343,21 +411,32 @@ struct FramePlan {
             // Two triangles along one diagonal are the outline only when it is convex and in perimeter order:
             // around a reflex vertex or a crossing they would draw outside it, twice over, and leave holes.
             guard projection.outlineTurnsOneWay else { throw .invalidTile(index: 0, .outlineNotConvex) }
-            tileCorners.reserveCapacity(frame.tiles.count)
-            for (index, tile) in frame.tiles.enumerated() {
+            // Once a tile is raised the tiles are drawn far to near, each one's top and cliff together, so that
+            // a nearer tile covers the cliff of the one behind it (E-ELEV-2). Tiles all on the ground keep
+            // the order given and take no step of this (E-ELEV-3).
+            tileOrder = FramePlan.tileOrder(of: frame.tiles, on: projection)
+            tileCorners = [Corners](repeating: .zero, count: frame.tiles.count)
+            trace?.tiles = [[Trace.Outcome]](repeating: [], count: frame.tiles.count)
+            for position in frame.tiles.indices {
+                let index = tileOrder?[position] ?? position
+                let tile = frame.tiles[index]
                 do throws(TileFault) {
                     try tile.check()
                 } catch {
                     throw .invalidTile(index: index, error)
                 }
                 let corners = FramePlan.corners(
-                    of: tile.at, on: projection, shared: options.controls.sharedTileVertices, camera: frame.camera)
+                    of: tile.at, on: projection, level: tile.level, shared: options.controls.sharedTileVertices,
+                    camera: frame.camera)
                 // Finite numbers can still project past the largest Float, or further apart than it.
                 guard corners.isFinite else { throw .invalidTile(index: index, .positionNotFinite) }
-                tileCorners.append(corners)
+                tileCorners[index] = corners
                 let style = Style(blend: .opaque, shading: FramePlan.shading(of: tile), corners: corners, tile: index)
                 try append(tile.fill, corners.box, style, options)
-                trace?.tiles.append([outcome])
+                trace?.tiles[index].append(outcome)
+                if let cliff = tile.cliff {
+                    try appendCliff(cliff, of: tile, at: index, under: corners, on: projection, cliffEdges, frame.camera, options)
+                }
             }
         }
         // What the tiles blend over their ground follows the last opaque quad, so that every opaque draw of the
@@ -378,7 +457,7 @@ struct FramePlan {
             blended = blended || quad.blend != .opaque
             if blended && tileLayersPending {
                 tileLayersPending = false
-                try appendTileLayers(frame.tiles, tileCorners, options)
+                try appendTileLayers(frame.tiles, tileCorners, tileOrder, options)
             }
             guard rect.width > 0, rect.height > 0 else {
                 mark(quad.fill)
@@ -389,7 +468,7 @@ struct FramePlan {
             trace?.quads.append(outcome)
         }
         if tileLayersPending {
-            try appendTileLayers(frame.tiles, tileCorners, options)
+            try appendTileLayers(frame.tiles, tileCorners, tileOrder, options)
         }
         // Sprites after every quad, each one's layers bottom first, all through the one blend state: a glow is
         // the same pipeline writing alpha 0 (E-BLEND-2).
@@ -572,15 +651,58 @@ struct FramePlan {
         var cell: Cell?
         var corners: Corners?
         var tile: Int?
+        /// For a cliff face: the box of its level step, which its fill is laid over in place of the box of
+        /// its own corners.
+        var slab: PixelRect?
     }
 
-    /// What the tiles blend over their ground, tile by tile in the order given: the crossfade target at its
-    /// progress (E-TILE-5), then the overlay (E-TILE-4), each on the corners its ground was drawn on. A target
-    /// at progress 0 is absent: no draw, its texture still in use.
-    private mutating func appendTileLayers(
-        _ tiles: [Tile], _ corners: [Corners], _ options: RenderOptions
+    /// The cliff of a raised tile (E-ELEV-2): for each level step from the top down and each outline edge
+    /// that faces the viewer, one opaque draw on the edge's two vertices at the step's upper level and at its
+    /// lower one. All four are lattice points `(i, j, level)` through the one transform, so a face shares its
+    /// upper edge with the top or the face above, its lower edge with the face below, and its sides with the
+    /// faces of the next edge and of a neighbour, bit for bit. `cliff` is laid over the box of the whole step.
+    /// A tile on the ground, and one on a projection no side of which faces the viewer, draws none: its art
+    /// is still in use.
+    private mutating func appendCliff(
+        _ cliff: Quad.Fill, of tile: Tile, at index: Int, under top: Corners, on projection: GridProjection,
+        _ edges: [Int], _ camera: Camera?, _ options: RenderOptions
     ) throws(EngineError) {
-        for (index, tile) in tiles.enumerated() {
+        guard tile.level > 0, !edges.isEmpty else {
+            mark(cliff)
+            return
+        }
+        var style = Style(blend: .opaque, shading: FramePlan.shading(of: tile), tile: index)
+        var upper = top
+        for level in stride(from: tile.level - 1, through: 0, by: -1) {
+            let lower = FramePlan.corners(
+                of: tile.at, on: projection, level: level, shared: options.controls.sharedTileVertices, camera: camera)
+            let slab = upper.box(with: lower)
+            // The box holds every vertex of both levels, so its extent is finite exactly when they all are and
+            // none lies further from another than the largest Float.
+            guard slab.width.isFinite, slab.height.isFinite else {
+                throw .invalidTile(index: index, .positionNotFinite)
+            }
+            style.slab = slab
+            for edge in edges {
+                style.corners = Corners(
+                    first: upper.vertex(edge), second: upper.vertex(edge + 1), third: lower.vertex(edge + 1),
+                    fourth: lower.vertex(edge))
+                try append(cliff, slab, style, options)
+                trace?.tiles[index].append(outcome)
+            }
+            upper = lower
+        }
+    }
+
+    /// What the tiles blend over their ground, tile by tile in the order their grounds were drawn in: the
+    /// crossfade target at its progress (E-TILE-5), then the overlay (E-TILE-4), each on the corners its ground
+    /// was drawn on. A target at progress 0 is absent: no draw, its texture still in use.
+    private mutating func appendTileLayers(
+        _ tiles: [Tile], _ corners: [Corners], _ order: [Int]?, _ options: RenderOptions
+    ) throws(EngineError) {
+        for position in tiles.indices {
+            let index = order?[position] ?? position
+            let tile = tiles[index]
             let style = Style(
                 blend: .premultipliedOver, shading: FramePlan.shading(of: tile), corners: corners[index], tile: index)
             if let crossfade = tile.crossfade {
@@ -739,9 +861,11 @@ struct FramePlan {
         left: Float, top: Float, right: Float, bottom: Float, uv: SIMD4<Float>, _ style: Style
     ) {
         if let corners = style.corners {
+            // A cliff face's fill lies over its level step's box, of which the face's own box is a part.
+            let shown = style.slab.map { FramePlan.part(of: uv, over: $0, low: corners.low, high: corners.high) } ?? uv
             places.append(Placement(
                 topLeft: corners.first, topRight: corners.second, bottomLeft: corners.fourth, bottomRight: corners.third,
-                uv: uv, boxed: true))
+                uv: shown, boxed: true))
             return
         }
         var topLeft = SIMD2(left, top)

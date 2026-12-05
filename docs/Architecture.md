@@ -17,7 +17,8 @@ converts a pinned art export into the oracle tier of the corpus, vendored under 
 HE-7 a frame holds the ground as tiles on its grid projection: opaque, clipped by the tile outline, with shared
 vertices, a per-tile overlay, dim and desaturation, and a crossfade between two fills. Since HE-8 a frame may be
 in world units under a camera: one scale, one translation and the display's pixels per point, with an exact
-inverse, one snapping rule and sprites in screen space.
+inverse, one snapping rule and sprites in screen space. Since HE-23 the ground has height (D13): a tile has an
+integer level and cliff-face art, and a terraced map is drawn far to near without a seam.
 
 ## Invariants
 
@@ -104,6 +105,33 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   light for opaque art, the ground alone at 0 (no draw) and the target alone at 1 (E-TILE-4, -5). Under a camera
   (HE-8) a vertex is its world point through `Camera.pixel(of:)`, still one function of the same integers
   narrowed once, so the shared vertices are the same `Float`s at any zoom and pan.
+  **Elevation** (HE-23, D13, E-ELEV-1..3). A tile has a `level`, an integer in `0...Tile.maximumLevel` (255),
+  and optional `cliff` art. Its top is the outline with every vertex the lattice point `(i, j, level)` through
+  `GridProjection.worldPoint(of:)`, the transform every vertex already went through, so the height is a term of
+  the one sum and not a second step: tiles of one level share their vertices bit for bit, a run of equal height
+  has no seam, and level 0 is the expression a flat tile always evaluated (`h * k` with `h = 0`). A raised tile
+  with a cliff is a prism: for each level step from the top down and each outline edge that faces the viewer
+  (`GridProjection.cliffEdges`) one opaque draw on that edge's two vertices at the step's two levels. Every
+  vertex of every top and face is therefore a lattice point at an integer level, and any edge two draws share
+  has the same two end points: D7's argument one dimension up. A face that ran from the top to the ground in
+  one piece would have a lower neighbour's vertex on the middle of its edge, exact only for a `k` without an
+  x component; step by step there is no such vertex for any `k`. The cliff's art is laid over the bounding
+  box of one level step of the whole tile (the outline at two neighbouring levels), screen-aligned as the
+  ground's art is over the outline's box (D6): a picture of a slab one level high, the same at any height, of
+  which each face shows the part its own box takes. Once a tile of a frame is raised, the frame's tiles are
+  drawn far to near (`FramePlan.tileOrder`: ascending `depth(of:)` of the lattice point on the ground, ties in
+  the order given; tiles of one depth are translates of one cell across the view direction and do not
+  overlap), each tile's top and faces together. A raised tile covers what is behind it and nothing in front,
+  so every tile is covered by exactly the tiles nearer the viewer, and the cliff of the higher tile covers the
+  step to the lower one in front of it without any tile knowing its neighbours. Every prism covers its own
+  ground cell, so a pixel over the map's ground is closed by ground-level edges, which are shared exactly. A
+  frame whose tiles are all at level 0 takes no step of this: the order given and the plan it always had
+  (E-ELEV-3). A level outside the range is refused (`TileFault.levelOutOfRange`): below the ground a pit's
+  walls would be its neighbours' to draw, and the upper end bounds the draws of one tile. Sprites needed
+  nothing: `GridPoint.h` was placed along `k` since HE-22. **Not built:** the crossfade target and the
+  overlay lie on the lifted top and are still blended after every ground (E-PASS-3), so on a tile that a
+  nearer raised tile hides they show through it; and every face of every cliff is drawn, hidden or not, since
+  a loose tile does not know its neighbours (a retained layer does, #25).
 - **`SpriteOrder.swift`** (HE-6): `SpriteOrder`, the total order key of a sprite without a box, (band, depth, id,
   part), ascending, the greater on top (E-SORT-1). `Sprite.order` is optional: sprites without a key are drawn
   first, in the order given, and a frame with no key sorts nothing; the keyed ones follow, by the key alone, each
@@ -136,7 +164,10 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   two tiles share have the same bits (E-GRID-2, D7 for any parallelogram). A staggered map is the diamond lattice
   under another addressing (`LatticePoint(staggeredColumn:row:)`). `depth(of:)` is the coordinate along the view
   direction, the grid direction that projects to nothing, with the viewer on the +h side: `h - a*i - b*j` for
-  `k = a*i + b*j` (E-GRID-5). `visibleTiles(in:padding:within:)` is the culling range: exactly the tiles of a
+  `k = a*i + b*j` (E-GRID-5). `cliffEdges` (internal, HE-23) is the same view direction asked of the outline:
+  the edges the lift moves a raised tile's top inward across, whose sides face the viewer, exact in the
+  outline's turn and the sign of `di*b - dj*a`; a flat projection has none (E-ELEV-2).
+  `visibleTiles(in:padding:within:)` is the culling range: exactly the tiles of a
   `GridBounds` whose `tileBounds` (outline, raised by `GridPadding.maxHeight`, widened by the overhang) intersect
   a `WorldRect`, edges included, as one run of `i` per row (`GridRange`). The runs are found by binary search on
   that predicate itself, which is monotone along a row under rounding; the inverse only bounds the rows
@@ -255,6 +286,13 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   of detail and the clamp are `geometry` of the fill's region over that box. A frame without tiles takes no
   step of this. `RenderOptions.Controls.sharedTileVertices`, off, snaps each tile's anchor and edges to whole
   pixels on their own: the tile map of rectangles the tile tests' controls break the guarantee with.
+  With a raised tile in the frame (HE-23) the grounds are planned in `tileOrder` instead of the order given,
+  and after each ground `appendCliff` plans the tile's faces from the top down, each `boxed` on its own four
+  corners with the uv rectangle `FramePlan.part` cuts for it out of the art laid over its level step, so the
+  shader's boxed path is the one a tile's ground takes and nothing of the instance or the pipelines changed.
+  What the tiles blend follows in the same order. `drawCount(of:cliffEdges:)` is what a tile reserves, so a
+  terraced map still allocates per frame; the outcomes of a tile's faces lie between its ground's and its
+  blended layers' in the trace, by the tile's index whatever the draw order.
   `sprites` holds one `SpriteSpan` per sprite in draw order (its index in the description and the range of its
   draws): with the batches' ranges it is what a frame report needs without a device (#27, E-RPT-3). Pure; every refusal (target size, format, a quad that is not finite, a
   missing texture or region, an opaque quad after a blended one) is decided here, before a Metal call exists. The
@@ -308,7 +346,7 @@ The engine imports nothing of the harness. Inside `HearthEngine`:
   plan beside its description: `drawables` (tiles in the order given, then quads in the order given, then sprites
   in draw order, each with what the description says of it and its layers' outcomes; a tile is said in a
   sprite's terms: `grid` its lattice point, `rect` the outline's box from there, `mode` its dim and
-  desaturation, its layers the ground, the crossfade target at its progress and the overlay), `draws` (the four corners that are rasterised, blend,
+  desaturation, its layers the ground, the faces of its cliff from the top down (HE-23), the crossfade target at its progress and the overlay; `grid.h` is its level), `draws` (the four corners that are rasterised, blend,
   batch index, the page rectangle sampled or the colour) and `batches`. Textures are named by `TextureID`, never by
   slot, and nothing of a device is in it, so it is the same value on any GPU and on none.
   `DrawList(frame:target:options:textures:)` plans against the library's pinned table and records no use (a
@@ -693,10 +731,12 @@ Inside `HearthHarness`:
   `FrameDescription.sprites`: an ordered list of `Sprite`, drawn after every quad.
   `FrameDescription.projection` (`GridProjection?`): the grid its tiles lie on and its sprites may stand on.
   `FrameDescription.tiles`: the ground, a list of `Tile`, drawn under every quad and sprite.
-- `Tile` (`at`, `fill`, `crossfade` of `Tile.Crossfade` (`to`, `progress`), `overlay`, `desaturate`, `dim`):
-  one tile of the frame's projection, drawn as its outline. `progress`, `desaturate` and `dim` clamp to `0...1`.
+- `Tile` (`at`, `fill`, `crossfade` of `Tile.Crossfade` (`to`, `progress`), `overlay`, `desaturate`, `dim`,
+  `level`, `cliff`; `Tile.maximumLevel`): one tile of the frame's projection, drawn as its outline, lifted by
+  its level, with the facing sides of its prism in its cliff's art. `progress`, `desaturate` and `dim` clamp to
+  `0...1`; a level outside `0...maximumLevel` is refused.
   `TileFault` (`withoutProjection`, `outlineNotQuadrilateral`, `outlineNotConvex`, `valueNotFinite`,
-  `positionNotFinite`, `regionTrimmed`) says what `EngineError.invalidTile` refused.
+  `positionNotFinite`, `regionTrimmed`, `levelOutOfRange`) says what `EngineError.invalidTile` refused.
 - `Sprite`: `rect`, `stack` (`Sprite.Element`: `.layer(SpriteLayer)` or `.slot(String)`, bottom first), `inserts`
   (`Sprite.Insert`: a slot's name and a layer; several into one slot keep their order), `tint` (default `.white`,
   a multiplier), `alpha` (default 1) and `mode` (`Sprite.FillMode`: `.plain`, `.silhouette(RGBA8)`: rgb replaced,
@@ -828,16 +868,24 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
 - **Tiles** (HE-7): where a tile is drawn is `FramePlan.corners(of:on:)` and nowhere else, and what its layers
   output is `FramePlan.shading(of:)`. A retained layer (#25) must give the pixels of the same tiles submitted
   loose (E-LAYER-1), so it emits its draws through those two; culling hands it `visibleTiles`. A tile's height
-  (#23) is a field of `Tile` and a term of the corner function, with a cliff face as its own draw; a per-tile
-  colour (#42) is a field beside `dim` and of `Shading`, and a highlight layer a second list of tiles drawn with
+  (HE-23) is a field of `Tile` and a term of the corner function, with each cliff face a draw of its own: a
+  layer of raised tiles emits its chunks in `FramePlan.tileOrder` and its faces as `appendCliff` walks them,
+  and, knowing each tile's neighbours, may leave out the faces a neighbour of the same or a greater level
+  hides (the pixels are the same: they are painted over). Culling such a layer pads by its highest level
+  (`GridPadding.maxHeight`); picking (#26, E-PICK-3) answers with the last tile of `tileOrder` whose prism
+  holds the point. Blended tile layers under a nearer raised tile are the open end (*Not built*, above):
+  drawing them right means interleaving them with nearer grounds, which is a change of E-PASS-3's order and
+  of the batch count, or a depth attachment. Per-corner heights (D13's slopes) are further fields of `Tile`
+  and a level per vertex in the corner function, which then no longer shares one level across the outline.
+  A per-tile colour (#42) is a field beside `dim` and of `Shading`, and a highlight layer a second list of tiles drawn with
   the blended ones. An outline that is not four vertices needs a draw of its own (a fan per tile), not this
   instance. Under a camera (HE-8) the corner function maps each vertex; the shared vertices are held bit for
   bit across seeded cameras on the plan (E-CAM-3), and E-TILE-2's sweep of rendered offsets and zooms through
   a camera is still to run. No scene of the scene catalogue holds tiles yet: the postcard still draws its numbered tiles
   as quads, and the grid scenes (HE-106) stand their boxes on the clear colour with the lattice's lines as one
   sprite over it. Tiles under them are a change of their stored references (E-GOLD-9).
-- **The grid** (HE-22): whatever needs the lattice reads `GridProjection` and nothing else. Elevation (#23) is
-  the `k` vector and `GridPadding.maxHeight`; the box sort (#24) reads `Sprite.grid` and `depth(of:)` inside
+- **The grid** (HE-22): whatever needs the lattice reads `GridProjection` and nothing else. Elevation (HE-23) is
+  the `k` vector, `cliffEdges` and `GridPadding.maxHeight`; the box sort (#24) reads `Sprite.grid` and `depth(of:)` inside
   `SpriteOrder.drawOrder`, which already takes the projection; tile layers (#25) draw `tileOutline` over
   `visibleTiles` of a camera's `WorldRect`; picking (#26) is `gridPoint(at:height:)`. A tile that is not a
   parallelogram is another `outline` (and, for hex, a finer lattice); the camera (HE-8) hands `visibleTiles`
@@ -869,9 +917,12 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   three sprites since HE-4. Moving parts are a scene of their own, `parts` (HE-5), and not in `overlay`: that
   scene's sprites are held to a CPU composite that knows no turn (E-BLEND-1), and a part that turns is checked
   against `TurnedReference` in its own tests. Ordered sprites are `depth` (HE-6). What stands on a grid is
-  `grid(_:)` (HE-106), the same points on each test projection: elevation (#23) raises its boxes through
-  `GridPoint.h`, the box sort (#24) takes over its order and adds E-SORT-3's cases that the ground corner's
-  depth cannot order, and each changes the stored references with it. A scene whose reference a person must
+  `grid(_:)` (HE-106), the same points on each test projection: the box sort (#24) takes over its order and
+  adds E-SORT-3's cases that the ground corner's depth cannot order, and changes the stored references with
+  it. Elevation (HE-23) left these scenes as they were, every box on the ground: its three ids are analytic,
+  and the references were candidates in the owner's review. A scene of terraces, with boxes raised through
+  `GridPoint.h` on raised tiles, is a scene of its own and a stored reference of its own when a ticket needs
+  a person to look at one. A scene whose reference a person must
   read tells its parts apart in what the engine draws (a hue and an edge per box, lines on the ground) and
   leaves numbers, legends and second views to the reference's companion (*Engine references*). A catalogue scene is a function of time
   (E-HAR-2 renders every one at two times), so a scene of things that stand still carries something that

@@ -39,12 +39,17 @@ key):
 | `culled`, `culledReason` | Whether it leaves nothing on the target, and why: `noArea`, `nothingDrawn`, `offTarget`. The engine culls nothing yet; this is what the description and the geometry say |
 | `layers` | One per layer the sprite walks, bottom first, inserts at their slots; a quad is one surface layer |
 
-A tile (HE-7) is a drawable in the fields a sprite has, and adds none: `grid` is its lattice point at height 0,
-`rect` the box of the projection's tile outline relative to that point (what its fills are laid over), `mode` its
-dim and desaturation (`plain` with neither), `tint` white and `alpha` 1. Its `layers` are its ground, then its
-crossfade target with the progress as `intensity`, then its overlay, each a surface at rest; a target at progress
-0 is `absent`, `faded`. A draw's `quad` holds the tile's four vertices where a sprite's holds its corners: the
-first, the second, the fourth and the third vertex of the outline, the order the two triangles are drawn in.
+A tile (HE-7) is a drawable in the fields a sprite has, and adds none: `grid` is its lattice point with its level
+as `h` (HE-23; 0 on the ground), `rect` the box of the projection's tile outline relative to that point (what its
+ground's fills are laid over), `mode` its dim and desaturation (`plain` with neither), `tint` white and `alpha` 1.
+Its `layers` are its ground, then the faces of its cliff (HE-23: one per level step and outline edge that faces
+the viewer, from the top down, each with the cliff's fill; none for a tile on the ground or without cliff art),
+then its crossfade target with the progress as `intensity`, then its overlay, each a surface at rest; a target at
+progress 0 is `absent`, `faded`. A draw's `quad` holds the tile's four vertices where a sprite's holds its
+corners: the first, the second, the fourth and the third vertex of the outline, the order the two triangles are
+drawn in; a face's holds the edge's two vertices at the upper level, then the same two at the lower.
+Tiles are listed in the order given, and `mapId` follows the list: once a tile is raised the engine draws the
+tiles far to near (E-ELEV-2), which each layer's `draw.index` shows.
 
 A layer has `kind`, `intensity`, `fill` and `pose` (its animation state: `rest`, `turned` with degrees and pivot,
 or `cell` with column, count, row and rows), spelled as a scene file of version 5 spells them, and what became of
@@ -108,4 +113,5 @@ key with a depth; a grid point or a `null` depth in it is refused) and is writte
 
 Tiles (HE-7) added the id form `tile:<index>` and no field, so no version: a frame without tiles lists
 the drawables it did (`scene.sha256` follows the scene file's version, as it always has), and a tile's entry is
-read by the reader of version 2 as it stands.
+read by the reader of version 2 as it stands. Elevation (HE-23) added none either: a tile's level is the `h` of
+its `grid` point and a cliff's faces are layers.

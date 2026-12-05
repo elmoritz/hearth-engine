@@ -71,8 +71,9 @@ package struct DrawList: Sendable, Hashable {
         package var layers: [Layer]
         /// The sprite's grid point as the description holds it; nil for a quad and a sprite in world points.
         /// `rect` is the description's too, relative to this point; the draws' corners are where it lands.
-        /// A tile stands at its lattice point, at height 0, and its `rect` is the box of the projection's
-        /// outline relative to that point: what its fills are laid over.
+        /// A tile stands at its lattice point, at the height of its level, and its `rect` is the box of the
+        /// projection's outline relative to that point: what its ground's fills are laid over. Its layers are
+        /// the ground, the faces of its cliff from the top down, the crossfade target and the overlay.
         package var grid: GridPoint?
     }
 
@@ -102,7 +103,8 @@ package struct DrawList: Sendable, Hashable {
         package var textures: [TextureID]
     }
 
-    /// Tiles in the order given, then quads in the order given, then sprites in draw order.
+    /// Tiles in the order given (their draws are far to near once one is raised), then quads in the order
+    /// given, then sprites in draw order.
     package var drawables: [Drawable]
     package var draws: [Draw]
     package var batches: [Batch]
@@ -156,9 +158,16 @@ package struct DrawList: Sendable, Hashable {
         if let projection = frame.projection {
             let box = DrawList.outlineBox(of: projection)
             for (index, (tile, outcomes)) in zip(frame.tiles, trace.tiles).enumerated() {
+                var blended = [(Quad.Fill, Float)]()
+                if let crossfade = tile.crossfade { blended.append((crossfade.to, crossfade.progress)) }
+                if let overlay = tile.overlay { blended.append((overlay, 1)) }
+                // Between the ground and what the tile blends, the plan walked the faces of its cliff, one per
+                // level step and facing edge from the top down (E-ELEV-2): each is a layer of the cliff's art.
                 var fills: [(Quad.Fill, Float)] = [(tile.fill, 1)]
-                if let crossfade = tile.crossfade { fills.append((crossfade.to, crossfade.progress)) }
-                if let overlay = tile.overlay { fills.append((overlay, 1)) }
+                if let cliff = tile.cliff {
+                    fills += outcomes.dropFirst().dropLast(blended.count).map { _ in (cliff, 1) }
+                }
+                fills += blended
                 let layers = zip(fills, outcomes).map { fill, traced in
                     Layer(fill: fill.0, kind: .surface, intensity: fill.1, pose: .rest, outcome: outcome(traced))
                 }
@@ -166,7 +175,7 @@ package struct DrawList: Sendable, Hashable {
                 drawables.append(Drawable(
                     source: .tile(index), order: nil, rect: box, canvas: nil, mirrorAxis: nil, tint: .white, alpha: 1,
                     mode: plain ? .plain : .desaturated(amount: tile.desaturate, dim: tile.dim), layers: layers,
-                    grid: GridPoint(i: Double(tile.at.i), j: Double(tile.at.j))))
+                    grid: GridPoint(i: Double(tile.at.i), j: Double(tile.at.j), h: Double(tile.level))))
             }
         }
         for (index, (quad, traced)) in zip(frame.quads, trace.quads).enumerated() {

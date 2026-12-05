@@ -262,6 +262,32 @@ public struct GridProjection: Sendable, Hashable {
         worldPoint(of: LatticePoint(i: tile.i &+ vertex.i, j: tile.j &+ vertex.j))
     }
 
+    /// That vertex at an integer `level` (E-ELEV-1): the lattice point `(i, j, level)` through the same
+    /// transform, so every tile and every cliff face that has the point computes it from the same three
+    /// integers. At level 0 it is `tileVertex(_:_:)`, bit for bit.
+    func tileVertex(_ tile: LatticePoint, _ vertex: LatticePoint, level: Int) -> WorldPoint {
+        worldPoint(of: GridPoint(i: Double(tile.i &+ vertex.i), j: Double(tile.j &+ vertex.j), h: Double(level)))
+    }
+
+    /// The edges of the outline whose side of a raised tile faces the viewer (E-ELEV-2), each named by the
+    /// index of the vertex it starts at: those the lift moves the top inward across, so that the side under
+    /// them shows. With `k = a*i + b*j`, the numbers of `depth(of:)`, an edge `(di, dj)` of an outline that
+    /// turns `way` is one when `way * (di*b - dj*a) > 0`. A flat projection has none, and neither has an edge
+    /// along `k`, whose side has no area. For an outline whose turns go one way (`outlineTurnsOneWay`).
+    var cliffEdges: [Int] {
+        let count = outline.count
+        guard let way = GridProjection.turn(outline[0], outline[1], outline[2]), way != 0 else { return [] }
+        let a = (k.x * j.y - k.y * j.x) / area
+        let b = (k.y * i.x - k.x * i.y) / area
+        return outline.indices.filter { index in
+            let from = outline[index]
+            let to = outline[(index + 1) % count]
+            let di = Double(to.i) - Double(from.i)
+            let dj = Double(to.j) - Double(from.j)
+            return Double(way) * (di * b - dj * a) > 0
+        }
+    }
+
     /// Whether every turn of the outline goes the same way, none of them straight: for four vertices, a convex
     /// quadrilateral in perimeter order, which is what two triangles along one diagonal cover exactly once
     /// (E-TILE-1). A reflex vertex, a crossing order, three vertices on one line and a repeated vertex all fail

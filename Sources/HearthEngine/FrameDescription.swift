@@ -503,7 +503,8 @@ public struct FrameDescription: Sendable, Hashable {
     /// points only, which reaches no grid code (E-GRID-6).
     public var projection: GridProjection?
     /// The ground, tile by tile, on the frame's projection (E-TILE-1). A later tile on the same lattice point
-    /// overwrites an earlier one. A frame without tiles takes no step of the tile path.
+    /// overwrites an earlier one. A frame without tiles takes no step of the tile path. Once a tile is raised
+    /// (`Tile.level`) the tiles are drawn far to near instead of in the order given, ties in that order (E-ELEV-2).
     public var tiles: [Tile]
     /// Where the world is on screen (E-CAM-1). `nil` is a frame in target pixels: nothing of it goes through a
     /// camera. With one, the frame's tiles, quads and sprites are in world units and are drawn at

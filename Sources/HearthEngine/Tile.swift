@@ -21,7 +21,25 @@
 /// Tiles need the frame's projection, and one whose outline is a convex quadrilateral in perimeter order: four
 /// vertices whose turns all go one way (`TileFault.outlineNotQuadrilateral`, `.outlineNotConvex`). Either
 /// direction around is drawn.
+///
+/// A tile has a `level` (D13, E-ELEV-1): its top is the outline with every vertex lifted by that many units of
+/// the projection's `k`, each vertex still one lattice point `(i, j, level)` through the one transform, so
+/// tiles of one level share their vertices as flat ones do and a run of equal height has no seam. A tile above
+/// the ground with `cliff` art also draws the sides of its prism that face the viewer, level step by level step
+/// down to the ground (E-ELEV-2): each face is the four lattice points of one outline edge at two neighbouring
+/// levels, so every edge two draws share, a top's, a face's or a neighbour's, has the same bits at any `k`. A
+/// frame with a raised tile draws its tiles far to near (ascending `GridProjection.depth(of:)` of the lattice
+/// point, ties in the order given), each tile's top and faces together, so a nearer tile covers the cliff of
+/// the one behind it and the higher tile's cliff covers the step between them. A frame whose tiles are all at
+/// level 0 is drawn in the order given, as it always was (E-ELEV-3).
+///
+/// The crossfade target and the overlay lie on the lifted top and are still blended after every ground: on a
+/// tile that a nearer raised tile hides they show through that tile.
 public struct Tile: Sendable, Hashable {
+    /// The highest level a tile can have. A cliff is one draw per level step and facing edge, so the bound is
+    /// what keeps the draws of one tile bounded.
+    public static let maximumLevel = 255
+
     /// The ground on its way to another texture (E-TILE-5): `to` is drawn over the ground with every channel
     /// times `progress`, in linear light, so opaque art shows `to * progress + ground * (1 - progress)`.
     public struct Crossfade: Sendable, Hashable {
@@ -50,10 +68,20 @@ public struct Tile: Sendable, Hashable {
     /// Scales the light of every layer of the tile by `1 - dim` and keeps alpha. Clamped to `0...1`; a value that
     /// is not finite is refused.
     public var dim: Float
+    /// How many units of the projection's `k` the tile's top is lifted by: `0...Tile.maximumLevel`, 0 the
+    /// ground. Any other level is refused (`TileFault.levelOutOfRange`): a tile below the ground would need the
+    /// walls of its pit drawn by its neighbours.
+    public var level: Int
+    /// The art of the tile's cliff: drawn opaque on every side of a raised tile that faces the viewer, once per
+    /// level step. It is laid over the bounding box of one step of the whole tile (the outline at a level and
+    /// at the next together), screen-aligned as the ground's art is over the outline's box: a picture of a
+    /// slab one level high, of which each face shows its part. `desaturate` and `dim` shade it as they do the
+    /// ground. Without one a raised tile is its top alone. On a tile at level 0 it draws nothing.
+    public var cliff: Quad.Fill?
 
     public init(
         at: LatticePoint, fill: Quad.Fill, crossfade: Crossfade? = nil, overlay: Quad.Fill? = nil, desaturate: Float = 0,
-        dim: Float = 0
+        dim: Float = 0, level: Int = 0, cliff: Quad.Fill? = nil
     ) {
         self.at = at
         self.fill = fill
@@ -61,6 +89,8 @@ public struct Tile: Sendable, Hashable {
         self.overlay = overlay
         self.desaturate = desaturate
         self.dim = dim
+        self.level = level
+        self.cliff = cliff
     }
 
     /// Calls `body` with every number of this tile that must be finite, named as a fault and a scene file's path
@@ -73,11 +103,18 @@ public struct Tile: Sendable, Hashable {
         try body("dim", dim)
     }
 
-    /// The rule on the description: finite values.
+    /// The rule on the description: finite values and a level the engine draws.
     func check() throws(TileFault) {
         try eachValue { (name, value) throws(TileFault) in
             guard value.isFinite else { throw .valueNotFinite(name) }
         }
+        guard level >= 0, level <= Tile.maximumLevel else { throw .levelOutOfRange(level) }
+    }
+
+    /// How many level steps of cliff the tile draws: its level with cliff art, none without. For a tile that
+    /// passed `check()`.
+    var cliffSteps: Int {
+        cliff == nil ? 0 : level
     }
 
     /// How far the crossfade is, clamped to `0...1`; 0 without one.
@@ -103,6 +140,8 @@ public enum TileFault: Error, Sendable, Equatable, CustomStringConvertible {
     case positionNotFinite
     /// A fill of the tile is a trimmed region: it holds part of a canvas, and a tile's fill is its whole box.
     case regionTrimmed
+    /// The tile's level is below the ground or above `Tile.maximumLevel`.
+    case levelOutOfRange(Int)
 
     public var description: String {
         switch self {
@@ -112,6 +151,7 @@ public enum TileFault: Error, Sendable, Equatable, CustomStringConvertible {
         case .valueNotFinite(let what): "its \(what) is not finite"
         case .positionNotFinite: "a vertex is at a position that is not finite"
         case .regionTrimmed: "a tile's fill cannot be a trimmed region"
+        case .levelOutOfRange(let level): "its level \(level) is outside 0...\(Tile.maximumLevel)"
         }
     }
 }
