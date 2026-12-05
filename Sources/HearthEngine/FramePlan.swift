@@ -391,7 +391,7 @@ struct FramePlan {
         // Which sides of a raised tile face the viewer is the projection's, found once (E-ELEV-2). A frame
         // without a cliff to draw asks nothing.
         var cliffEdges = [Int]()
-        if let projection = frame.projection, projection.outline.count == 4, frame.tiles.contains(where: { $0.cliffSteps > 0 }) {
+        if let projection = frame.projection, frame.tiles.contains(where: { $0.cliffSteps > 0 }) {
             cliffEdges = projection.cliffEdges
         }
         for tile in frame.tiles {

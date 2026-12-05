@@ -696,6 +696,40 @@ import Testing
         #expect(known.draws.count == 1 && known.draws[0].shading == .identity && known.places[0].uv == SIMD4(0, 0, 1, 1))
     }
 
+    @Test func `E-ELEV-3 planning a flat map costs the allocations it cost`() throws {
+        // The same 500 tiles with everything a flat tile can have: on a projection without a height vector, on
+        // one with it, and with cliff art on every tile. None of them is raised, so nothing of the elevation
+        // path is asked: no edges, no order, no face.
+        func frame(_ projection: GridProjection, cliff: Quad.Fill?) -> FrameDescription {
+            let tiles = (0..<500).map { number in
+                Tile(
+                    at: Self.point(number % 23, number / 23), fill: .color(.red), crossfade: Tile.Crossfade(to: .color(.blue), progress: 0.5),
+                    overlay: number % 2 == 0 ? .color(.green) : nil, desaturate: 0.5, dim: 0.25, cliff: cliff)
+            }
+            return FrameDescription(projection: projection, tiles: tiles)
+        }
+        func allocations(_ frame: FrameDescription) throws -> Int {
+            _ = try TilePlanTests.plan(frame)
+            let measured = try AllocationCounter.count { _ = try TilePlanTests.plan(frame) }
+            return try #require(measured, "this runtime has no allocation hook")
+        }
+        let level = try TilePlanTests.projection(.diamond48x28, zoom: 1.3, origin: WorldPoint(x: 100.5, y: 50.25))
+        let lifted = try Self.projection(.diamond48x28, zoom: 1.3, origin: WorldPoint(x: 100.5, y: 50.25))
+        let plain = try allocations(frame(level, cliff: nil))
+        #expect(try allocations(frame(lifted, cliff: nil)) == plain)
+        #expect(try allocations(frame(lifted, cliff: .color(.magenta))) == plain)
+        #expect(try allocations(frame(level, cliff: .color(.magenta))) == plain)
+        // Raised, the same map is ordered and its cliffs are walked: that costs, per frame and not per tile.
+        func terraced(_ count: Int) -> FrameDescription {
+            let tiles = (0..<count).map { number in
+                Tile(at: Self.point(number % 23, number / 23), fill: .color(.red), overlay: .color(.green), level: number % 4, cliff: .color(.magenta))
+            }
+            return FrameDescription(projection: lifted, tiles: tiles)
+        }
+        #expect(try allocations(terraced(500)) > plain)
+        #expect(try TilePlanTests.plan(terraced(500)).draws.count == 500 * 2 + 2 * (125 * 0 + 125 * 1 + 125 * 2 + 125 * 3))
+    }
+
     @Test func `E-ELEV-3 a flat frame still refuses what it refused`() throws {
         let diamond = try CorpusProjection.diamond48x28.grid()
         let tiles = [TilePlanTests.tile(0, 0), TilePlanTests.tile(1, 0)]
