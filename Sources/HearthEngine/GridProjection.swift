@@ -277,8 +277,7 @@ public struct GridProjection: Sendable, Hashable {
     var cliffEdges: [Int] {
         let count = outline.count
         guard let way = GridProjection.turn(outline[0], outline[1], outline[2]), way != 0 else { return [] }
-        let a = (k.x * j.y - k.y * j.x) / area
-        let b = (k.y * i.x - k.x * i.y) / area
+        let (a, b) = heightInPlane
         return outline.indices.filter { index in
             let from = outline[index]
             let to = outline[(index + 1) % count]
@@ -340,9 +339,14 @@ public struct GridProjection: Sendable, Hashable {
     /// (-a, -b, 1) moves no point on screen. The viewer is on its +h side, so `depth = h - a*i - b*j`: on the
     /// (48, 28) diamond with `k` 14 points up, `i / 2 + j / 2 + h`. A flat projection (`k` zero) gives `h`.
     public func depth(of point: GridPoint) -> Double {
-        let a = (k.x * j.y - k.y * j.x) / area
-        let b = (k.y * i.x - k.x * i.y) / area
+        let (a, b) = heightInPlane
         return point.h - a * point.i - b * point.j
+    }
+
+    /// `k` in the plane's own axes: the `a` and `b` of `k = a*i + b*j`, the one place they are computed. The
+    /// view direction toward the viewer is `(-a, -b, 1)`; `depth(of:)`, `cliffEdges` and the box sort read it.
+    var heightInPlane: (a: Double, b: Double) {
+        ((k.x * j.y - k.y * j.x) / area, (k.y * i.x - k.x * i.y) / area)
     }
 
     // MARK: Culling
