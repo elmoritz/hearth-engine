@@ -219,7 +219,7 @@
   "loop.jump-frame-ratio": {
    "kind": "time",
    "unit": "ratio",
-   "value": 1.0569936552803332
+   "value": 1.0009296548749242
   },
   "plan.allocations_300_boxed_sprites": {
    "kind": "count",
