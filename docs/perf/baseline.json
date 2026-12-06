@@ -256,6 +256,16 @@
    "unit": "ratio",
    "value": 1.0009296548749242
   },
+  "pick.plan_allocations_300_hit_sprites": {
+   "kind": "count",
+   "unit": "allocations",
+   "value": 0.0
+  },
+  "pick.plan_allocations_hits_over_none": {
+   "kind": "count",
+   "unit": "allocations",
+   "value": 1.0
+  },
   "plan.allocations_300_boxed_sprites": {
    "kind": "count",
    "unit": "allocations",

@@ -237,6 +237,13 @@ import Testing
         // A frame without a hit has no entry and reserves nothing.
         let plain = try Self.plan(FrameDescription(sprites: [Sprite(rect: PixelRect(x: 0, y: 0, width: 4, height: 4), layers: Self.layer())]))
         #expect(plain.picking.entries.isEmpty && plain.picking.entries.capacity == 0)
+        let quads = try Self.plan(FrameDescription(quads: [Quad(x: 0, y: 0, width: 4, height: 4, color: .red)]))
+        #expect(quads.picking.entries.isEmpty && quads.picking.entries.capacity == 0)
+        // One hit, a quad's or a sprite's, reserves room for every drawable.
+        var picked = Quad(x: 0, y: 0, width: 4, height: 4, color: .red)
+        picked.hit = Hit(id: PickID(8))
+        let one = try Self.plan(FrameDescription(quads: [picked], sprites: [Sprite(rect: PixelRect(x: 0, y: 0, width: 4, height: 4), layers: Self.layer())]))
+        #expect(one.picking.entries.count == 1 && one.picking.entries.capacity >= 2)
     }
 
     // MARK: E-PICK-7
