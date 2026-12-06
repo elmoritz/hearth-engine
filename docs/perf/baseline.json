@@ -380,6 +380,16 @@
    "kind": "count",
    "unit": "n",
    "value": 21844.0
+  },
+  "trace.peak_fullest_sortables": {
+   "kind": "count",
+   "unit": "sprites",
+   "value": 220.0
+  },
+  "trace.peak_scenes": {
+   "kind": "count",
+   "unit": "scenes",
+   "value": 90.0
   }
  }
 }
