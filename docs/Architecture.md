@@ -398,7 +398,10 @@ The engine imports nothing of the harness or the host view. Inside `HearthEngine
   rows and columns the layer's chunks span; per run one table lookup per chunk it crosses and one cell read per
   tile, so a chunk no visible row reaches is never looked up and a frame costs what it shows, whatever the map's
   size. The tiles are counted in a first pass and the array made once (`plan.allocations_layer_frame_more_visible_tiles`
-  is 0). The groups are ordered each in itself by `tileOrder(layers:ends:raised:loose:on:)`: a layer far to near
+  is 0). Accepted cost: the walk runs twice (count, then fill), and a chunk is looked up once per visible row it
+  crosses, so up to 16 times per chunk row, not once; both are bounded by the visible-tile budget (D10), not by
+  the map. Caching a chunk row across runs whose columns shift row by row on a diamond waits until
+  `layer.plan_time_256_terraced_min_zoom`, the probe that would show the lookups, asks for it. The groups are ordered each in itself by `tileOrder(layers:ends:raised:loose:on:)`: a layer far to near
   when it holds a raised tile anywhere (`maxLevel > 0`), visible or not, so culling only filters the whole
   layer's order and a camera never changes the order of what it keeps (E-LAYER-4); the loose tiles once one of
   them is raised, as before. Grounds go layer by layer in list order, then the loose tiles; what they blend

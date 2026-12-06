@@ -205,7 +205,9 @@ struct FramePlan {
         var order: [Int]?
         var depths = [Double]()
         var start = 0
-        for (group, end) in (ends + [total]).enumerated() {
+        // The groups end at `ends` and then at `total`, read in place: a frame of flat loose tiles allocates nothing.
+        for group in 0...ends.count {
+            let end = group < ends.count ? ends[group] : total
             defer { start = end }
             // A layer's group is `raised`'s to decide; the loose tiles' (the group after the last end) their own.
             let ordered = group < ends.count && group < raised.count ? raised[group] : (start..<end).contains { tile($0).level != 0 }

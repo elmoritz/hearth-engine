@@ -396,6 +396,9 @@ import Testing
             return ground
         }
         #expect(FramePlan.tileOrder(of: one, on: diamond) == nil)
+        // Nor does it allocate: a flat loose frame pays nothing for the order (HE-25 put the layers' groups before it).
+        let flatOrder = AllocationCounter.count { _ = FramePlan.tileOrder(of: one, on: diamond) }
+        #expect(try #require(flatOrder, "this runtime has no allocation hook") == 0)
         #expect(TilePlanTests.numbers(try TilePlanTests.plan(FrameDescription(projection: diamond, tiles: one))) == [4, 3, 2, 1, 14, 13, 12, 11])
         one[0].level = 1
         #expect(FramePlan.tileOrder(of: one, on: diamond) == [3, 1, 2, 0])
