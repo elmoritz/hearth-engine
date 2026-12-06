@@ -101,4 +101,24 @@ import Testing
         _ = try submitter.submit(FrameDescription(sprites: Array(Self.cycle(ids: [1, 2, 3]).dropLast()), projection: grid), to: try #require(surface.nextDrawable()), presentAfter: nil)
         #expect(submitter.sortCycles.isEmpty)
     }
+
+    @Test(.requiresGPU) func `E-SORT-9 the on-screen submitter sorts through its cache`() async throws {
+        let device = try LoopGPUTests.device()
+        let (layer, surface) = try LoopGPUTests.surface()
+        layer.drawableSize = CGSize(width: 64, height: 64)
+        let warmup = try await MetalBackend.warm(device: device, restrictions: .none)
+        let submitter = try MetalFrameSubmitter(backend: MetalBackend(device: device, warmup: warmup), options: RenderOptions())
+        let grid = try CorpusProjection.diamond48x28.grid()
+        #expect(submitter.sortCache.keyed.isEmpty)
+        let sprites = Self.cycle(ids: [1, 2, 3])
+        let frame = FrameDescription(sprites: sprites, projection: grid)
+        _ = try submitter.submit(frame, to: try #require(surface.nextDrawable()), presentAfter: nil)
+        // The frame's three boxes, their three edges and its order are the cache's now.
+        #expect(submitter.sortCache.keyed.map(\.key.id) == [1, 2, 3])
+        #expect(submitter.sortCache.edges.count == 3 && submitter.sortCache.cycles == [SortCycle(band: 0, ids: [1, 2, 3])])
+        #expect(submitter.sortCache.order == (try SpriteOrder.sorted(of: sprites, projection: grid).order))
+        // The frame after it is sorted from the cache and reports the cycle all the same.
+        _ = try submitter.submit(frame, to: try #require(surface.nextDrawable()), presentAfter: nil)
+        #expect(submitter.sortCycles == [SortCycle(band: 0, ids: [1, 2, 3])])
+    }
 }

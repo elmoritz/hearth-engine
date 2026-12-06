@@ -437,6 +437,7 @@ struct FramePlan {
         options: RenderOptions,
         maxTextureSide: Int = PixelImage.maximumDimension,
         table: TextureTable,
+        sortCache: BoxSort.Cache? = nil,
         recording: Bool = false
     ) throws(EngineError) {
         let sides = 1...Swift.min(maxTextureSide, PixelImage.maximumDimension)
@@ -584,12 +585,13 @@ struct FramePlan {
         // the same pipeline writing alpha 0 (E-BLEND-2).
         // A frame without a key sorts nothing and is drawn in the order given (E-SORT-1).
         // Within a band a boxed sprite follows every boxed sprite its box is in front of (D14, E-SORT-3); a
-        // frame without a box takes no step of that.
+        // frame without a box takes no step of that. The caller's cache, where it has one, spares the boxes that
+        // stand where the frame before had them their pair tests and changes nothing of the order (E-SORT-9).
         var order: [Int]?
         if frame.sprites.contains(where: { $0.order != nil }) {
             let sorted = try SpriteOrder.sorted(
                 of: frame.sprites, projection: frame.projection, tieBreak: options.controls.orderTieBreak,
-                boxSort: options.controls.boxSort)
+                boxSort: options.controls.boxSort, cache: sortCache)
             order = sorted.order
             sortCycles = sorted.cycles
         }

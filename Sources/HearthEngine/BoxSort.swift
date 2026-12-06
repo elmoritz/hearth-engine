@@ -26,8 +26,34 @@ enum BoxSort {
         var order: [Int] = []
         /// Ordered by band, then by ids.
         var cycles: [SortCycle] = []
-        /// The pairs of boxes whose screen rectangles overlap, each of which the relation was asked about.
+        /// The pairs of boxes whose screen rectangles overlap, each of which the relation was asked about in
+        /// this frame: every such pair without a cache, with one only the pairs a re-sorted box is in.
         var pairTests = 0
+        /// The boxes whose pairs were tested in this frame (E-SORT-9): every boxed sprite without a cache, with
+        /// one only those that do not stand where the cache holds them.
+        var resorted = 0
+    }
+
+    /// What the sort keeps of the frame it last ordered (E-SORT-9), so that the next frame asks the relation
+    /// only about boxes that moved. It changes what a sort costs and never what it returns: an edge is a
+    /// function of two boxes where they stand and of the view, and it is kept only while all three are equal,
+    /// so a cache of any earlier frame, drawn or refused, gives the order and the cycles of the sort without one.
+    ///
+    /// A sprite is found again by its whole key. A key is unique in a frame (`SpriteFault.duplicateOrder`) and
+    /// both frames' keyed sprites are in key order, so one merge finds every pair of entries, with no table and
+    /// no hash. A boxed sprite whose key changed is re-sorted like one that moved.
+    final class Cache {
+        /// The view the kept frame was ordered under; `nil` until a frame was.
+        private(set) var view: View?
+        /// The kept frame's keyed sprites in key order: a sprite's place here is its rank.
+        private(set) var keyed: [SpriteOrder.Keyed] = []
+        /// The relation between the kept frame's boxes, by rank: `from` is drawn before `to`.
+        private(set) var edges: [(from: Int, to: Int)] = []
+        /// The kept frame's keyed sprites in draw order, as indices into its sprites.
+        private(set) var order: [Int] = []
+        private(set) var cycles: [SortCycle] = []
+
+        init() {}
     }
 
     /// Where the first box of a pair is drawn against the second.
@@ -157,11 +183,14 @@ enum BoxSort {
 
     /// Appends the draw order of `keyed`, sorted by the key, to `result.order` and fills its cycles and pair
     /// tests. Every array is per frame, sized from the count of keyed sprites or of related pairs, never per pair.
-    static func order(_ keyed: [SpriteOrder.Keyed], view: View, into result: inout Result) {
+    static func order(_ keyed: [SpriteOrder.Keyed], view: View, cache: Cache? = nil, into result: inout Result) {
         let count = keyed.count
         var rects = [Rect](repeating: Rect(), count: count)
         for (rank, sprite) in keyed.enumerated() {
-            if let box = sprite.box { rects[rank] = Rect(box, view) }
+            if let box = sprite.box {
+                rects[rank] = Rect(box, view)
+                result.resorted += 1
+            }
         }
         // The bands: runs of one band in the sorted list.
         var bands = [Range<Int>]()

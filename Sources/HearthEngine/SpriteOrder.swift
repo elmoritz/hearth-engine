@@ -94,8 +94,13 @@ public struct SpriteOrder: Sendable, Hashable, Comparable {
     /// `tieBreak` is off only in E-SORT-2's control: the key is then (`band`, `depth`) and equal keys keep the
     /// order given, which is the flicker the id exists to prevent. `boxSort` is off only in E-SORT-3's control:
     /// boxes are checked and then ignored.
+    ///
+    /// `cache` is what the box sort kept of the frame it last ordered through it (E-SORT-9, `BoxSort.Cache`):
+    /// the result's order and cycles are the same with one and without, and `pairTests` and `resorted` say what
+    /// the frame cost. It is read and written only by a frame that reaches the box sort with the tie-break on.
     static func sorted(
-        of sprites: [Sprite], projection: GridProjection? = nil, tieBreak: Bool = true, boxSort: Bool = true
+        of sprites: [Sprite], projection: GridProjection? = nil, tieBreak: Bool = true, boxSort: Bool = true,
+        cache: BoxSort.Cache? = nil
     ) throws(EngineError) -> BoxSort.Result {
         var result = BoxSort.Result()
         result.order.reserveCapacity(sprites.count)
@@ -145,7 +150,8 @@ public struct SpriteOrder: Sendable, Hashable, Comparable {
             }
         }
         if boxed, boxSort, let projection {
-            BoxSort.order(keyed, view: BoxSort.View(projection), into: &result)
+            // Without the tie-break two sprites may have one key, and the cache finds a sprite by its key.
+            BoxSort.order(keyed, view: BoxSort.View(projection), cache: tieBreak ? cache : nil, into: &result)
         } else {
             result.order.append(contentsOf: keyed.lazy.map(\.index))
         }

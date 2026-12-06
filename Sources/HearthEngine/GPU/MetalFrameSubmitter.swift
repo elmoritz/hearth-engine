@@ -22,6 +22,9 @@ final class MetalFrameSubmitter: FrameSubmitter {
     private(set) var sortCycles: [SortCycle] = []
     /// The pick queries of the frame last submitted.
     private(set) var picking = Picking()
+    /// What the box sort keeps from one frame on screen to the next (E-SORT-9): a box that stands is not tested
+    /// again. A frame's order does not depend on it.
+    let sortCache = BoxSort.Cache()
 
     /// Test hook for the negative control of E-API-4: the ring without its rule, each frame taking the next slot
     /// in turn whether or not a frame in flight holds it.
@@ -82,7 +85,8 @@ final class MetalFrameSubmitter: FrameSubmitter {
         let target = RenderTarget(width: texture.width, height: texture.height, format: MetalFrameSubmitter.drawableFormat)
         let table = textures.pin()
         let plan = try FramePlan(
-            frame: frame, target: target, options: options, maxTextureSide: maxTextureSide, table: table)
+            frame: frame, target: target, options: options, maxTextureSide: maxTextureSide, table: table,
+            sortCache: sortCache)
         textures.recordUse(plan.used, of: table)
         let instances = try instanceBuffer(for: plan, slot: slot)
         let queue = self.queue
