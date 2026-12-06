@@ -27,7 +27,8 @@ immutable snapshot, culled against the camera padded for elevation, and drawn as
 `GridProjection.minimumScale` is the zoom a visible-tile budget allows. Since HE-26 a quad and a sprite may carry a
 consumer's opaque id and a hit shape (D17), and every plan leaves a `Picking`: what is under a point with a slop
 radius, front to back; the tile under a point with its height; what is inside a rectangle; answered on the CPU for
-the frame the loop last presented.
+the frame the loop last presented. Since HE-51 the harness reads a consumer's mover trace and converts it to one
+scene file per frame (D25 consequence 3); the engine reads no trace.
 
 ## Invariants
 
@@ -71,7 +72,7 @@ One package (`Package.swift`: Swift 6 language mode and warnings as errors on ev
 | `HearthHost` | `Sources/HearthHost` | The AppKit host view of a macOS shell (D19 amendment, HE-131): `HostView`, which hosts the loop's `CAMetalLayer` and tells the loop its layout, scale and lifecycle. Optional, beside the engine; macOS only (on iOS the module is empty) | AppKit, `HearthEngine`; lint `host-imports` (E-HOST-1) |
 | `HearthHarness` | `Sources/HearthHarness` | What tests, the D22 harness tool and later the viewer and the benchmark app are built on: device probe, receipts, golden comparison, synthetic corpus, scene catalogue, the frame report and the tool's commands | `HearthEngine`, Metal, Foundation, CryptoKit |
 | `hearth-harness` | `Sources/hearth-harness` | The D22 harness as a command: `HarnessCommand` hands the process's arguments to `HarnessTool.run`, prints what it returns and exits with its code. No logic of its own; the test target depends on it so that the entry is compiled and reached by a test | `HearthHarness`, Foundation |
-| `HearthEngineTests` | `Tests/HearthEngineTests` | The E and B suites that run on the Mac; `Fixtures/` holds a scene file of every version the engine reads (E-SER-2) and the version-1 file whose rendering is pinned (E-SER-4); `Oracle/` is the vendored oracle tier of the art corpus (HE-35, E-CORPUS-3), the one folder with binary assets; `References/<family>/` holds the engine's own stored references, one folder per GPU family (HE-106, E-GOLD-10): renders of synthetic scenes, PNGs `ReferenceStore` wrote, excluded from the target and read in the checkout | the three libraries, `hearth-harness`, AppKit for the host view's tests |
+| `HearthEngineTests` | `Tests/HearthEngineTests` | The E and B suites that run on the Mac; `Fixtures/` holds a scene file of every version the engine reads (E-SER-2) and the version-1 file whose rendering is pinned (E-SER-4); `Oracle/` is the vendored oracle tier of the art corpus (HE-35, E-CORPUS-3), the one folder with binary assets; `References/<family>/` holds the engine's own stored references, one folder per GPU family (HE-106, E-GOLD-10): renders of synthetic scenes, PNGs `ReferenceStore` wrote, excluded from the target and read in the checkout; `Traces/` holds the pinned mover trace, a consumer's export copied byte for byte, and the README that states its format, its source commit and its SHA-256 (HE-51, E-TRACE-3) | the three libraries, `hearth-harness`, AppKit for the host view's tests |
 
 The engine imports nothing of the harness or the host view. Inside `HearthEngine`:
 
@@ -830,6 +831,37 @@ Inside `HearthHarness`:
   stamp and its hashes; no manifest of the kit is read by anything (invariant 3), and which layers a scene stacks
   is in the scene file. The containers are drawn one texel per pixel: they have no mips and are not for filtered
   use (a straight page that is filtered halos, pitfall 2.3).
+- **`Corpus/MoverTrace`** (HE-51, D25 consequence 3, E-TRACE-1..3): a consumer's mover trace becoming scene
+  files, D21's pattern again: the consumer exports neutral data, the harness makes engine formats of it, and the
+  engine reads none of it (invariant 3). `MoverTrace` is a trace of format version 1 as a value (the step, the
+  units per tile, the kind ids and, per frame, its tick and every mover's id, kind index, `x`, `y`, `h` and
+  facing); the format is the consumer's and is stated beside the pinned trace
+  (`Tests/HearthEngineTests/Traces/README.md`). Its only initialiser is the reader, `init(data:)`, over the
+  engine's bounded `SceneJSON` parser, so a trace that exists holds every rule and the converter repeats none.
+  Every refusal is a `MoverTraceFault`: another version (`unsupportedVersion`, decided before any other key is
+  asked for or refused, though the bytes must be JSON first), a missing key or a mover of fewer than six
+  numbers (`missingField` with its path), a kind outside the list, a facing outside the eight, a tick that is
+  not the tick before plus 1 (subtracted with its overflow), a mover id twice in one frame (it becomes the
+  sprite's key, and two sprites of one key are no order), and `invalidField` with its path for the rest: an
+  unknown key, a seventh number, another type, a number that is no `Int`, a step or a tile size below 1, a kind
+  listed twice. `MoverScenes` is the conversion: a `GridProjection`, a `RenderTarget`, a band and the caller's
+  table of one `MoverLook` (fill, rectangle and `SortBox`, both relative to the mover's point) per kind id.
+  The kind ids are opaque strings from the trace; no source names one. `frames(of:)` gives a
+  `FrameDescription` per frame, every mover one sprite in the order given: key (band, the mover's id, depth
+  left to the projection), grid point, the look's rectangle and box, and one layer of the look's fill showing
+  row `facing` of a sheet of 8 rows (`.cell`; the facing is a sheet's row as in `SpriteRig`, and a colour has no
+  cells and draws as it is). `gridPoint(of:in:)` is the one place the trace's units become the grid's:
+  `x / unitsPerTile` and `y / unitsPerTile` plus the centre of the projection's tile outline (the mean of its
+  vertices, `tileCentre`), because the trace's whole coordinates are cell centres and the engine's tile at a
+  lattice point is its outline from there; the height is `h / unitsPerTile`, continuous. `scenes(of:)` is the
+  entry point: each frame as a `MoverScene` (its tick, the file name `tick-<tick>.json`, the `SceneFile` of one
+  view named `tick-<tick>` and its canonical bytes), pure, so the same trace and table give the same bytes; a
+  kind without a look is `kindWithoutLook`, a scene the engine refuses to write `scene(tick:)` with the
+  engine's error. One scene per frame, not a scene with time (HE-51 Decision): scene files are frame
+  descriptions. Nothing is written to disk and no scene of the pinned trace is stored: the 90 scenes are a
+  function of the trace. **Not built:** a `hearth-harness` command for the conversion (a projection and a look
+  table have no command-line spelling and nothing calls for one yet), a camera or ground tiles in the scenes,
+  and any use of `ticksPerSecond`, `seed` and `wave` beyond reading them.
 - **`Footprint`**: the process's `phys_footprint`.
 - **`HarnessScene`**: a named scene, its textures and its frame as a function of `EngineTime`. `catalogue()` is the
   scene catalogue of D19; `postcard` is its smoke-test scene and stays opaque; `overlay` holds what is blended
