@@ -239,7 +239,7 @@
   "layer.plan_time_256_terraced_min_zoom": {
    "kind": "time",
    "unit": "ms",
-   "value": 1.715625
+   "value": 2.0967418
   },
   "layer.rebuilds_120_camera_frames": {
    "kind": "count",
@@ -254,7 +254,7 @@
   "loop.jump-frame-ratio": {
    "kind": "time",
    "unit": "ratio",
-   "value": 1.0009296548749242
+   "value": 0.9986966874624535
   },
   "pick.plan_allocations_300_hit_sprites": {
    "kind": "count",
@@ -424,27 +424,27 @@
   "sort.peak_trace_time_p50": {
    "kind": "time",
    "unit": "ms",
-   "value": 0.186625
+   "value": 0.184333
   },
   "sort.peak_trace_time_p99": {
    "kind": "time",
    "unit": "ms",
-   "value": 0.194583
+   "value": 0.194708
   },
   "sort.time_300_boxes": {
    "kind": "time",
    "unit": "ms",
-   "value": 0.2974291
+   "value": 0.2799959
   },
   "sort.time_300_boxes_one_mover_cached": {
    "kind": "time",
    "unit": "ms",
-   "value": 0.0652085
+   "value": 0.06525
   },
   "sort.time_300_movers": {
    "kind": "time",
    "unit": "ms",
-   "value": 0.2219709
+   "value": 0.22865
   },
   "textures.live_pages_after_20_cycles": {
    "kind": "count",
