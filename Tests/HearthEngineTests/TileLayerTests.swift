@@ -128,7 +128,6 @@ import Testing
         }
         // One tile: one chunk; the last tile of a chunk and the first of the next are two chunks.
         let one = try rebuilds([Self.tile(15, 15)])
-        print("PERF layer.chunks_rebuilt_one_tile_edit \(one) chunks count")
         #expect(one == 1)
         #expect(try rebuilds([Self.tile(16, 16)]) == 1)
         #expect(layer.snapshot().chunks == [ChunkAddress(i: 0, j: 0), ChunkAddress(i: 1, j: 1)])
@@ -216,7 +215,6 @@ import Testing
 
     @Test func `E-LAYER-5 an empty 4096x4096 layer costs at most 1 MB`() throws {
         let layer = TileLayer(bounds: GridBounds(i: 0...4095, j: 0...4095))
-        print("PERF layer.bytes_empty_4096 \(layer.bytes) bytes count")
         #expect(layer.bytes <= 1_048_576 && layer.bytes == TileLayer.layerOverhead)
         // And empty again after a tile was set and cleared.
         try layer.edit(setting: [Self.tile(4095, 4095)])
@@ -236,7 +234,6 @@ import Testing
         // A full 256x256 map: 256 chunks.
         let full = TileLayer(bounds: GridBounds(i: 0...255, j: 0...255))
         try full.edit(setting: (0..<65_536).map { Self.tile($0 % 256, $0 / 256, $0 % 3, level: $0 % 4) })
-        print("PERF layer.bytes_full_256 \(full.bytes) bytes count")
         #expect(full.snapshot().chunks.count == 256 && full.snapshot().tileCount == 65_536 && full.snapshot().maxLevel == 3)
         // Three looks to a chunk, each chunk's arrays and the table's entries; capacities round up a little.
         #expect(full.bytes > 256 * (chunk + 2 * MemoryLayout<TileLook>.stride), "\(full.bytes)")
@@ -310,6 +307,20 @@ import Testing
         let bytes = layer.bytes
         try layer.edit(clearing: GridBounds(i: 180...190, j: 180...190))
         #expect(layer.bytes == bytes && library.usage.layerBytes == bytes)
+    }
+
+    @Test func `Perf E-LAYER-5 a one-tile edit rebuilds one chunk and a layer costs its chunks`() throws {
+        // E-LAYER-2's one chunk for one tile, E-LAYER-5's bytes of an empty 4096x4096 layer and of a full 256x256 one.
+        let empty = TileLayer(bounds: GridBounds(i: 0...4095, j: 0...4095))
+        try empty.edit(setting: [Self.tile(100, 100)])
+        let rebuilt = empty.rebuilds
+        try empty.edit(clearing: empty.bounds)
+        let full = TileLayer(bounds: GridBounds(i: 0...255, j: 0...255))
+        try full.edit(setting: (0..<65_536).map { Self.tile($0 % 256, $0 / 256, $0 % 3, level: $0 % 4) })
+        print("PERF layer.chunks_rebuilt_one_tile_edit \(rebuilt) chunks count")
+        print("PERF layer.bytes_empty_4096 \(empty.bytes) bytes count")
+        print("PERF layer.bytes_full_256 \(full.bytes) bytes count")
+        #expect(rebuilt == 1 && empty.bytes <= 1_048_576 && full.snapshot().chunks.count == 256)
     }
 
     // MARK: E-LAYER-6

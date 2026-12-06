@@ -64,8 +64,22 @@ import Testing
                 }
             }
         }
-        print("PERF layer.visible_tiles_min_zoom_ipad \(worstIPad) tiles count")
         #expect(worstIPad <= Self.budget && worstIPad > Self.budget / 2 && checked == 6 * (2 * 200 + 107 * 32))
+    }
+
+    @Test func `Perf E-LAYER-7 visible tiles at the minimum zoom on the iPad (9th gen)`() throws {
+        // The most tiles 200 seeded pans of the 810x1080 view show at its minimum zoom on the 48x28 diamond, with
+        // the padding of three levels.
+        var random = SplitMix64(seed: 0x1A7E_0107)
+        let projection = try CorpusProjection.diamond48x28.grid()
+        let padding = GridPadding(maxHeight: 3)
+        let minimum = try projection.minimumScale(visibleTileBudget: Self.budget, viewWidth: 810, viewHeight: 1080, padding: padding)
+        var worst = 0
+        for _ in 0..<200 {
+            worst = max(worst, try Self.count(projection, width: 810, height: 1080, scale: minimum, at: Self.centre(&random), padding: padding))
+        }
+        print("PERF layer.visible_tiles_min_zoom_ipad \(worst) tiles count")
+        #expect(worst <= Self.budget && worst > Self.budget / 2)
     }
 
     @Test func `E-LAYER-7 the minimum zoom is not far below what the budget allows`() throws {

@@ -353,8 +353,20 @@ import Testing
                 pixelsPerPoint: display)
             drawn += try Self.plan(FrameDescription(projection: try kind.grid(), tileLayers: [snapshot], camera: camera)).draws.count
         }
-        print("PERF layer.rebuilds_120_camera_frames \(layer.rebuilds - before) chunks count")
         #expect(layer.rebuilds == before && layer.rebuilds == 64 && layer.snapshot() == snapshot && drawn > 1000)
+    }
+
+    @Test func `Perf E-LAYER-2 frames under moving cameras rebuild nothing`() throws {
+        let layer = TileLayer(bounds: GridBounds(i: 0...63, j: 0...63))
+        try layer.edit(setting: (0..<4096).map { Tile(at: LatticePoint(i: $0 % 64, j: $0 / 64), fill: .color(.green), level: ElevationGPUTests.terrace($0 % 64, $0 / 64), cliff: .color(.red)) })
+        let before = layer.rebuilds
+        let projection = try CorpusProjection.diamond48x28.grid()
+        for index in 0..<120 {
+            let camera = try Camera(scale: 0.5 + Double(index) / 60, translation: ViewPoint(x: 100 - Double(index) * 7.3, y: -Double(index) * 3.1))
+            _ = try Self.plan(FrameDescription(projection: projection, tileLayers: [layer.snapshot()], camera: camera))
+        }
+        print("PERF layer.rebuilds_120_camera_frames \(layer.rebuilds - before) chunks count")
+        #expect(layer.rebuilds == before && before == 16)
     }
 
     // MARK: E-LAYER-3

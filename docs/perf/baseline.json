@@ -16,6 +16,11 @@
    "unit": "draws",
    "value": 2.0
   },
+  "draws.layer_terraced_256_min_zoom": {
+   "kind": "count",
+   "unit": "draws",
+   "value": 1.0
+  },
   "draws.terraced32": {
    "kind": "count",
    "unit": "draws",
@@ -216,12 +221,47 @@
    "unit": "instances",
    "value": 4144.0
   },
+  "layer.bytes_empty_4096": {
+   "kind": "count",
+   "unit": "bytes",
+   "value": 256.0
+  },
+  "layer.bytes_full_256": {
+   "kind": "count",
+   "unit": "bytes",
+   "value": 451840.0
+  },
+  "layer.chunks_rebuilt_one_tile_edit": {
+   "kind": "count",
+   "unit": "chunks",
+   "value": 1.0
+  },
+  "layer.plan_time_256_terraced_min_zoom": {
+   "kind": "time",
+   "unit": "ms",
+   "value": 1.715625
+  },
+  "layer.rebuilds_120_camera_frames": {
+   "kind": "count",
+   "unit": "chunks",
+   "value": 0.0
+  },
+  "layer.visible_tiles_min_zoom_ipad": {
+   "kind": "count",
+   "unit": "tiles",
+   "value": 3857.0
+  },
   "loop.jump-frame-ratio": {
    "kind": "time",
    "unit": "ratio",
    "value": 1.0009296548749242
   },
   "plan.allocations_300_boxed_sprites": {
+   "kind": "count",
+   "unit": "allocations",
+   "value": 0.0
+  },
+  "plan.allocations_layer_frame_more_visible_tiles": {
    "kind": "count",
    "unit": "allocations",
    "value": 0.0
