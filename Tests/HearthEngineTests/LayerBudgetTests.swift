@@ -130,21 +130,27 @@ import Testing
 
     @Test func `E-LAYER-7 the minimum zoom is monotone`() throws {
         var random = SplitMix64(seed: 0x1A7E_0027)
+        var compared = 0
         for index in 0..<1000 {
             let projection = index % 4 == 3 ? try GridProjectionTests.lattice(&random) : try CorpusProjection.allCases[index % 3].grid()
             let padding = GridPadding(maxHeight: Double(Int.random(in: 0...3, using: &random)))
             let width = Double.random(in: 1...3000, using: &random), height = Double.random(in: 1...3000, using: &random)
             let budget = Int.random(in: 100...100_000, using: &random)
             guard let base = try? projection.minimumScale(visibleTileBudget: budget, viewWidth: width, viewHeight: height, padding: padding) else {
-                // A lattice whose padded tile needs more than the budget: a larger budget may serve it.
+                // A random lattice whose padded tile needs more than the budget: a larger budget may serve it. The
+                // test projections are always served at 100 tiles or more.
+                #expect(index % 4 == 3, "case \(index) on a test projection was refused")
                 continue
             }
+            compared += 1
             let more = try projection.minimumScale(visibleTileBudget: budget * 2, viewWidth: width, viewHeight: height, padding: padding)
             let wider = try projection.minimumScale(visibleTileBudget: budget, viewWidth: width * 1.5, viewHeight: height, padding: padding)
             let taller = try projection.minimumScale(visibleTileBudget: budget, viewWidth: width, viewHeight: height + 1, padding: padding)
             #expect(more <= base && wider >= base && taller >= base, "case \(index)")
             #expect(more < base && wider > base, "case \(index)")
         }
+        // The skips are few: nearly every case was compared, not passed over.
+        #expect(compared >= 900, "\(compared) of 1000 cases compared")
         // The largest budget still gives a scale a camera can hold.
         let largest = try CorpusProjection.diamond48x28.grid().minimumScale(visibleTileBudget: .max, viewWidth: 810, viewHeight: 1080)
         #expect(largest.isFinite && largest > 0)

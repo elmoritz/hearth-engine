@@ -196,26 +196,62 @@ import Testing
                 y: Double(LayerPlanTests.cullTarget.height) - world.y * scale + Double(frame) * step))
     }
 
+    /// The tiles a frame of the pan culls to, on the plan, and the raised ones among them whose prism meets the
+    /// target across its bottom edge.
+    static func panCull(
+        _ snapshot: TileLayer.Snapshot, _ projection: GridProjection, _ camera: Camera
+    ) throws -> (culled: Set<LatticePoint>, raisedAtBottom: Set<LatticePoint>) {
+        let described = FrameDescription(clearColor: .magenta, projection: projection, tileLayers: [snapshot], camera: camera)
+        let traced = try LayerPlanTests.plan(described, recording: true, target: LayerPlanTests.cullTarget).trace?.layerTiles ?? []
+        let rect = LayerPlanTests.rect(camera, LayerPlanTests.cullTarget)
+        let raised = traced.filter { entry in
+            let prism = LayerPlanTests.prism(projection, entry.tile.at, level: entry.tile.level)
+            return entry.tile.level > 0 && prism.intersects(rect) && prism.minY < rect.maxY && prism.maxY > rect.maxY
+        }
+        return (Set(traced.map(\.tile.at)), Set(raised.map(\.tile.at)))
+    }
+
     @Test(.requiresGPU) func `E-LAYER-4 no tile pops at a screen edge during a pan`() async throws {
         let renderer = try await HarnessGPU.makeRenderer()
         // The terraces of the 256x256 map on a 64x64 one: the same steps at the edges, a sixteenth of the reference.
         let snapshot = try LayerPlanTests.terraced(side: 64)
+        let step = 0.37, centre = GridPoint(i: 12, j: 4)
         for kind in CorpusProjection.allCases {
             let projection = try kind.grid()
             // The bottom edge over the level-3 plateau at (8...11, 0...3) and its neighbours, the left edge near
             // the chunk seam at i = 16.
             #expect(ElevationGPUTests.terrace(9, 1) == 3 && ElevationGPUTests.terrace(16, 0) == 0)
+            func camera(_ frame: Int) throws -> Camera {
+                try Self.edgeCamera(projection, frame: frame, step: step, centre: centre)
+            }
+            // The pan starts where its middle step carries a raised top, standing across the bottom edge, out of the
+            // culled set: found on the plan, so on every projection the pan crosses a cull boundary where it can pop.
+            // 400 steps move the view 114 world units up, more than three rows of any test projection.
+            let start = try #require(try (0..<400).first { start in
+                let leaving = try Self.panCull(snapshot, projection, try camera(start + 7)).raisedAtBottom
+                return !leaving.subtracting(try Self.panCull(snapshot, projection, try camera(start + 8)).culled).isEmpty
+            }, "\(kind): no pan start moves a raised top out across the bottom edge")
             var changed = 0
             var previous: PixelImage?
+            var culled = [Set<LatticePoint>]()
+            var raisedAtBottom = [Set<LatticePoint>]()
             for frame in 0..<16 {
-                let camera = try Self.edgeCamera(projection, frame: frame, step: 0.37, centre: GridPoint(i: 12, j: 4))
+                let camera = try camera(start + frame)
                 let result = try Self.culledAndWhole(renderer, snapshot, projection, camera)
                 #expect(try matchesExactly(result.culled, result.whole), "\(kind) frame \(frame)")
                 if let previous, previous != result.culled { changed += 1 }
                 previous = result.culled
+                let cull = try Self.panCull(snapshot, projection, camera)
+                culled.append(cull.culled)
+                raisedAtBottom.append(cull.raisedAtBottom)
             }
             // It is a pan: every frame moves the picture.
             #expect(changed == 15, "\(kind): \(changed)")
+            // And the culled set changes during it: a raised tile whose prism meets the target across the bottom edge
+            // in frame 7 is culled away in frame 8, and both frames were the draw-everything picture.
+            let left = raisedAtBottom[7].subtracting(culled[8])
+            #expect(!left.isEmpty && left.isSubset(of: culled[7]), "\(kind): \(raisedAtBottom[7].count) raised at the bottom edge")
+            #expect(zip(culled, culled.dropFirst()).contains { $0 != $1 }, "\(kind): the culled set never changed")
         }
     }
 
