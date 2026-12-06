@@ -105,6 +105,17 @@ import Testing
         // Nearly every point is decided, and the answers come from loose tiles and from both layers.
         #expect(decided > 9_900)
         #expect(layers == [nil, 0, 1])
+        // An outline listed the other way round is the same tile: the query finds its inside by the outline's turn.
+        var reversed = [FrameDescription]()
+        for frame in frames {
+            let projection = try #require(frame.projection)
+            var turned = frame
+            turned.projection = try GridProjection(
+                i: projection.i, j: projection.j, k: projection.k, origin: projection.origin, outline: projection.outline.reversed())
+            reversed.append(turned)
+        }
+        let (other, _) = try Self.check(reversed, points: 200, ppp: 1, using: &rng)
+        #expect(other > 1_150)
     }
 
     @Test func `E-PICK-3 under a camera the tile query answers in view points`() throws {
