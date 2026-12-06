@@ -473,6 +473,36 @@ struct BoxSortCacheTests {
         #expect(fourth.resorted == 0 && fourth.order.prefix(3) == [0, 1, 15] && fourth.order.dropFirst(3).elementsEqual(third.order.dropFirst(2).map { $0 + 1 }))
     }
 
+    /// Regression (HE-132, found by the gate's Thread Sanitizer run): the kept edges were reserved by their own
+    /// count and the new ones on top, a second allocation wherever the first left no room, which the system
+    /// allocator's rounding hid for a mover that meets two boxes. A box that meets many leaves no room on any
+    /// allocator.
+    @Test func `E-SORT-9 a step allocates the same whether its box meets many boxes or none`() throws {
+        let grid = try CorpusProjection.diamond48x28.grid()
+        let crowd = BoxSortTests.crowd(movers: false)
+        // Forty tiles square: over the town it covers most of it on screen, far out nothing. It floats above
+        // every roof, so it intersects no box and closes no cycle, whose report would be allocations too.
+        func giant(_ i: Double, _ j: Double) -> Sprite {
+            var sprite = OrderTests.sprite(1000, Self.key(-100, 1000))
+            sprite.grid = GridPoint(i: i, j: j, h: 10)
+            sprite.box = SortBox(min: GridPoint(i: -20, j: -20, h: 0), max: GridPoint(i: 20, j: 20, h: 1))
+            return sprite
+        }
+        func step(to i: Double, _ j: Double) throws -> (allocations: Int, pairTests: Int) {
+            let cache = BoxSort.Cache()
+            for start in [500.0, 501] { _ = try SpriteOrder.sorted(of: crowd + [giant(start, 500)], projection: grid, cache: cache) }
+            let stepped = crowd + [giant(i, j)]
+            var result = BoxSort.Result()
+            let measured = try AllocationCounter.count { result = try SpriteOrder.sorted(of: stepped, projection: grid, cache: cache) }
+            #expect(result.resorted == 1 && result.cycles.isEmpty)
+            return (try #require(measured, "this runtime has no allocation hook"), result.pairTests)
+        }
+        let none = try step(to: 502, 500)
+        let many = try step(to: 30, 30)
+        #expect(none.pairTests == 0 && many.pairTests > 100, "\(none.pairTests) and \(many.pairTests) pair tests")
+        #expect(many.allocations == none.allocations, "\(many.allocations) meeting \(many.pairTests) boxes, \(none.allocations) meeting none")
+    }
+
     // MARK: PERF
 
     @Test func `E-SORT-9 Perf the cached sort of 300 boxes and one mover`() throws {

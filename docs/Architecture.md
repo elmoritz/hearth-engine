@@ -246,7 +246,9 @@ The engine imports nothing of the harness or the host view. Inside `HearthEngine
   that is refused before the box sort, has no box, or runs under E-SORT-2's or E-SORT-3's control neither
   reads nor writes it. Its price is a boxed sprite whose key changes while its box stands: re-sorted. A
   mover's depth comes from its grid point, so its key changes exactly when its box does. With a cache a frame
-  still allocates per frame and never per box (`sort.cached_allocations_300_boxes` is 0). **Measured** (E-SORT-11): on the pinned peak-wave trace every mover
+  still allocates per frame and never per box (`sort.cached_allocations_300_boxes` is 0): the kept edges and
+  the new ones go into one array reserved once, after the counting pass, for the edges the cache holds plus
+  the overlaps counted, so a step allocates the same whether its box meets many boxes or none. **Measured** (E-SORT-11): on the pinned peak-wave trace every mover
   moves on every tick, so the cache spares it nothing and each frame is a full sort of up to 220 boxes; the
   numbers and what they decide about bucketing are in `Decisions.md` D14. On that trace the relation among
   movers standing in each other holds cycles in 54 of 90 frames (the rule for intersecting boxes is not

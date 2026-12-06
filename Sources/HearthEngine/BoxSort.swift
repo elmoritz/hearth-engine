@@ -66,17 +66,14 @@ enum BoxSort {
         }
 
         /// Sorts the boxed sprites of `keyed` into those that stand as kept and those to sort again. `moved`
-        /// gets the ranks of the second kind, ascending, and `edges` the kept edges between two of the first
-        /// kind, by the ranks of `keyed`. Returns false, and neither, for a frame kept under another view or
-        /// for none: every box is then sorted again.
-        func carry(
-            _ keyed: [SpriteOrder.Keyed], view: View, moved: inout [Int], edges: inout [(from: Int, to: Int)]
-        ) -> Bool {
-            guard self.view == view else { return false }
+        /// gets the ranks of the second kind, ascending. Returns, for every kept sprite, the rank it has in
+        /// `keyed` where its box stands as kept and -1 otherwise, which is what `carry` maps the kept edges
+        /// by; `nil`, and nothing moved, for a frame kept under another view or for none: every box is then
+        /// sorted again.
+        func standing(_ keyed: [SpriteOrder.Keyed], view: View, moved: inout [Int]) -> [Int]? {
+            guard self.view == view else { return nil }
             // Reserved whole, so a frame with a cache allocates per frame as one without does, never per box.
             moved.reserveCapacity(keyed.count)
-            edges.reserveCapacity(self.edges.count)
-            // The rank a kept sprite has now, where it stands as kept.
             var now = [Int](repeating: -1, count: self.keyed.count)
             var old = 0
             for (rank, sprite) in keyed.enumerated() {
@@ -89,11 +86,16 @@ enum BoxSort {
                     moved.append(rank)
                 }
             }
+            return now
+        }
+
+        /// Appends to `edges` the kept edges between two boxes that stand, by the ranks `now` (of `standing`)
+        /// gives them. At most as many as the cache holds: the caller reserves that many and the new ones at once.
+        func carry(_ now: [Int], into edges: inout [(from: Int, to: Int)]) {
             for edge in self.edges {
                 let (from, to) = (now[edge.from], now[edge.to])
                 if from >= 0, to >= 0 { edges.append((from, to)) }
             }
-            return true
         }
 
         /// Keeps a sorted frame: its view, its keyed sprites, the edges between them and what the sort found.
@@ -255,11 +257,11 @@ enum BoxSort {
                 boxes += 1
             }
         }
-        // The boxes to test, ascending by rank, and the edges kept between the others: all and none without a
-        // cache that holds a frame of this view.
+        // The boxes to test, ascending by rank, and where the kept ones stand now: all and none without a cache
+        // that holds a frame of this view.
         var moved = [Int]()
-        var edges = [(from: Int, to: Int)]()
-        let all = !(cache?.carry(keyed, view: view, moved: &moved, edges: &edges) ?? false)
+        let standing = cache?.standing(keyed, view: view, moved: &moved)
+        let all = standing == nil
         var fresh = [Bool](repeating: all, count: count)
         for rank in moved { fresh[rank] = true }
         result.resorted = all ? boxes : moved.count
@@ -303,7 +305,16 @@ enum BoxSort {
         var pairs = 0
         eachOverlap { _, _, _, _ in pairs += 1 }
         result.pairTests = pairs
-        edges.reserveCapacity(edges.count + pairs)
+        // The edges kept between boxes that stand, then the new ones, in one array reserved once for both: the
+        // kept ones by their count in the cache, which is at least the count carried. Reserved in two steps
+        // the array was allocated twice wherever the first left no room for the second.
+        var edges = [(from: Int, to: Int)]()
+        if let cache, let standing {
+            edges.reserveCapacity(cache.edges.count + pairs)
+            cache.carry(standing, into: &edges)
+        } else {
+            edges.reserveCapacity(pairs)
+        }
         eachOverlap { first, a, second, b in
             switch relation(a, b, view: view) {
             case .behind: edges.append((first, second))
