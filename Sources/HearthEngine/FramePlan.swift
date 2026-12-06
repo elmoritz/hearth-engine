@@ -415,6 +415,11 @@ struct FramePlan {
         var layerTiles: [LayerTile] = []
     }
 
+    /// What the frame's pick queries read (D17, E-PICK-1..7): its pickable quads and sprites in draw order with
+    /// where each landed, and the tile walk's own places and order. Written by the walks below, so it is the
+    /// frame's draw order by construction; a frame without a hit adds nothing to the frame path but its tile
+    /// arrays, which are held, not copied.
+    private(set) var picking = Picking()
     /// The recording, for a plan built with `recording: true`.
     private(set) var trace: Trace?
     /// The visible tiles of the frame's layers, layer by layer in walk order: the first places of the tile walk,
@@ -477,6 +482,10 @@ struct FramePlan {
         }
         draws.reserveCapacity(capacity)
         places.reserveCapacity(capacity)
+        // Room for every pickable drawable at once, and only in a frame that has one.
+        if frame.quads.contains(where: { $0.hit != nil }) || frame.sprites.contains(where: { $0.hit != nil }) {
+            picking.entries.reserveCapacity(frame.quads.count + frame.sprites.count)
+        }
         // The ground first: every tile's opaque fill, the layers' visible tiles and then the loose ones in the
         // order given, each on the four vertices of its outline (E-TILE-1, E-LAYER-1). A frame without tiles
         // takes no step of this.
@@ -540,6 +549,9 @@ struct FramePlan {
             guard rect.x.isFinite, rect.y.isFinite, (rect.x + rect.width).isFinite, (rect.y + rect.height).isFinite else {
                 throw .invalidQuad(index: index)
             }
+            if let hit = quad.hit, !hit.isFinite {
+                throw .invalidQuad(index: index)
+            }
             // The order rule is on the description, not on what is visible: a culled quad breaks it too.
             if quad.blend == .opaque && blended {
                 throw .opaqueAfterBlended(index: index)
@@ -553,6 +565,14 @@ struct FramePlan {
                 mark(quad.fill)
                 trace?.quads.append(.absent(.noArea))
                 continue
+            }
+            // A quad's canvas is its rectangle in the units it was given in; under a camera the map is the
+            // camera's scale.
+            if let hit = quad.hit {
+                picking.entries.append(Picking.Entry(
+                    hit: hit, canvasWidth: Double(quad.rect.width), canvasHeight: Double(quad.rect.height),
+                    ax: Double(rect.width) / Double(quad.rect.width), bx: Double(rect.x),
+                    ay: Double(rect.height) / Double(quad.rect.height), by: Double(rect.y)))
             }
             try append(quad.fill, rect, Style(blend: quad.blend, shading: .identity), options)
             trace?.quads.append(outcome)
@@ -588,6 +608,9 @@ struct FramePlan {
             } catch {
                 throw .invalidSprite(index: index, error)
             }
+            if let hit = sprite.hit, !hit.isFinite {
+                throw .invalidSprite(index: index, .valueNotFinite("hit"))
+            }
             // A sprite on the grid is the same sprite with its rectangle moved to where the projection puts its
             // grid point (E-GRID-3): everything below reads the moved rectangle and knows no grid. A frame
             // without grid points takes no step of this (E-GRID-6).
@@ -620,6 +643,23 @@ struct FramePlan {
             }
             let first = draws.count
             let visible = sprite.rect.width > 0 && sprite.rect.height > 0
+            // The hit follows the canvas into the final rectangle and the mirror, as `SpriteTransform` places a
+            // layer at rest (E-PICK-6). A sprite without area is drawn nowhere and has no entry.
+            if visible, let hit = sprite.hit {
+                let rect = sprite.rect
+                let canvasWidth = Double(sprite.canvas?.width ?? rect.width)
+                let canvasHeight = Double(sprite.canvas?.height ?? rect.height)
+                var ax = Double(rect.width) / canvasWidth
+                var bx = Double(rect.x)
+                if let axis = sprite.mirrorAxis {
+                    let line = Double(rect.x) + Double(axis) * ax
+                    ax = -ax
+                    bx = 2 * line - bx
+                }
+                picking.entries.append(Picking.Entry(
+                    hit: hit, canvasWidth: canvasWidth, canvasHeight: canvasHeight, ax: ax, bx: bx,
+                    ay: Double(rect.height) / canvasHeight, by: Double(rect.y)))
+            }
             // The layers are walked in place, bottom first: no list of them is built (E-BATCH-6).
             var place = 0
             trace?.sprites.append([])
@@ -656,6 +696,15 @@ struct FramePlan {
             }
             sprites.append(SpriteSpan(sprite: index, draws: first..<draws.count))
         }
+        // The tile query reads the walk's own places and order, held as they are (E-PICK-3).
+        picking.scale = frame.camera?.pixelsPerPoint ?? 1
+        picking.camera = frame.camera
+        picking.projection = frame.projection
+        picking.layerTiles = layerTiles
+        picking.layerEnds = layerEnds
+        picking.loose = frame.tiles
+        picking.order = tileOrder
+        picking.cliffs = !cliffEdges.isEmpty
         batches = FramePlan.batches(
             of: draws, limit: options.controls.batchTextures, instancesPerDraw: options.controls.instancesPerDraw)
     }

@@ -149,6 +149,14 @@ public struct SceneFile: Sendable, Hashable {
                     path: "\(path).frame.tileLayers",
                     reason: "retained tile layers are not written by version \(SceneFile.version); draw their tiles as frame.tiles")
             }
+            // A consumer's id and hit shape (D17) are a later version's too: refused, never dropped.
+            let hit = "a hit is not written by version \(SceneFile.version)"
+            if let quad = view.frame.quads.firstIndex(where: { $0.hit != nil }) {
+                throw .invalidSceneFile(path: "\(path).frame.quads[\(quad)].hit", reason: hit)
+            }
+            if let sprite = view.frame.sprites.firstIndex(where: { $0.hit != nil }) {
+                throw .invalidSceneFile(path: "\(path).frame.sprites[\(sprite)].hit", reason: hit)
+            }
         }
     }
 

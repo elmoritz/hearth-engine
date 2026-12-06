@@ -70,6 +70,9 @@ public struct Quad: Sendable, Hashable {
     public var rect: PixelRect
     public var fill: Fill
     public var blend: Blend
+    /// The consumer's id and where the quad can be hit, its canvas being its rectangle's size (D17, E-PICK-7).
+    /// `nil` is a quad no pick query returns.
+    public var hit: Hit?
 
     public init(rect: PixelRect, fill: Fill, blend: Blend = .opaque) {
         self.rect = rect
@@ -249,6 +252,10 @@ public struct Sprite: Sendable, Hashable {
     /// frame without a camera both spaces are target pixels and only the order differs. A screen sprite has no
     /// grid point (`SpriteFault.gridInScreenSpace`).
     public var space: Space
+    /// The consumer's id and where the sprite can be hit, in canvas pixels, following its placement, mirror and
+    /// the camera (D17, E-PICK-6, -7). `nil` is a sprite no pick query returns. A layer's turn does not move it:
+    /// the shape is the sprite's.
+    public var hit: Hit?
 
     /// The space a sprite's rectangle is in.
     public enum Space: Sendable, Hashable, CaseIterable {
@@ -261,8 +268,9 @@ public struct Sprite: Sendable, Hashable {
     public init(
         rect: PixelRect, stack: [Element], inserts: [Insert] = [], tint: RGBA8 = .white, alpha: Float = 1,
         mode: FillMode = .plain, canvas: CanvasSize? = nil, mirrorAxis: Float? = nil, order: SpriteOrder? = nil,
-        grid: GridPoint? = nil, box: SortBox? = nil, space: Space = .world
+        grid: GridPoint? = nil, box: SortBox? = nil, space: Space = .world, hit: Hit? = nil
     ) {
+        self.hit = hit
         self.space = space
         self.box = box
         self.rect = rect
@@ -281,11 +289,11 @@ public struct Sprite: Sendable, Hashable {
     public init(
         rect: PixelRect, layers: [SpriteLayer], tint: RGBA8 = .white, alpha: Float = 1, mode: FillMode = .plain,
         canvas: CanvasSize? = nil, mirrorAxis: Float? = nil, order: SpriteOrder? = nil, grid: GridPoint? = nil,
-        box: SortBox? = nil, space: Space = .world
+        box: SortBox? = nil, space: Space = .world, hit: Hit? = nil
     ) {
         self.init(
             rect: rect, stack: layers.map { .layer($0) }, tint: tint, alpha: alpha, mode: mode, canvas: canvas,
-            mirrorAxis: mirrorAxis, order: order, grid: grid, box: box, space: space)
+            mirrorAxis: mirrorAxis, order: order, grid: grid, box: box, space: space, hit: hit)
     }
 
     /// Calls `body` with the three numbers of the grid point, named as a fault and a scene file's path name
