@@ -102,6 +102,34 @@ E-SORT-3 (worked example in the research file, section 4). Per-pixel depth was r
 and glow still need back-to-front blending. Catalogue: E-SORT-3 extended to boxes with heights; deterministic
 cycle handling; a debug view of the sort boxes (E-DBG); a sort-time budget on the floor device (D10).
 
+**D14 measurement (HE-132, 2026-12-06): the order is cached; screen-space bucketing is not built.** Recorded by
+the ticket that measured it, as its *Must pass* and D25 consequence 3 ask, from the numbers below; the supervisor's
+to overrule. The measured case is the tower defence's peak wave, the pinned trace of E-TRACE-3: 90 ticks, 220
+movers at its fullest, one band, each mover boxed a third of a tile wide and half a level tall, sorted frame
+after frame as the frame loop sorts them (E-SORT-11). On the development Mac in a release build one frame's
+sort takes 0.19 ms at the 50th percentile and 0.19 ms at the 99th (0.187 and 0.195 in `docs/perf/baseline.json`;
+per frame the least of five passes), against a budget of 1 ms a frame, which no frame exceeds, and a 16.7 ms frame at 60 Hz. What that says:
+1. **The cache (E-SORT-9) does nothing for this consumer's peak.** Every mover moves on every tick, so all
+   19,724 boxes of the 90 frames are sorted again and the pair tests through the cache are the pair tests without
+   it (89,344). The cache is for the other load, a standing scene with few movers: among 300 standing boxes one
+   mover stepping costs 2 pair tests where the full sort makes 368, and a frame in which nothing moved costs none.
+2. **Bucketing would cut what is already cheap.** A frame of 220 boxes has 24,090 pairs; the screen rectangles
+   leave at most 1,049 of them to the relation. Bucketing replaces the rectangle tests of the other 23,000,
+   four comparisons each, and leaves the relation, the key sort and the topological pass as they are, so it
+   could take a part of 0.19 ms off a frame that has 16. It is not built in engine-03, and the pair loop
+   (`BoxSort.order`'s `eachOverlap`) stays the one place it would go, behind the same result and cache.
+3. **What reopens it.** The Mac is no evidence for the floor device (D19 amendment): D-SORT-1 on the iPad
+   (9th gen) decides, and the trace's scene files are measured there when the game first renders (D25
+   consequence 4). By the Mac's own numbers the pair loop grows with the square of the boxes in a band (300
+   boxes: 0.2 ms for a full sort), so D-SORT-1's one full re-sort of 2,000 boxes in 1 ms is not expected to
+   hold without bucketing, and its steady state with one mover in 0.2 ms asks more than the cache gives: the
+   key sort and the topological pass still run over every box when one moved. A consumer with a few thousand
+   boxes in one band, or D-SORT-1 red on the device, is the case to build it for.
+4. **Seen on the way.** Among the trace's movers the relation holds cycles in 54 of the 90 frames, up to 12
+   movers in the cycles of one frame: movers standing in each other intersect, and the rule for intersecting
+   boxes (E-SORT-10) is not transitive. The sort breaks them by the keys as E-SORT-8 says and the loop reports
+   each; whether a crowd of movers should be ordered, or reported, differently is not decided here.
+
 **D15. Batching across textures: a bound texture set with a per-instance slot index.** Up to K textures are bound
 at once and each instance selects its slot, so textures of different size and format (ASTC bases, uncompressed
 glow) share a draw. A batch splits only when a frame needs more than K textures. Plain texture slots, not argument

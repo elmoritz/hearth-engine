@@ -356,15 +356,90 @@
    "unit": "bytes",
    "value": 4068.0
   },
+  "sort.cached_allocations_300_boxes": {
+   "kind": "count",
+   "unit": "allocations",
+   "value": 0.0
+  },
+  "sort.cached_pair_tests_300_boxes_one_mover": {
+   "kind": "count",
+   "unit": "pairs",
+   "value": 2.0
+  },
+  "sort.cached_pair_tests_300_boxes_still": {
+   "kind": "count",
+   "unit": "pairs",
+   "value": 0.0
+  },
+  "sort.cached_resorted_300_boxes_one_mover": {
+   "kind": "count",
+   "unit": "boxes",
+   "value": 1.0
+  },
   "sort.pair_tests_300_boxes": {
    "kind": "count",
    "unit": "pairs",
    "value": 368.0
   },
+  "sort.peak_trace_boxes": {
+   "kind": "count",
+   "unit": "boxes",
+   "value": 19724.0
+  },
+  "sort.peak_trace_cached_pair_tests": {
+   "kind": "count",
+   "unit": "pairs",
+   "value": 89344.0
+  },
+  "sort.peak_trace_cached_resorted": {
+   "kind": "count",
+   "unit": "boxes",
+   "value": 19724.0
+  },
+  "sort.peak_trace_frames_over_budget": {
+   "kind": "count",
+   "unit": "frames",
+   "value": 0.0
+  },
+  "sort.peak_trace_frames_with_cycle": {
+   "kind": "count",
+   "unit": "frames",
+   "value": 54.0
+  },
+  "sort.peak_trace_movers_in_cycles_most": {
+   "kind": "count",
+   "unit": "movers",
+   "value": 12.0
+  },
+  "sort.peak_trace_pair_tests": {
+   "kind": "count",
+   "unit": "pairs",
+   "value": 89344.0
+  },
+  "sort.peak_trace_pair_tests_fullest": {
+   "kind": "count",
+   "unit": "pairs",
+   "value": 1049.0
+  },
+  "sort.peak_trace_time_p50": {
+   "kind": "time",
+   "unit": "ms",
+   "value": 0.186625
+  },
+  "sort.peak_trace_time_p99": {
+   "kind": "time",
+   "unit": "ms",
+   "value": 0.194583
+  },
   "sort.time_300_boxes": {
    "kind": "time",
    "unit": "ms",
    "value": 0.2974291
+  },
+  "sort.time_300_boxes_one_mover_cached": {
+   "kind": "time",
+   "unit": "ms",
+   "value": 0.0652085
   },
   "sort.time_300_movers": {
    "kind": "time",
