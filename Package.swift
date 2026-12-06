@@ -34,6 +34,7 @@ let package = Package(
             // (`ReferenceStore`), not from the bundle.
             exclude: ["References"],
             // E-SER-2: a scene file of every version this build reads. E-CORPUS-3: the vendored oracle tier.
-            resources: [.copy("Fixtures"), .copy("Oracle")], swiftSettings: strict),
+            // E-TRACE-3: the pinned mover trace and the README that names its source and hash.
+            resources: [.copy("Fixtures"), .copy("Oracle"), .copy("Traces")], swiftSettings: strict),
     ]
 )
