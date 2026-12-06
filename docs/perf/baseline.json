@@ -239,7 +239,7 @@
   "layer.plan_time_256_terraced_min_zoom": {
    "kind": "time",
    "unit": "ms",
-   "value": 2.0967418
+   "value": 1.715625
   },
   "layer.rebuilds_120_camera_frames": {
    "kind": "count",
@@ -254,7 +254,7 @@
   "loop.jump-frame-ratio": {
    "kind": "time",
    "unit": "ratio",
-   "value": 0.9986966874624535
+   "value": 1.0009296548749242
   },
   "pick.plan_allocations_300_hit_sprites": {
    "kind": "count",
