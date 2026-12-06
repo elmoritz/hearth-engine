@@ -184,11 +184,13 @@ struct TextureRegistry: Sendable {
     /// Accounts `need` bytes for the page of load `token`, evicting least-recently-used residents until it fits
     /// beside the layers' bytes, which are never evicted (E-LAYER-5). Returns `false` when the load was superseded
     /// or unloaded meanwhile (nothing accounted), and throws `textureOverBudget`, evicting nothing, when the page
-    /// cannot fit.
+    /// cannot fit. The error names the room the page was judged against: the budget less the layers' bytes, and
+    /// 0 once the layers have outgrown the budget.
     mutating func admit(_ id: TextureID, token: UInt64, bytes need: Int) throws(EngineError) -> Bool {
         guard entries[id]?.token == token else { return false }
         let room = budget - layerBytes
-        guard need <= room else { throw .textureOverBudget(id: id, bytes: need, budget: budget) }
+        let left = max(room, 0)
+        guard need <= room else { throw .textureOverBudget(id: id, bytes: need, budget: left) }
         var victims = [TextureID]()
         var total = bytes
         let candidates = entries.compactMap { key, entry -> (TextureID, UInt64, Int)? in
@@ -199,7 +201,7 @@ struct TextureRegistry: Sendable {
             victims.append(key)
             total -= size
         }
-        guard total + need <= room else { throw .textureOverBudget(id: id, bytes: need, budget: budget) }
+        guard total + need <= room else { throw .textureOverBudget(id: id, bytes: need, budget: left) }
         for key in victims {
             evict(key)
         }

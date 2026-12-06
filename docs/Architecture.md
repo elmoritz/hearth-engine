@@ -612,7 +612,8 @@ Texture rules the code holds:
   library (HE-25, E-LAYER-5) are accounted beside the pages, by the layer's identity (`accountLayer`,
   `releaseLayer`): `usage.bytes` is pages plus layers and `usage.layerBytes` the layers' part. A layer is never
   evicted or purged and its edit is never refused for the budget, since a layer is not regenerable; a load fits
-  in the budget less the layers' bytes, evicting textures to make room or throwing `textureOverBudget`.
+  in the budget less the layers' bytes, evicting textures to make room or throwing `textureOverBudget`, whose
+  `budget` is that room (0 once the layers outgrow the budget), so a host sees what the page was judged against.
 - **Flags (D1).** An sRGB page has an `_srgb` format, so the GPU decodes
   before it filters; a linear page's texels are linear light and read back encoded; a straight page is multiplied by
   alpha after sampling, in linear light. The mapping is `TexturePolicy.sampling`, one function. A straight page that

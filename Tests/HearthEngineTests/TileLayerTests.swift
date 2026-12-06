@@ -261,17 +261,18 @@ import Testing
         _ = try await library.load("c", from: try TextureLibraryTests.flat(.green))
         #expect(library.info("a") == nil && library.info("b") != nil && library.info("c") != nil)
         #expect(library.usage.bytes == budget && library.usage.layerBytes == layer.bytes)
-        // A page larger than what the layer leaves is refused, evicting nothing.
-        await #expect(throws: EngineError.textureOverBudget(id: "big", bytes: 256, budget: budget)) {
+        // A page larger than what the layer leaves is refused, evicting nothing; the error names that room.
+        await #expect(throws: EngineError.textureOverBudget(id: "big", bytes: 256, budget: 128)) {
             _ = try await library.load("big", from: try TextureLibraryTests.flat(.white, 8, 8))
         }
         #expect(library.info("b") != nil && library.info("c") != nil && library.usage.layerBytes == layer.bytes)
         // An edit that grows the layer past the budget is applied; the next load evicts to make room.
         try layer.edit(setting: (0..<16).map { Self.tile(-64 + $0 * 16, 0, $0) })
         #expect(library.usage.bytes > budget && library.usage.layerBytes == layer.bytes && layer.snapshot().chunks.count == 16)
-        // Fifteen more chunks leave no room for a page: a load is refused, and the textures already there stay.
-        #expect(budget - layer.bytes < 64)
-        await #expect(throws: EngineError.textureOverBudget(id: "d", bytes: 64, budget: budget)) {
+        // Fifteen more chunks leave no room for a page: a load is refused, and the textures already there stay. The
+        // layers outgrew the budget, so the room the error names is 0, not negative.
+        #expect(budget - layer.bytes < 0)
+        await #expect(throws: EngineError.textureOverBudget(id: "d", bytes: 64, budget: 0)) {
             _ = try await library.load("d", from: try TextureLibraryTests.flat(.red))
         }
         #expect(library.usage.layerBytes == layer.bytes && library.info("b") != nil && library.info("c") != nil)

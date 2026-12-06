@@ -99,7 +99,9 @@ public enum EngineError: Error, Sendable, Equatable, CustomStringConvertible {
     /// A texture page wider or taller than `TextureContainer.maximumPageDimension` (D18, E-TEX-9).
     case texturePageTooLarge(width: Int, height: Int)
     /// A page larger than the whole texture budget, or one that does not fit beside textures that cannot be
-    /// evicted (pending loads) (E-MEM-1).
+    /// evicted (pending loads) (E-MEM-1). `budget` is the room the page was judged against: the texture budget
+    /// less the bytes of the retained tile layers accounted in it, never below 0 (E-LAYER-5); without layers, the
+    /// whole budget.
     case textureOverBudget(id: TextureID, bytes: Int, budget: Int)
     /// A frame names a region the texture does not have and the caller did not ask for a fallback.
     case missingRegion(TextureID, String)
@@ -186,7 +188,7 @@ public enum EngineError: Error, Sendable, Equatable, CustomStringConvertible {
         case .texturePageTooLarge(let width, let height):
             "texture page \(width)x\(height) is larger than \(TextureContainer.maximumPageDimension) on a side"
         case .textureOverBudget(let id, let bytes, let budget):
-            "texture '\(id.name)' needs \(bytes) bytes; the budget is \(budget)"
+            "texture '\(id.name)' needs \(bytes) bytes; the room for textures is \(budget)"
         case .missingRegion(let id, let name):
             "texture '\(id.name)' has no region '\(name)'"
         case .textureDescriptorRefused(let why):

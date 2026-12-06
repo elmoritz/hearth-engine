@@ -275,7 +275,7 @@ import Testing
     @Test func `E-HAR-4 the container's errors describe themselves`() {
         #expect(EngineError.malformedContainer(.truncated).description == "malformed texture container: truncated")
         #expect(EngineError.texturePageTooLarge(width: 8193, height: 1).description == "texture page 8193x1 is larger than 8192 on a side")
-        #expect(EngineError.textureOverBudget(id: "a", bytes: 9, budget: 8).description == "texture 'a' needs 9 bytes; the budget is 8")
+        #expect(EngineError.textureOverBudget(id: "a", bytes: 9, budget: 8).description == "texture 'a' needs 9 bytes; the room for textures is 8")
         #expect(EngineError.missingRegion("a", "b").description == "texture 'a' has no region 'b'")
         #expect(EngineError.textureDescriptorRefused("x").description == "texture descriptor refused: x")
         #expect(EngineError.unreadableAsset("y").description == "unreadable asset: y")
