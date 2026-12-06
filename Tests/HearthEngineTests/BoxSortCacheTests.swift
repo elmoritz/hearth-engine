@@ -139,6 +139,10 @@ struct BoxSortCacheTests {
             var random = SplitMix64(seed: 0x5E9_0000 + UInt64(sequence))
             var grid = grids[sequence % grids.count]
             var sprites = Self.scene(seed: 0xB0C5_0000 + UInt64(sequence))
+            // Every fifth sequence starts with the three-box cycle beside the scene, for the edits to break.
+            if sequence % 5 == 0 {
+                sprites += BoxSortOrderTests.cycle(22, 0).enumerated().map { index, box in BoxSortTests.sprite(900 + index, box, Self.key(0, 900 + index)) }
+            }
             var nextID = sprites.count
             let cache = BoxSort.Cache()
             var held: Held?
@@ -179,7 +183,7 @@ struct BoxSortCacheTests {
         }
         // The sequences are not trivial: most frames keep boxes, many re-sort some, some hold a cycle.
         #expect(frames == 8000)
-        #expect(kept > 4000 && resorted > 20_000 && withCycle > 20, "\(kept) frames kept a box, \(resorted) re-sorted, \(withCycle) with a cycle")
+        #expect(kept > 6000 && resorted > 20_000 && withCycle > 300, "\(kept) frames kept a box, \(resorted) re-sorted, \(withCycle) with a cycle")
     }
 
     @Test func `E-SORT-9 a cycle is kept and reported from the cache`() throws {

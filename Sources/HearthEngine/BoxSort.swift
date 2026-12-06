@@ -1,6 +1,7 @@
 /// The box sort of D14 (E-SORT-3, -6, -7, -8, -10): within a band, a sprite with a sort box is drawn after every
 /// boxed sprite its box is in front of, and the key orders everything else. Pure: plain values in, an order
-/// out; no state across frames, no clock, no GPU.
+/// out; no clock, no GPU. The one state across frames is the caller's `Cache` (E-SORT-9), which changes what a
+/// sort costs and not what it returns.
 ///
 /// `SpriteOrder.sorted` hands it the keyed sprites sorted by the key, so a sprite's place in that list (its
 /// rank) is its key, and bands are runs of it. Per band:
@@ -54,6 +55,52 @@ enum BoxSort {
         private(set) var cycles: [SortCycle] = []
 
         init() {}
+
+        /// Whether the kept frame is this one: the same view and, rank by rank, the same key, index and box.
+        func holds(_ keyed: [SpriteOrder.Keyed], view: View) -> Bool {
+            guard self.view == view, self.keyed.count == keyed.count else { return false }
+            for (kept, sprite) in zip(self.keyed, keyed) {
+                guard kept.key == sprite.key, kept.index == sprite.index, kept.box == sprite.box else { return false }
+            }
+            return true
+        }
+
+        /// Sorts the boxed sprites of `keyed` into those that stand as kept and those to sort again. `moved`
+        /// gets the ranks of the second kind, ascending, and `edges` the kept edges between two of the first
+        /// kind, by the ranks of `keyed`. Returns false, and neither, for a frame kept under another view or
+        /// for none: every box is then sorted again.
+        func carry(
+            _ keyed: [SpriteOrder.Keyed], view: View, moved: inout [Int], edges: inout [(from: Int, to: Int)]
+        ) -> Bool {
+            guard self.view == view else { return false }
+            // The rank a kept sprite has now, where it stands as kept.
+            var now = [Int](repeating: -1, count: self.keyed.count)
+            var old = 0
+            for (rank, sprite) in keyed.enumerated() {
+                guard let box = sprite.box else { continue }
+                // Both lists ascend by the key, and a key is in each at most once.
+                while old < self.keyed.count, self.keyed[old].key < sprite.key { old += 1 }
+                if old < self.keyed.count, self.keyed[old].key == sprite.key, self.keyed[old].box == box {
+                    now[old] = rank
+                } else {
+                    moved.append(rank)
+                }
+            }
+            for edge in self.edges {
+                let (from, to) = (now[edge.from], now[edge.to])
+                if from >= 0, to >= 0 { edges.append((from, to)) }
+            }
+            return true
+        }
+
+        /// Keeps a sorted frame: its view, its keyed sprites, the edges between them and what the sort found.
+        func keep(_ keyed: [SpriteOrder.Keyed], view: View, edges: [(from: Int, to: Int)], order: [Int], cycles: [SortCycle]) {
+            self.view = view
+            self.keyed = keyed
+            self.edges = edges
+            self.order = order
+            self.cycles = cycles
+        }
     }
 
     /// Where the first box of a pair is drawn against the second.
@@ -183,15 +230,36 @@ enum BoxSort {
 
     /// Appends the draw order of `keyed`, sorted by the key, to `result.order` and fills its cycles and pair
     /// tests. Every array is per frame, sized from the count of keyed sprites or of related pairs, never per pair.
+    ///
+    /// With a `cache` (E-SORT-9) the frame it holds is asked first. The same frame again is its kept order and
+    /// cycles, with no pair test. Otherwise the boxes that stand as kept bring the edges between them, and only
+    /// the others (`Result.resorted`) are tested: each against every box of its band, a pair of two of them
+    /// once. The topological pass runs over kept and new edges alike, and the frame is then the one kept.
     static func order(_ keyed: [SpriteOrder.Keyed], view: View, cache: Cache? = nil, into result: inout Result) {
         let count = keyed.count
+        if let cache, cache.holds(keyed, view: view) {
+            result.order.append(contentsOf: cache.order)
+            result.cycles = cache.cycles
+            return
+        }
+        // What `result.order` holds on entry is not the box sort's: the sprites without a key.
+        let unkeyed = result.order.count
         var rects = [Rect](repeating: Rect(), count: count)
+        var boxes = 0
         for (rank, sprite) in keyed.enumerated() {
             if let box = sprite.box {
                 rects[rank] = Rect(box, view)
-                result.resorted += 1
+                boxes += 1
             }
         }
+        // The boxes to test, ascending by rank, and the edges kept between the others: all and none without a
+        // cache that holds a frame of this view.
+        var moved = [Int]()
+        var edges = [(from: Int, to: Int)]()
+        let all = !(cache?.carry(keyed, view: view, moved: &moved, edges: &edges) ?? false)
+        var fresh = [Bool](repeating: all, count: count)
+        for rank in moved { fresh[rank] = true }
+        result.resorted = all ? boxes : moved.count
         // The bands: runs of one band in the sorted list.
         var bands = [Range<Int>]()
         var start = 0
@@ -203,13 +271,28 @@ enum BoxSort {
         // grow the edges geometrically, a number of allocations that rises with the boxes (E-SORT-3 holds the
         // plan's allocations flat from 100 to 300 boxed sprites: 27 against 23 with one pass). The second pass
         // repeats only the rectangle tests, four comparisons a pair; the relation runs once per overlap.
+        // A box to test meets every box after it in its band; a box that stands meets only the boxes to test
+        // after it, so a pair of two that stand is never visited and a frame with few movers costs their count
+        // times the band, not the band squared.
         func eachOverlap(_ body: (Int, Extent, Int, Extent) -> Void) {
+            // The first of `moved` after `first`.
+            var after = 0
             for band in bands {
                 for first in band {
+                    while after < moved.count, moved[after] <= first { after += 1 }
                     guard let a = keyed[first].box else { continue }
-                    for second in (first + 1)..<band.upperBound {
-                        guard let b = keyed[second].box, rects[first].overlaps(rects[second]) else { continue }
-                        body(first, a, second, b)
+                    if fresh[first] {
+                        for second in (first + 1)..<band.upperBound {
+                            guard let b = keyed[second].box, rects[first].overlaps(rects[second]) else { continue }
+                            body(first, a, second, b)
+                        }
+                    } else {
+                        var next = after
+                        while next < moved.count, moved[next] < band.upperBound {
+                            let second = moved[next]
+                            next += 1
+                            if let b = keyed[second].box, rects[first].overlaps(rects[second]) { body(first, a, second, b) }
+                        }
                     }
                 }
             }
@@ -217,8 +300,7 @@ enum BoxSort {
         var pairs = 0
         eachOverlap { _, _, _, _ in pairs += 1 }
         result.pairTests = pairs
-        var edges = [(from: Int, to: Int)]()
-        edges.reserveCapacity(pairs)
+        edges.reserveCapacity(edges.count + pairs)
         eachOverlap { first, a, second, b in
             switch relation(a, b, view: view) {
             case .behind: edges.append((first, second))
@@ -264,6 +346,7 @@ enum BoxSort {
                 }
             }
         }
+        cache?.keep(keyed, view: view, edges: edges, order: Array(result.order[unkeyed...]), cycles: result.cycles)
     }
 
     /// Every component of two or more sprites as a `SortCycle`, by band and then ids.
