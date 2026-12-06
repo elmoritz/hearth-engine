@@ -1,21 +1,21 @@
+#if os(macOS)
 import Foundation
 import Testing
 
 @testable import HearthEngine
 @testable import HearthHarness
 
-/// The pinned trace of `Tests/HearthEngineTests/Traces` and what the tests convert it with.
+/// The pinned trace of `Tests/HearthEngineTests/Traces` and what the tests convert it with. The folder is read
+/// in the checkout, as the stored references are, and is no resource of the test bundle.
 enum PinnedTrace {
-    static func url(_ name: String, _ ext: String) throws -> URL {
-        try #require(Bundle.module.url(forResource: name, withExtension: ext, subdirectory: "Traces"))
-    }
+    static let folder = "Tests/HearthEngineTests/Traces"
 
     static func data() throws -> Data {
-        try Data(contentsOf: try url("peak-wave", "json"))
+        try Data(contentsOf: Repo.root.appendingPathComponent("\(folder)/peak-wave.json"))
     }
 
     static func readme() throws -> String {
-        try String(contentsOf: try url("README", "md"), encoding: .utf8)
+        try Repo.read("\(folder)/README.md")
     }
 
     /// A converter with one colour look per kind the trace lists, whatever the kinds are called: a mover is a
@@ -147,3 +147,4 @@ enum PinnedTrace {
         print("PERF trace.peak_fullest_sortables \(fullest) sprites count")
     }
 }
+#endif

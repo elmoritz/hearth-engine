@@ -32,9 +32,10 @@ let package = Package(
             name: "HearthEngineTests", dependencies: ["HearthEngine", "HearthHarness", "HearthHost", "hearth-harness"],
             // E-GOLD-10: the engine's stored references, per GPU family, are read and recorded in the checkout
             // (`ReferenceStore`), not from the bundle.
-            exclude: ["References"],
+            // E-TRACE-3: the pinned mover trace and the README that names its source and hash are read in the
+            // checkout too.
+            exclude: ["References", "Traces"],
             // E-SER-2: a scene file of every version this build reads. E-CORPUS-3: the vendored oracle tier.
-            // E-TRACE-3: the pinned mover trace and the README that names its source and hash.
-            resources: [.copy("Fixtures"), .copy("Oracle"), .copy("Traces")], swiftSettings: strict),
+            resources: [.copy("Fixtures"), .copy("Oracle")], swiftSettings: strict),
     ]
 )
