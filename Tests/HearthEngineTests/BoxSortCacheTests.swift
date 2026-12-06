@@ -486,6 +486,19 @@ struct BoxSortCacheTests {
         #expect(full.resorted == 301 && still.resorted == 0 && still.pairTests == 0 && step.resorted == 1)
         #expect(step.pairTests > 0 && step.pairTests < 30)
         #expect(step.order == (try SpriteOrder.sorted(of: there, projection: grid).order))
+        // A step through the cache allocates per frame and never per box: among 300 boxes what it does among 100.
+        func allocations(_ boxes: Int) throws -> Int {
+            let crowd = Array(BoxSortTests.crowd(movers: false).prefix(boxes))
+            let cache = BoxSort.Cache()
+            for i in [2000, 2025, 2050] { _ = try SpriteOrder.sorted(of: crowd + [Self.mover(i, 3000, id: 1000)], projection: grid, cache: cache) }
+            let stepped = crowd + [Self.mover(2075, 3000, id: 1000)]
+            var resorted = 0
+            let measured = try AllocationCounter.count { resorted = try SpriteOrder.sorted(of: stepped, projection: grid, cache: cache).resorted }
+            #expect(resorted == 1)
+            return try #require(measured, "this runtime has no allocation hook")
+        }
+        let (few, many) = (try allocations(100), try allocations(300))
+        #expect(many == few, "\(many) for a step among 300 boxes, \(few) among 100")
         let clock = ContinuousClock()  // lint:allow clock - a PERF time probe: printed for the perf step, never asserted
         let start = clock.now
         for _ in 0..<5 {
@@ -497,6 +510,7 @@ struct BoxSortCacheTests {
         print("PERF sort.cached_pair_tests_300_boxes_still \(still.pairTests) pairs count")
         print("PERF sort.cached_pair_tests_300_boxes_one_mover \(step.pairTests) pairs count")
         print("PERF sort.cached_resorted_300_boxes_one_mover \(step.resorted) boxes count")
+        print("PERF sort.cached_allocations_300_boxes \(many - few) allocations count")
         print("PERF sort.time_300_boxes_one_mover_cached \(time / 10) ms time")
     }
 }

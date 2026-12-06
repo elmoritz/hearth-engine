@@ -28,7 +28,8 @@ immutable snapshot, culled against the camera padded for elevation, and drawn as
 consumer's opaque id and a hit shape (D17), and every plan leaves a `Picking`: what is under a point with a slop
 radius, front to back; the tile under a point with its height; what is inside a rectangle; answered on the CPU for
 the frame the loop last presented. Since HE-51 the harness reads a consumer's mover trace and converts it to one
-scene file per frame (D25 consequence 3); the engine reads no trace.
+scene file per frame (D25 consequence 3); the engine reads no trace. Since HE-132 the box sort of the frames on
+screen keeps the frame before in a cache and tests only the boxes that moved (E-SORT-9).
 
 ## Invariants
 
@@ -207,7 +208,7 @@ The engine imports nothing of the harness or the host view. Inside `HearthEngine
   the keyed sprites come sorted by the key, so a sprite's place in that list is its rank and a band is a run of
   it. Per band, a pair of boxes is tested only when their screen rectangles (the bounds of the eight corners
   under the frame's projection without its origin, never its camera: a zoom cannot reorder) share area; that is
-  `Result.pairTests`, what HE-132's cache counts and D14's screen-space bucketing will cut. `BoxSort.relation` is
+  `Result.pairTests`, what the cache below spares and D14's screen-space bucketing would cut. `BoxSort.relation` is
   the one place "behind" is decided, along `v = (-a, -b, 1)`, the direction `depth(of:)` measures: no relation
   where the silhouettes share no area (two zonotopes of the axes' images: separating axes along the screen normal
   of each axis whose image is not a point, sums of per-axis products, no corners); for separated boxes the first
@@ -226,8 +227,30 @@ The engine imports nothing of the harness or the host view. Inside `HearthEngine
   Layers, glows and turned parts are walked with their sprite after its place is fixed, so they ride with it and
   add no pair test (E-SORT-7); slices are sprites with their own part and box. The arrays (rectangles, the edges
   in one array reserved from a first counting pass, the adjacency, in-degrees, the heap) are per frame, never
-  per pair (`plan.allocations_300_boxed_sprites` is 0). No state crosses frames: the cache of E-SORT-9 is
-  HE-132's, in front of the same `Result`, keyed by (id, part, absolute box).
+  per pair (`plan.allocations_300_boxed_sprites` is 0).
+  **The sort's cache** (HE-132, E-SORT-9). The sort itself holds nothing between frames; its caller may hand it
+  a `BoxSort.Cache` (internal, a final class), and `MetalFrameSubmitter` holds one for the frames on screen
+  (`FramePlan.init(sortCache:)`; the offscreen renderer and `DrawList` hand none). The cache is the frame last
+  sorted through it: the view (the projection's vectors without its origin, so a pan keeps it), the keyed
+  sprites in key order with their boxes where they stand, the relation's edges by rank, the order and the
+  cycles. The same view and the same keyed sprites again (key, index and box of each) are the kept order and
+  cycles: no pair test, no topological pass. Otherwise one merge of the two key-ordered lists finds each boxed
+  sprite's kept entry by its whole key, which is unique in a frame (`duplicateOrder`), so there is no table and
+  no hash; a box that stands exactly where it stood keeps its edges to every other such box, and every other
+  boxed sprite (new, moved, resized, re-keyed, in another band) is `Result.resorted`: tested against every box
+  of its band, a pair of two of them once, so a frame costs the moved boxes times the band, not the band
+  squared. Kahn's pass then runs over kept and new edges alike. **The cache changes what a sort costs, never
+  what it returns** (invariant 2 stands): an edge is a function of two boxes where they stand and of the view
+  and is kept only while all three are equal, so a cache of any earlier frame, drawn or refused, gives the
+  order and cycles of the sort without one; E-SORT-9 holds that on 1,000 seeded sequences of edits. A frame
+  that is refused before the box sort, has no box, or runs under E-SORT-2's or E-SORT-3's control neither
+  reads nor writes it. Its price is a boxed sprite whose key changes while its box stands: re-sorted. A
+  mover's depth comes from its grid point, so its key changes exactly when its box does. With a cache a frame
+  still allocates per frame and never per box (`sort.cached_allocations_300_boxes` is 0). **Measured** (E-SORT-11): on the pinned peak-wave trace every mover
+  moves on every tick, so the cache spares it nothing and each frame is a full sort of up to 220 boxes; the
+  numbers and what they decide about bucketing are in `Decisions.md` D14. On that trace the relation among
+  movers standing in each other holds cycles in 54 of 90 frames (the rule for intersecting boxes is not
+  transitive), which the loop reports as it does any cycle.
 - **`SpriteRig.swift`** (HE-6): `SpriteRig`, a layered character as a value that writes a `Sprite`: sheets of one
   grid (`columns`, `rows`), back to front, all showing the rig's one `column` (the frame) and `row` (the facing),
   so that they agree is true by construction (E-RIG-1). A layer is a sheet, a kind and its own alpha (the
@@ -575,7 +598,8 @@ The engine imports nothing of the harness or the host view. Inside `HearthEngine
 - **`GPU/MetalFrameSubmitter`**: the on-screen half: plans a frame against its own `TextureLibrary`'s pinned
   table (held with the command buffer until it completes), encodes it into the drawable with the shared encoder,
   presents (after the measured interval on the `CADisplayLink` path) and commits; completions mapped to
-  `CommandBufferOutcome` and handed to the loop on the main actor. Instances go through a ring of
+  `CommandBufferOutcome` and handed to the loop on the main actor. It holds the box sort's cache (`sortCache`,
+  HE-132, E-SORT-9) and hands it to every plan it builds. Instances go through a ring of
   `FrameLoop.maximumInFlight` (three) shared buffers. A buffer is its frame's from the commit until the completion
   is reported, since the command buffer reads it when it runs: **`GPU/FrameSlots`** (HE-72, pure) is that rule,
   who holds which slot, and a frame takes the lowest slot nobody holds, so nothing depends on the order

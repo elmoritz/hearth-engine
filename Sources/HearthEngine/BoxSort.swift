@@ -73,6 +73,9 @@ enum BoxSort {
             _ keyed: [SpriteOrder.Keyed], view: View, moved: inout [Int], edges: inout [(from: Int, to: Int)]
         ) -> Bool {
             guard self.view == view else { return false }
+            // Reserved whole, so a frame with a cache allocates per frame as one without does, never per box.
+            moved.reserveCapacity(keyed.count)
+            edges.reserveCapacity(self.edges.count)
             // The rank a kept sprite has now, where it stands as kept.
             var now = [Int](repeating: -1, count: self.keyed.count)
             var old = 0
