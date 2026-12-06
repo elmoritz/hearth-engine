@@ -503,6 +503,32 @@ struct BoxSortCacheTests {
         #expect(many.allocations == none.allocations, "\(many.allocations) meeting \(many.pairTests) boxes, \(none.allocations) meeting none")
     }
 
+    /// What `Cache.holds` is for. A frame the cache holds would sort to the same order, pair tests and re-sorted
+    /// boxes by the merge as well (every box stands, none is tested), so only the cost says that the kept order
+    /// was taken: the rectangles, the merge, the graph and the topological pass are not built. A `holds` that
+    /// never answers yes passes every other test of this file.
+    @Test func `E-SORT-9 the same frame again takes the kept order and allocates less than a step`() throws {
+        let grid = try CorpusProjection.diamond48x28.grid()
+        let crowd = BoxSortTests.crowd(movers: false)
+        let here = crowd + [Self.mover(2000, 3000, id: 1000)]
+        let there = crowd + [Self.mover(2025, 3000, id: 1000)]
+        let cache = BoxSort.Cache()
+        for sprites in [here, there, here] { _ = try SpriteOrder.sorted(of: sprites, projection: grid, cache: cache) }
+        var still = BoxSort.Result()
+        let again = try #require(
+            try AllocationCounter.count { still = try SpriteOrder.sorted(of: here, projection: grid, cache: cache) },
+            "this runtime has no allocation hook")
+        var step = BoxSort.Result()
+        let stepped = try #require(
+            try AllocationCounter.count { step = try SpriteOrder.sorted(of: there, projection: grid, cache: cache) },
+            "this runtime has no allocation hook")
+        #expect(still.resorted == 0 && still.pairTests == 0 && step.resorted == 1)
+        #expect(still.order == (try SpriteOrder.sorted(of: here, projection: grid).order))
+        // The step builds at least the rectangles, the merge's two arrays, the flags, the bands, the edges, the
+        // in-degrees and the drawn flags, which the kept frame does not.
+        #expect(again + 5 <= stepped, "\(again) for the frame again, \(stepped) for a step")
+    }
+
     // MARK: PERF
 
     @Test func `E-SORT-9 Perf the cached sort of 300 boxes and one mover`() throws {
