@@ -20,6 +20,8 @@ final class MetalFrameSubmitter: FrameSubmitter {
     var onCompletion: ((SubmissionID, CommandBufferOutcome) -> Void)?
     /// The box sort's cycles in the frame last submitted.
     private(set) var sortCycles: [SortCycle] = []
+    /// The pick queries of the frame last submitted.
+    private(set) var picking = Picking()
 
     /// Test hook for the negative control of E-API-4: the ring without its rule, each frame taking the next slot
     /// in turn whether or not a frame in flight holds it.
@@ -97,6 +99,7 @@ final class MetalFrameSubmitter: FrameSubmitter {
         slots.hold(slot, for: id)
         commands.commit()
         sortCycles = plan.sortCycles
+        picking = plan.picking
         return id
     }
 

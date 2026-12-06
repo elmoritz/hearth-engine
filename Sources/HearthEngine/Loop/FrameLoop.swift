@@ -41,6 +41,10 @@ public struct PresentedFrame: Sendable, Hashable {
     /// The frame's camera, `nil` for a frame in target pixels. `camera.viewPoint(of:)` is where a world point
     /// of that frame is in the view.
     public let camera: Camera?
+    /// The frame's pick queries (D17, E-PICK-5): what is under a point and inside a rectangle, and the tile under
+    /// a point, as that frame drew them. Synchronous and on the CPU: a query reads this value, waits for no
+    /// frame in flight and requests none.
+    public let picking: Picking
 }
 
 /// Why a command buffer failed. `notPermitted` and `accessRevoked` mean the app lost the GPU (backgrounded).
@@ -169,6 +173,8 @@ protocol FrameSubmitter: AnyObject {
     func submit(_ frame: FrameDescription, to drawable: any FrameDrawable, presentAfter: Double?) throws(EngineError) -> SubmissionID
     /// The cycles of the box sort in the frame last submitted (`FramePlan.sortCycles`, E-SORT-8).
     var sortCycles: [SortCycle] { get }
+    /// The pick queries of the frame last submitted (`FramePlan.picking`, E-PICK-5).
+    var picking: Picking { get }
     func waitUntilScheduled(_ id: SubmissionID)
 }
 
@@ -420,7 +426,7 @@ public final class FrameLoop {
         do {
             let id = try submitter.submit(frame, to: drawable, presentAfter: presentAfter)
             lastSubmission = id
-            let shown = PresentedFrame(time: clock.time, camera: frame.camera)
+            let shown = PresentedFrame(time: clock.time, camera: frame.camera, picking: submitter.picking)
             presented = shown
             submittedIn[id] = gate.activation
             inFlight += 1

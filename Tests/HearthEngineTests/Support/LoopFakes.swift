@@ -66,6 +66,8 @@ final class FakeSubmitter: FrameSubmitter {
     var refusal: EngineError?
     /// What the engine's sort finds in the frame last submitted: the real plan's cycles, without a plan.
     private(set) var sortCycles: [SortCycle] = []
+    /// The picking of the frame last submitted: the real plan's.
+    private(set) var picking = Picking()
     var duringSubmit: (() -> Void)?
     /// The broken design of the E-API-2 negative control: encode the host's live state, not the sampled frame.
     weak var encodesFrom: FakeSource?
@@ -84,6 +86,12 @@ final class FakeSubmitter: FrameSubmitter {
         let encoded = encodesFrom.map { FrameDescription(clearColor: .black, quads: $0.quads) } ?? frame
         submitted.append((encoded, presentAfter))
         sortCycles = try SpriteOrder.sorted(of: frame.sprites, projection: frame.projection).cycles
+        // The real plan's picking, against the fake library's table, as the real submitter keeps it. The fake
+        // refuses only what the test tells it to, so a frame the plan would refuse (a texture the fake never
+        // loaded) keeps an empty picking.
+        let target = RenderTarget(width: max(drawable.pixelWidth, 1), height: max(drawable.pixelHeight, 1))
+        picking = (try? FramePlan(frame: frame, target: target, options: RenderOptions(), table: textures.pin()))?.picking
+            ?? Picking()
         next += 1
         pending.append(SubmissionID(value: next - 1))
         return SubmissionID(value: next - 1)

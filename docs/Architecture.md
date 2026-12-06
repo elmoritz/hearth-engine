@@ -24,7 +24,10 @@ Since HE-24 a sprite may carry a sort box in grid units (D14): within its band i
 its box is in front of, the key orders the rest, and cycles are broken deterministically and reported. Since HE-25
 the ground may also be retained tile layers (D16): edited by region in sparse chunks, pinned by each frame as an
 immutable snapshot, culled against the camera padded for elevation, and drawn as the same tiles loose would be;
-`GridProjection.minimumScale` is the zoom a visible-tile budget allows.
+`GridProjection.minimumScale` is the zoom a visible-tile budget allows. Since HE-26 a quad and a sprite may carry a
+consumer's opaque id and a hit shape (D17), and every plan leaves a `Picking`: what is under a point with a slop
+radius, front to back; the tile under a point with its height; what is inside a rectangle; answered on the CPU for
+the frame the loop last presented.
 
 ## Invariants
 
@@ -411,6 +414,12 @@ The engine imports nothing of the harness or the host view. Inside `HearthEngine
   off culls against the ground's box (its control), `chunkOrigin` off places every chunk's tiles at the first
   chunk (E-LAYER-1's), `cameraInDouble` off maps a vertex in `Float` from a world point narrowed first
   (E-LAYER-6's, through `corners(...precise:)`).
+  `picking` (HE-26) is the frame's `Picking`: per quad and per sprite with a `hit` and an area, after its rectangle
+  is final (grid point, camera, screen space), one entry in draw order (quads, then sprites as `sprites` lists
+  them), the array reserved once and only in a frame that has a hit (`pick.plan_allocations_300_hit_sprites` is
+  0); and the tile walk's own `layerTiles`, `layerEnds`, loose tiles and `tileOrder`, held, not copied. A hit
+  whose numbers are not finite is refused with its drawable, area or not (`invalidSprite(index:,
+  .valueNotFinite("hit"))`, `invalidQuad(index:)`).
   `sortCycles` (HE-24) holds the cycles the box sort broke, for the frame loop to report; `RenderOptions.Controls.boxSort`,
   off, ignores every box (E-SORT-3's control).
   `sprites` holds one `SpriteSpan` per sprite in draw order (its index in the description and the range of its
@@ -472,7 +481,34 @@ The engine imports nothing of the harness or the host view. Inside `HearthEngine
   slot, and nothing of a device is in it, so it is the same value on any GPU and on none.
   `DrawList(frame:target:options:textures:)` plans against the library's pinned table and records no use (a
   description is not a use). `mapIDs` gives each draw its drawable's id in an id map: its place in `drawables`
-  plus 1. `IDColor` is how an id becomes a pixel (24 bits in rgb, alpha 255; 0 is nothing).
+  plus 1. `IDColor` is how an id becomes a pixel (24 bits in rgb, alpha 255; 0 is nothing). The id image is
+  picking's test oracle (E-PICK-1) and nothing else: it exists only in the offscreen renderer's and the harness's
+  capture, never on the frame path (E-PICK-8, a source audit beside the warm-up's keys).
+- **`Picking.swift`** (HE-26, D17, E-PICK-1..8): the consumer's side of picking as values. `PickID` is the
+  consumer's id (`UInt64`), stored and returned and never read (E-PICK-7). `Hit` (`id`, `shape`, `mask`) is what
+  `Quad.hit` and `Sprite.hit` carry (`nil`: never returned). `HitShape` is declared in canvas pixels, the units of
+  pivots and of the mirror axis: `.canvas` (the default), `.rectangle`, `.ellipse` (inscribed), `.diamond` (the
+  edge midpoints), each over a `CanvasRect`, and `.polygon` (even-odd; fewer than three points a segment or a
+  point, none nowhere); all closed. `HitMask(alphaOf:threshold:)` is an asset's alpha as one flag per texel laid over
+  the whole canvas; with one, a drawable is hit on the opaque texels whose centre its shape holds, so a point on a
+  transparent texel is not a hit (E-PICK-6). `Picking` is the three queries of D17, synchronous and pure:
+  `hits(at:radius:)` (every hit whose region lies within the radius, front to back: the exact reverse of the draw
+  order, E-PICK-2), `ids(in:)` (every hit whose region meets the closed rectangle, front to back, E-PICK-4) and
+  `tile(at:)` (`PickedTile`: lattice point, level and layer, E-PICK-3). Points are in the frame's view space: view
+  points under a camera (times `pixelsPerPoint`), target pixels without one. The frame plan writes it (below), so
+  the order and the placement are the frame's own. A `Picking.Entry` is a pickable quad or sprite: its hit as given
+  (arrays shared, never copied) and the map from its canvas to target pixels, two scales and two offsets
+  (`x = ax * cx + bx`, a mirror being `ax < 0`): a sprite has no rotation of its own, so every shape stays itself
+  under it and the geometry is exact: box and segment distances, the ellipse's by Eberly's bisection, a rectangle
+  against an ellipse in the ellipse's scaled coordinates, a segment against a box by Liang-Barsky. The tile query
+  takes the point to the world once and to the grid on two height planes: the grid positions under it are a line
+  `g(t)` in lattice space, and a tile of level `L` holds the point when `g(t)`, `t` in `0...L`, meets its outline
+  (Cyrus-Beck), or `g(L)` alone when it draws no face (no cliff art, or a projection with no facing edge): its top
+  and faces are exactly the prism's silhouette. Tiles are tried from the last drawn to the first through the
+  plan's own `tileOrder`, so "topmost" is "last drawn" and a culled tile is no candidate; O(visible tiles) per
+  query. A tile carries no consumer id: it is answered by its address. Not done: a hit shape that follows a
+  layer's turn (the shape is the sprite's), tiles in `hits` and `ids(in:)`, and a candidate walk along `g(t)`
+  for the tile query, which waits for a probe to ask.
 - **`Textures/`**: `TextureContainer` and `KTX2Reader` (the container of D6: a strict KTX2 subset, parsed without
   touching texels; nothing else knows the byte format), `TextureRegistry` (internal, pure: entries, accounting, LRU
   by a counter, the published `TextureTable`) and `TextureLibrary` (the concurrency shell: one lock over the
@@ -573,7 +609,10 @@ The engine imports nothing of the harness or the host view. Inside `HearthEngine
   scale of the last layout that has a drawable and hands it to every frame as `FrameContext.pixelsPerPoint`,
   the value a host builds its `Camera` with, so the scale is read from the screen once (by the host view on
   macOS) and not a second time for the camera. A scale that changes at an unchanged pixel size asks for a
-  frame and writes no drawable size. Picking (#26, E-PICK-5) answers for the same snapshot and adds its fields to it. A released loop invalidates its link and
+  frame and writes no drawable size. Picking (HE-26, E-PICK-5) answers for the same snapshot:
+  `PresentedFrame.picking` is `FrameSubmitter.picking`, the plan's `Picking` of the frame last submitted, written
+  with the rest of `presented` and at no other time; a query reads that value, waits for no frame in flight and
+  requests none. A released loop invalidates its link and
   observers (`isolated deinit`): the run loop would keep a
   link firing for an owner that is gone. Command-buffer failures carry the activation they were submitted in; one
   from before the latest return to `.active` is logged and does not pause the loop.
@@ -927,7 +966,12 @@ Inside `HearthHarness`:
   `sheetRowsNotDivisible`, `gridWithoutProjection`, `depthWithoutGrid`, `gridInScreenSpace`, `boxWithoutOrder`,
   `boxWithoutGrid`, `boxInverted`) says what
   `EngineError.invalidSprite` refused. `Sprite.space` (`Sprite.Space`: `.world`, the default, or `.screen`)
-  says which space `rect` is in under the frame's camera.
+  says which space `rect` is in under the frame's camera. `Sprite.hit` and `Quad.hit` (`Hit?`) make a drawable
+  pickable.
+- Picking (HE-26): `PickID` (`value`), `Hit` (`id`, `shape`, `mask`), `HitShape` (`.canvas`, `.rectangle`,
+  `.ellipse`, `.diamond`, `.polygon`), `CanvasRect`, `HitMask` (`init(alphaOf:threshold:)`, `width`, `height`,
+  `isOpaque(x:y:)`), `Picking` (`init()`, `hits(at:radius:)`, `ids(in:)`, `tile(at:)`) and `PickedTile` (`at`,
+  `level`, `layer`).
 - `Camera` (`scale`, `translation`, `pixelsPerPoint`; `init(scale:translation:pixelsPerPoint:)`,
   `init(fitScale:fitPosition:zoom:pan:pixelsPerPoint:)`; `viewPoint(of:)`, `worldPoint(at:)`,
   `visibleWorld(width:height:)`, `matrix`, `zoomed(by:about:)`, `settled()`, `snapped(_:)`) with `ViewPoint`
@@ -952,7 +996,7 @@ Inside `HearthHarness`:
 - `FrameLoop`: the on-screen entry point, `@MainActor`. `init(layer:device:configuration:source:events:) async`;
   the host sets `lifecycle`, `interacting`, `isPaused` and calls `layoutChanged(size:scale:)`, `setNeedsFrame()`,
   `invalidate()`; it reads `contentRate`, `stats`, `textures` (its `TextureLibrary`, as `OffscreenRenderer`'s)
-  and `presented` (`PresentedFrame?`: `time`, `camera`), the frame last handed to the display, and sets
+  and `presented` (`PresentedFrame?`: `time`, `camera`, `picking`), the frame last handed to the display, and sets
   `onPresented`, called with each one.
   `FrameLoopConfiguration` (link kind, high rate, start time, display maximum, restrictions, options, idiom,
   `textureBudget`, default `.max`). `FrameSource` (the host: `motion` and
@@ -1061,9 +1105,10 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   would tie an edit to the next chunk (E-LAYER-2), per frame it would read the snapshot's neighbours. A chunk
   provider (streaming) fills chunks by `ChunkAddress` behind the same `Snapshot`; a level of detail takes over
   below `GridProjection.minimumScale`; a per-tile colour (#42) is a field of `Tile` and of `TileLook`, and a
-  highlight layer a second entry of `tileLayers`. Picking (#26, E-PICK-3, D17) reads the draw list, which lists a
-  frame's visible layer tiles as `.layerTile(layer:at:)`, and answers with the last drawable in draw order whose
-  prism holds the point. Blended tile layers under a nearer raised tile are the open end (*Not built*, above):
+  highlight layer a second entry of `tileLayers`. Picking (HE-26, E-PICK-3, D17) reads the plan's own tile walk
+  (`layerTiles`, `tileOrder`) and answers with the last tile drawn whose top or faces hold the point; its test
+  holds it to the draw list's own quads, which lists a frame's visible layer tiles as `.layerTile(layer:at:)`. A
+  blended tile layer drawn under a nearer raised tile (above) would show where the query answers the nearer one. Blended tile layers under a nearer raised tile are the open end (*Not built*, above):
   drawing them right means interleaving them with nearer grounds, which is a change of E-PASS-3's order and
   of the batch count, or a depth attachment. Quads and sprites are the same open end, wider: they are drawn
   after every tile and no raised tile hides one that stands behind it. Whatever puts something on a terraced
@@ -1086,8 +1131,8 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   `SpriteOrder.sorted`, and orders boxes among boxes: a box stands on a raised tile through `GridPoint.h`, and is
   not hidden by a nearer raised tile (*Elevation*, Not built). Screen-space bucketing (D14, deferred) partitions
   the boxes by their `BoxSort.Rect` before the pair loop and changes nothing else; retained tile layers (HE-25)
-  walk `eachVisibleRow` of a camera's `WorldRect` and a host's minimum zoom is `minimumScale`; picking (#26) is
-  `gridPoint(at:height:)`. A tile that is not a
+  walk `eachVisibleRow` of a camera's `WorldRect` and a host's minimum zoom is `minimumScale`; picking (HE-26) is
+  `gridPoint(at:height:)` on two height planes and the outline. A tile that is not a
   parallelogram is another `outline` (and, for hex, a finer lattice); the camera (HE-8) hands `visibleTiles`
   its rectangle as `visibleWorld(width:height:)`. The three test projections are the harness's
   `CorpusProjection.grid`, half a tile height per height unit.
@@ -1165,8 +1210,9 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   that vendors a kit split in linear light (D1 consequences 2 and 3). Overruling D1 for display values would be a
   ticket that changes the two places above, `RGBA8.premultiplied()`, the harness's composite and un-premultiply,
   `MipChain`, and the goldens and stored references that pin them.
-- **The frame report**: a field is a version. What the engine does not have yet is absent (a consumer's id and
-  hit shape, #26; tween state, #10): the ticket that adds the value adds the next
+- **The frame report**: a field is a version. What the engine does not have yet is absent (tween state, #10), and
+  so is the consumer's id and hit shape, which HE-26 added to the description and not to the report: the ticket
+  that puts a value in the report adds the next
   `FrameReport.version`, a schema file beside the others, and a reader that still reads the earlier ones, as
   HE-22 did for `grid` (version 2) and HE-24 for `sortBox` (version 3, which version 2 held as `null`):
   `FrameReportCodec.decode(_:version:)` branches where the versions differ, and `ReportSchema.data(version:)`
@@ -1176,8 +1222,9 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   later scene-file version that spells those cases, and until then only catalogue scenes carry them. A receipt
   field is a `Receipt.version`. Retained layers (HE-25) are the open case: their visible tiles are in the
   `DrawList` (`.layerTile(layer:at:)`) and the report refuses a list with one (`layersNotDescribed`) until a
-  version names them (`layer:<n>:<i>,<j>` or a field) and says the layers' culling. Picking (#26) queries `DrawList` and
-  uses the id image as its oracle; the Simulator's draw-list comparison (E-SIM-1) compares `intendedBytes()`. A
+  version names them (`layer:<n>:<i>,<j>` or a field) and says the layers' culling. Picking (HE-26) is the plan's
+  `Picking`, held to the id image as its oracle (E-PICK-1); the harness's `pick` command still answers from the
+  report's draws; the Simulator's draw-list comparison (E-SIM-1) compares `intendedBytes()`. A
   new harness command is a case of `ToolArguments.Command` and of `HarnessTool.perform`, as `vendor` is (HE-35).
 - **The art tier**: a new kit version is a new `KIT_VERSION` and new hashes in `sources.json`, then
   `hearth-harness vendor` against that export, run as `python3 -I scripts/harness.py vendor ...` (the gate's
@@ -1191,5 +1238,6 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   written and mean what an `RGBA8` means today (D18 amendment), and `Fixtures/scene-v1-blend.json` pins that
   rendering (E-SER-4). The harness tool, the viewer and hot reload (D19, D20, D22) open scenes with
   `SceneFile(data:)`. `FrameDescription.tileLayers` (HE-25) is such a field not yet written: version 10 refuses a
-  frame that has it. Its version would write each `SceneTileLayer`'s tiles (by chunk, or as the tile list) and a
+  frame that has it. So is `Quad.hit` and `Sprite.hit` (HE-26): refused on encode at `...quads[n].hit` and
+  `...sprites[n].hit`, never dropped, until a version spells `Hit`. Its version would write each `SceneTileLayer`'s tiles (by chunk, or as the tile list) and a
   frame's layers by name, and read them into a `TileLayer` per name.
