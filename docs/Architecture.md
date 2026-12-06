@@ -39,8 +39,11 @@ Numbered so a review can cite them. Each names where it comes from; an invariant
    `Sendable` frame description (E-API-2). Same inputs, same pixels on one GPU (E-HAR-3).
 3. **Game-agnostic.** No consumer type, name or rule in the engine (D5, lint `agnostic`). The engine never reads a
    kit manifest (D21).
-4. **One GPU boundary.** Metal 3-era API and Apple5 features only, behind one small internal GPU protocol (D4,
-   E-API-3). Capabilities are probed by feature.
+4. **One GPU boundary.** Metal 3-era API and Apple5 features only (D4, E-API-3). The small internal GPU protocol,
+   `GPUBackend`, covers the offscreen submit and nothing else that draws: the on-screen frame path, the page
+   binding and `capture` are the Metal back end's own, and nothing holds the protocol's type, until a ticket that
+   adds a second back end moves them behind it (*Extension points*). What holds today is its input: a `FramePlan`
+   names no graphics API. Capabilities are probed by feature.
 5. **Typed errors, never a crash** (E-HAR-4, lint `crash`).
 6. **Swift 6 strict concurrency, warnings as errors, no dependencies** (E-API-1, lints `concurrency`, `deps`).
    The SDK does not mark Metal protocols `Sendable`; `GPU/MetalHandle` is the one crossing for them (a lock-held
@@ -514,7 +517,12 @@ The engine imports nothing of the harness or the host view. Inside `HearthEngine
   touching texels; nothing else knows the byte format), `TextureRegistry` (internal, pure: entries, accounting, LRU
   by a counter, the published `TextureTable`) and `TextureLibrary` (the concurrency shell: one lock over the
   registry; loads run off the caller's thread).
-- **`GPU/GPUBackend`** (internal protocol, invariant 4) and **`GPU/MetalBackend`**, its only conformer. `warm`
+- **`GPU/GPUBackend`** (internal protocol, invariant 4) and **`GPU/MetalBackend`**, its only conformer. The
+  protocol is `deviceName`, `capabilities`, `counters` and one drawing requirement, `submit(_:target:)`: a plan
+  into a fresh private target, committed, read back by the `SubmittedFrame` it returns. Nothing holds
+  `any GPUBackend`: the offscreen renderer and the frame submitter hold `MetalBackend` and call what the protocol
+  does not have, the shared `encode` (its parameters are a Metal texture, command buffer and buffer) and
+  `capture` (*Extension points*). `warm`
   probes the device (programmable blending by building the single pass's own final stage; never a family name),
   takes the texture limit from the environment (8192 in the Simulator, 16384 elsewhere: Metal has no query and
   allocating past it trips validation) and builds every pipeline of `PipelineKey.precompiled` for the requested
@@ -1097,12 +1105,33 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
 
 ## Extension points
 
-- **A second GPU back end** (Metal 4, D4): a second conformer of `GPUBackend`. `FramePlan` is its input and stays
-  API-free. The Simulator's two-pass path (D18) is not a back end but a `PassLayout` of the Metal one, selected by
-  the probe; #29 proves it equivalent (E-PASS-4). The id pass is not on the protocol: `capture` (HE-27) is a
-  method of `MetalBackend`, and `OffscreenRenderer` holds that type. A second back end gets no id map, and so no
-  observed half of the frame report, until `capture(_:ids:target:)` becomes a requirement of `GPUBackend` and
-  the renderer holds the protocol; the ticket that adds the back end moves it.
+- **A second GPU back end** (Metal 4, D4): more than a second conformer of `GPUBackend`. `FramePlan` is its input
+  and stays API-free; that part holds. The Simulator's two-pass path (D18) is not a back end but a `PassLayout` of
+  the Metal one, selected by the probe; #29 proves it equivalent (E-PASS-4). The protocol
+  (`GPU/GPUBackend.swift:6-14`) covers the offscreen submit, `submit(_:target:)`, beside `deviceName`,
+  `capabilities` and `counters`, and nothing holds `any GPUBackend`: `OffscreenRenderer.swift:25` and
+  `GPU/MetalFrameSubmitter.swift:16` hold `MetalBackend`, and `FrameLoop`'s public initialiser builds both Metal
+  types by name (`Loop/FrameLoop.swift:268-273`). So a conformer alone draws no frame on screen. Off the
+  protocol, as members of the two Metal types:
+  - the **on-screen encode**: every frame on screen goes through `GPU/MetalFrameSubmitter.swift:90`,
+    `backend.encode(_:into:format:commands:instances:)` (`GPU/MetalBackend.swift:360`), whose parameters are an
+    `MTLTexture`, an `MTLCommandBuffer` and an `MTLBuffer`; the submitter makes the command buffer on its own
+    `MTLCommandQueue` and presents a `CAMetalDrawable`;
+  - the **instance ring** (HE-6, HE-72): `MetalFrameSubmitter`'s three `MTLBuffer`s and `instanceBuffer(for:slot:)`
+    (`GPU/MetalFrameSubmitter.swift:32`, `:117`); `FrameSlots`, who holds which slot, is pure and would carry over;
+  - the **page binding**: `encode` casts each slot's page to `MetalPage` and binds its texture
+    (`GPU/MetalBackend.swift:408`), and both holders make their `TextureLibrary` over a `MetalPageBackend` from
+    the back end's `door`. `PageBackend` and `TexturePage` are protocols already; which one a library is made
+    over is not behind `GPUBackend`;
+  - **`capture`** (HE-27, `GPU/MetalBackend.swift:276`): the id pass. A second back end gets no id map, and so no
+    observed half of the frame report, without it.
+
+  The loop's own seam is one level up: `FrameLoop` holds `any FrameSubmitter` (`Loop/FrameLoop.swift:166`,
+  `:229`), a protocol with no Metal type in it, whose one conformer outside the tests is `MetalFrameSubmitter`.
+  The ticket that adds a back end moves the seam: the on-screen encode, the instance buffers, the page backend
+  and `capture(_:ids:target:)` become requirements of `GPUBackend` (in terms of its own target and buffer types,
+  not Metal's), and the submitter and the offscreen renderer get that protocol to hold in place of
+  `MetalBackend`. Nothing is moved before then (HE-108): nobody owns a second back end.
 - **A pipeline**: a `PipelineKey.Stage` and its functions; `precompiled` grows with it, so the warm-up builds it.
 - **Texture loading**: `TextureLibrary` is shared by whatever renders; the frame loop's submitter owns one and the
   host reaches it as `FrameLoop.textures`. The viewer's hot reload (#30) calls `replace`. A reload-on-use policy
