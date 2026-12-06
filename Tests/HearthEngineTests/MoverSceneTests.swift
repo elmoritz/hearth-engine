@@ -190,7 +190,7 @@ import Testing
         #expect(try Self.converter(looks: looks).scenes(of: trace)[1].data == before[1].data)
     }
 
-    @Test func `E-TRACE-2 every converted frame plans and draws each mover`() throws {
+    @Test func `E-TRACE-2 a converted frame plans and draws every mover on each test projection`() throws {
         // 24 movers of two kinds over a 6 x 4 block of cells, two of them on one point.
         var rows = [TraceText.Row]()
         for index in 0..<24 {
