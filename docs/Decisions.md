@@ -97,7 +97,8 @@ height range). The engine derives "behind" only for pairs whose screen rectangle
 topologically; unrelated pairs fall back to (depth key, stable id); bands stay the outermost key. Layers, glow,
 parts and emitters ride with their parent and skip the sort. Sprites without a box keep the plain key. The order
 is cached and re-sorted only when something moves; larger scenes need screen-space bucketing. Cycles are detected,
-broken deterministically and reported; the art fix is slicing (E-RIG-4). Why: no single depth number satisfies
+broken deterministically and reported; the art fix is slicing (E-RIG-4), for a cycle of occlusions among boxes
+that are apart, which is the only kind reported since HE-144 (below). Why: no single depth number satisfies
 E-SORT-3 (worked example in the research file, section 4). Per-pixel depth was rejected for v1 because soft edges
 and glow still need back-to-front blending. Catalogue: E-SORT-3 extended to boxes with heights; deterministic
 cycle handling; a debug view of the sort boxes (E-DBG); a sort-time budget on the floor device (D10).
@@ -130,7 +131,40 @@ development Mac in a release build one frame's sort takes 0.18 ms at the 50th pe
 4. **Seen on the way.** Among the trace's movers the relation holds cycles in 54 of the 90 frames, up to 12
    movers in the cycles of one frame: movers standing in each other intersect, and the rule for intersecting
    boxes (E-SORT-10) is not transitive. The sort breaks them by the keys as E-SORT-8 says and the loop reports
-   each; whether a crowd of movers should be ordered, or reported, differently is not decided here.
+   each; whether a crowd of movers should be ordered, or reported, differently is not decided here. Decided by
+   HE-144, next.
+
+**D14 crowds (HE-144, 2026-12-07): boxes of one size that intersect are ordered by their centres, and only a
+cycle of occlusions is reported.** Chosen by the ticket that built it, under its *Decision* (the direction was
+the implementer's to propose against the *Must pass*: no cycle on the pinned trace); the supervisor's to
+overrule. Measured on the trace's 90 frames, the frames that report a cycle and the most movers in the cycles
+of one frame: 54 and 12 with the rule as it was; 29 and 11 with the first rule below alone, which was the
+ticket's recommendation; 0 and 0 with both (E-SORT-12).
+1. **Boxes of one size that intersect: the depth of the centres alone**, equal centres by the key. One size is
+   the size the sprite gave (`SortBox.max - SortBox.min`), equal as numbers. Among such boxes this is one order,
+   so they cannot ring among themselves. Boxes of two sizes keep E-SORT-10's rule: the stair and the mover on
+   it differ in size, and the stair needs the axes.
+2. **A cycle is reported only when it is a cycle of occlusions**: among pairs of boxes that are apart, where
+   one box hides the other and the order has a right answer. A ring that needs a pair of boxes standing in
+   each other to close is broken by the keys and not reported: neither order of that pair is wrong, the host
+   can fix nothing, and a warning per frame of a crowd says nothing. Breaking it never draws a box before one
+   that hides it, unless the two share a cycle of occlusions.
+3. **Why the first rule is not enough, and no rule for a pair is.** The view has three components on every
+   diamond, and the centre's depth then is not the occlusion order of two boxes of one size that are apart: on
+   the test diamonds a cube one cube behind another along `i` and 0.8 of a cube higher is hidden by it and has
+   the deeper centre. A third standing in both closes a ring (E-SORT-12's constructed case; the trace holds
+   such rings in some of its frames). A function of two boxes and the
+   view, which is what the cache keeps (E-SORT-9), cannot remove these rings: three cubes of one size that
+   touch in a spiral are a cycle of occlusions outright, and near that arrangement one intersecting pair is
+   asked for one order by a chain of occlusions through a third box and for the other order by a chain
+   through two others.
+4. **Not chosen.** A flag on the sprite that opts out of the intersecting rule (the ticket's direction 2): the
+   engine would ask the consumer which sprites are movers, and the rings of point 3 stay. Reporting a cycle
+   when one of its boxes does not intersect another (direction 3 as written): that is every ring left on the
+   trace after rule 1.
+5. **What it costs.** A ring through boxes standing in each other is drawn in an order the keys pick, with no
+   warning: among boxes of two sizes (E-SORT-10's rule can still ring) and in the arrangement of point 3. The
+   slicing fix of D14 is for a reported cycle only; movers that walk through each other need none.
 
 **D15. Batching across textures: a bound texture set with a per-instance slot index.** Up to K textures are bound
 at once and each instance selects its slot, so textures of different size and format (ASTC bases, uncompressed
