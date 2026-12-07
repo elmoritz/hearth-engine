@@ -199,7 +199,7 @@ The engine imports nothing of the harness or the host view. Inside `HearthEngine
   A key without a depth on a sprite without a grid point, or in a frame without a projection, is refused
   (`depthWithoutGrid`). The resolved depth is a `Float` like any other, so ties and duplicates are decided as
   between explicit depths.
-  **The box sort** (HE-24, D14, E-SORT-3, -6..8, -10). `Sprite.box` (`SortBox?`: `min` and `max` grid points
+  **The box sort** (HE-24, D14, E-SORT-3, -6..8, -10, -12). `Sprite.box` (`SortBox?`: `min` and `max` grid points
   relative to `Sprite.grid`, as `rect` is, so a mover moves its grid point and its box goes with it) needs a key
   (`boxWithoutOrder`), a grid point and a frame projection (`boxWithoutGrid`), six finite numbers named
   `box.min.i` to `box.max.h`, and no minimum above its maximum (`boxInverted(axis:)`; equal is a flat box);
@@ -208,22 +208,36 @@ The engine imports nothing of the harness or the host view. Inside `HearthEngine
   the keyed sprites come sorted by the key, so a sprite's place in that list is its rank and a band is a run of
   it. Per band, a pair of boxes is tested only when their screen rectangles (the bounds of the eight corners
   under the frame's projection without its origin, never its camera: a zoom cannot reorder) share area; that is
-  `Result.pairTests`, what the cache below spares and D14's screen-space bucketing would cut. `BoxSort.relation` is
-  the one place "behind" is decided, along `v = (-a, -b, 1)`, the direction `depth(of:)` measures: no relation
+  `Result.pairTests`, what the cache below spares and D14's screen-space bucketing would cut. `BoxSort.judge` is
+  the one place "behind" is decided (`relation` is its answer without the rule that gave it), along `v = (-a, -b, 1)`, the direction `depth(of:)` measures: no relation
   where the silhouettes share no area (two zonotopes of the axes' images: separating axes along the screen normal
   of each axis whose image is not a point, sums of per-axis products, no corners); for separated boxes the first
   axis with a view component that separates them, touching counting as separated (a box stacked on another is in
   front, a flat road under one behind), which for disjoint boxes is the true occlusion (E-SORT-3 holds it to a
-  brute force on 10,000 seeds of every test projection); for boxes that intersect (a mover standing in a stair
-  box, E-SORT-10) each axis with a view component on which one box's centre lies strictly outside the other's
-  range, when they all agree, and otherwise the depth of the centres, equal centres unrelated. Its limit, held by
-  a test: where those axes disagree (a box lower than the centre of the box it stands in, at that box's edge) the
-  centres decide and may draw it behind; the art fix is one box per step. The order is Kahn's algorithm with a
+  brute force on 10,000 seeds of every test projection); for boxes of two sizes that intersect (a mover standing
+  in a stair box, E-SORT-10) each axis with a view component on which one box's centre lies strictly outside the
+  other's range, when they all agree, and otherwise the depth of the centres, equal centres unrelated. Its limit,
+  held by a test: where those axes disagree (a box lower than the centre of the box it stands in, at that box's
+  edge) the centres decide and may draw it behind; the art fix is one box per step. Boxes of one size that
+  intersect (movers walking through each other, E-SORT-12, HE-144) take the depth of their centres alone, which
+  is one order of them all where the axes order three of them in a ring. One size is the size given
+  (`BoxSort.Extent.size`, `SortBox.max - SortBox.min`), equal as numbers: the far corner less the near one of a
+  box where it stands differs in the last bit from place to place. `judge` also says whether the two boxes are
+  apart (the separation decided: the edge is an occlusion) or stand in each other, and the edge
+  (`BoxSort.Edge`) carries it. The order is Kahn's algorithm with a
   heap of ranks: the least key whose predecessors are drawn, so unboxed and unrelated sprites take the key's
-  place and the result does not depend on the order given (E-SORT-6). When nothing is free the band's strongly
-  connected components are found once (Tarjan, an explicit stack), each of two or more sprites is a `SortCycle`
-  (band, its ids ascending and once), and the least rank whose undrawn predecessors are all in its own component
-  is drawn next, its edges from inside ignored: only edges inside a cycle are broken, by the keys (E-SORT-8).
+  place and the result does not depend on the order given (E-SORT-6). When nothing is free the strongly
+  connected components are found once (Tarjan, an explicit stack) of the relation and once of its occlusions
+  alone. Each component of two or more sprites of the occlusions is a `SortCycle` (band, its ids ascending and
+  once) and is reported (E-SORT-8); a ring that needs two boxes standing in each other to close is broken and
+  not reported (E-SORT-12), since neither order of such a pair is wrong and there is nothing for the host to
+  fix. The least rank is drawn next whose undrawn predecessors are all in its own component and each either
+  stands in it or shares a cycle of occlusions with it, those edges ignored: only edges inside a component are
+  broken, by the keys, and an occlusion only inside a cycle of occlusions, so a crowd's ring never draws a box
+  before one that hides it. Where every edge is an occlusion this is the rule HE-24 had. What stays possible
+  and quiet: boxes of two sizes standing in each other in a ring, and three boxes of one size where two are
+  apart and the third stands in both (the pinned trace holds such rings in some frames); no rule for a pair alone
+  removes the second, as `Decisions.md` D14 records.
   Layers, glows and turned parts are walked with their sprite after its place is fixed, so they ride with it and
   add no pair test (E-SORT-7); slices are sprites with their own part and box. The arrays (rectangles, the edges
   in one array reserved from a first counting pass, the adjacency, in-degrees, the heap) are per frame, never
@@ -232,11 +246,12 @@ The engine imports nothing of the harness or the host view. Inside `HearthEngine
   a `BoxSort.Cache` (internal, a final class), and `MetalFrameSubmitter` holds one for the frames on screen
   (`FramePlan.init(sortCache:)`; the offscreen renderer and `DrawList` hand none). The cache is the frame last
   sorted through it: the view (the projection's vectors without its origin, so a pan keeps it), the keyed
-  sprites in key order with their boxes where they stand, the relation's edges by rank, the order and the
-  cycles. The same view and the same keyed sprites again (key, index and box of each) are the kept order and
+  sprites in key order with their boxes where they stand, the relation's edges by rank (each with whether it
+  is an occlusion), the order and the cycles. The same view and the same keyed sprites again (key, index and box of each) are the kept order and
   cycles: no pair test, no topological pass. Otherwise one merge of the two key-ordered lists finds each boxed
   sprite's kept entry by its whole key, which is unique in a frame (`duplicateOrder`), so there is no table and
-  no hash; a box that stands exactly where it stood keeps its edges to every other such box, and every other
+  no hash; a box that stands exactly where it stood, with the size it was given, keeps its edges to every other
+  such box, and every other
   boxed sprite (new, moved, resized, re-keyed, in another band) is `Result.resorted`: tested against every box
   of its band, a pair of two of them once, so a frame costs the moved boxes times the band, not the band
   squared. Kahn's pass then runs over kept and new edges alike. **The cache changes what a sort costs, never
@@ -251,8 +266,8 @@ The engine imports nothing of the harness or the host view. Inside `HearthEngine
   the overlaps counted, so a step allocates the same whether its box meets many boxes or none. **Measured**
   (E-SORT-11): on the pinned peak-wave trace every mover moves on every tick, so the cache spares it nothing
   and each frame is a full sort of up to 220 boxes; the numbers and what they decide about bucketing are in
-  `Decisions.md` D14. On that trace the relation among movers standing in each other holds cycles in 54 of 90
-  frames (the rule for intersecting boxes is not transitive), which the loop reports as it does any cycle.
+  `Decisions.md` D14. On that trace the sort reports no cycle (E-SORT-12, HE-144; before it 54 of 90 frames
+  did): the movers are of one size, and the rings left in some frames are no cycles of occlusions.
 - **`SpriteRig.swift`** (HE-6): `SpriteRig`, a layered character as a value that writes a `Sprite`: sheets of one
   grid (`columns`, `rows`), back to front, all showing the rig's one `column` (the frame) and `row` (the facing),
   so that they agree is true by construction (E-RIG-1). A layer is a sheet, a kind and its own alpha (the
@@ -1181,7 +1196,10 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   boxed sprites follow the box sort's relation (HE-24), and a sprite's layers stay contiguous (E-SORT-7). An
   emitter (#10) or any other child of a sprite is a layer of it, or rides with it after its place is fixed: it
   is never a node of the sort. A sprite too large for one box (a fence around a yard) is slices, each a sprite
-  with its own part and box (E-RIG-4), and the cure for a reported cycle.
+  with its own part and box (E-RIG-4), and the cure for a reported cycle: a reported cycle is one of occlusions
+  among boxes that are apart (E-SORT-8), which smaller boxes open. Boxes that walk through each other are not
+  sliced and need no cure: of one size they are ordered by their centres, and a ring they close is not
+  reported (E-SORT-12).
 - **Tiles** (HE-7): where a tile is drawn is `FramePlan.corners(of:on:)` and nowhere else, and what its layers
   output is `FramePlan.shading(of:)`. A retained layer (HE-25) gives the pixels of the same tiles submitted
   loose (E-LAYER-1) because its visible tiles are places of the one tile walk, through those two; culling hands

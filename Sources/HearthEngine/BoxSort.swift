@@ -1,4 +1,4 @@
-/// The box sort of D14 (E-SORT-3, -6, -7, -8, -10): within a band, a sprite with a sort box is drawn after every
+/// The box sort of D14 (E-SORT-3, -6, -7, -8, -10, -12): within a band, a sprite with a sort box is drawn after every
 /// boxed sprite its box is in front of, and the key orders everything else. Pure: plain values in, an order
 /// out; no clock, no GPU. The one state across frames is the caller's `Cache` (E-SORT-9), which changes what a
 /// sort costs and not what it returns.
@@ -9,14 +9,18 @@
 /// 1. **Broad phase.** A pair of boxes is tested only when their screen rectangles overlap with area (touching
 ///    is not overlapping): the bounds of each box's eight corners under the frame's projection, never its
 ///    camera, so a zoom or a pan cannot reorder. Each such pair is one of `Result.pairTests`.
-/// 2. **The relation** (`relation(_:_:view:)`), the one place "behind" is decided.
+/// 2. **The relation** (`judge(_:_:view:)`), the one place "behind" is decided. A related pair is an
+///    occlusion when its boxes are apart, and the rule's choice when they stand in each other.
 /// 3. **Topological order** (Kahn's algorithm): at every step the smallest rank whose predecessors are all
 ///    drawn, so the order depends on the boxes and the keys and never on the order given (E-SORT-6), and a
 ///    band without a relation is in key order (E-SORT-1).
-/// 4. **Cycles** (E-SORT-8): when no sprite is free, the band's strongly connected components are found, every
-///    one of two or more sprites is reported as a `SortCycle`, and the smallest rank left whose undrawn
-///    predecessors are all in its own component is drawn next, its edges from inside the component ignored.
-///    Only edges inside a cycle are broken, the choice is the keys', and every step draws a sprite.
+/// 4. **Rings** (E-SORT-8, E-SORT-12): when no sprite is free, the strongly connected components are found
+///    twice, of the relation and of its occlusions alone. Every component of two or more sprites of the
+///    second kind is a cycle of occlusions and is reported as a `SortCycle`; a ring that needs two boxes
+///    standing in each other to close is not. The smallest rank left is drawn next whose undrawn
+///    predecessors are all in its own component and each either stands in it or shares a cycle of occlusions
+///    with it; its edges from those are ignored. So only edges inside a component are broken, an occlusion
+///    only inside a cycle of occlusions, the choice is the keys', and every step draws a sprite.
 ///
 /// Layers, glows and turned parts of a sprite are walked with it after its place is fixed: only sprites are
 /// nodes, so they ride with their parent and add no pair test (E-SORT-7).
@@ -25,7 +29,8 @@ enum BoxSort {
     /// many pairs it related.
     struct Result: Equatable {
         var order: [Int] = []
-        /// Ordered by band, then by ids.
+        /// The cycles of occlusions (E-SORT-8; a ring through boxes standing in each other is none, E-SORT-12),
+        /// ordered by band, then by ids.
         var cycles: [SortCycle] = []
         /// The pairs of boxes whose screen rectangles overlap, each of which the relation was asked about in
         /// this frame: every such pair without a cache, with one only the pairs a re-sorted box is in.
@@ -36,9 +41,9 @@ enum BoxSort {
     }
 
     /// What the sort keeps of the frame it last ordered (E-SORT-9), so that the next frame asks the relation
-    /// only about boxes that moved. It changes what a sort costs and never what it returns: an edge is a
-    /// function of two boxes where they stand and of the view, and it is kept only while all three are equal,
-    /// so a cache of any earlier frame, drawn or refused, gives the order and the cycles of the sort without one.
+    /// only about boxes that moved. It changes what a sort costs and never what it returns: an edge, and
+    /// whether it is an occlusion, is a function of two boxes (where they stand and the size each was given)
+    /// and of the view, and it is kept only while all three are equal, so a cache of any earlier frame, drawn or refused, gives the order and the cycles of the sort without one.
     ///
     /// A sprite is found again by its whole key. A key is unique in a frame (`SpriteFault.duplicateOrder`) and
     /// both frames' keyed sprites are in key order, so one merge finds every pair of entries, with no table and
@@ -48,8 +53,8 @@ enum BoxSort {
         private(set) var view: View?
         /// The kept frame's keyed sprites in key order: a sprite's place here is its rank.
         private(set) var keyed: [SpriteOrder.Keyed] = []
-        /// The relation between the kept frame's boxes, by rank: `from` is drawn before `to`.
-        private(set) var edges: [(from: Int, to: Int)] = []
+        /// The relation between the kept frame's boxes, by rank.
+        private(set) var edges: [Edge] = []
         /// The kept frame's keyed sprites in draw order, as indices into its sprites.
         private(set) var order: [Int] = []
         private(set) var cycles: [SortCycle] = []
@@ -91,15 +96,15 @@ enum BoxSort {
 
         /// Appends to `edges` the kept edges between two boxes that stand, by the ranks `now` (of `standing`)
         /// gives them. At most as many as the cache holds: the caller reserves that many and the new ones at once.
-        func carry(_ now: [Int], into edges: inout [(from: Int, to: Int)]) {
+        func carry(_ now: [Int], into edges: inout [Edge]) {
             for edge in self.edges {
                 let (from, to) = (now[edge.from], now[edge.to])
-                if from >= 0, to >= 0 { edges.append((from, to)) }
+                if from >= 0, to >= 0 { edges.append((from, to, edge.apart)) }
             }
         }
 
         /// Keeps a sorted frame: its view, its keyed sprites, the edges between them and what the sort found.
-        func keep(_ keyed: [SpriteOrder.Keyed], view: View, edges: [(from: Int, to: Int)], order: [Int], cycles: [SortCycle]) {
+        func keep(_ keyed: [SpriteOrder.Keyed], view: View, edges: [Edge], order: [Int], cycles: [SortCycle]) {
             self.view = view
             self.keyed = keyed
             self.edges = edges
@@ -107,6 +112,10 @@ enum BoxSort {
             self.cycles = cycles
         }
     }
+
+    /// One related pair, by rank: `from` is drawn before `to`. `apart` as `judge` gives it: the two boxes are
+    /// separated and the edge is an occlusion; otherwise they stand in each other.
+    typealias Edge = (from: Int, to: Int, apart: Bool)
 
     /// Where the first box of a pair is drawn against the second.
     enum Relation: Hashable {
@@ -122,17 +131,24 @@ enum BoxSort {
     struct Extent: Equatable {
         var min: SIMD3<Double>
         var max: SIMD3<Double>
+        /// The box's size as it was given, before it was moved to where it stands: two sprites that carry one
+        /// `SortBox` have one size to the last bit wherever they stand, which `max - min` of two places is not.
+        /// It is what "boxes of one size" means in the relation (E-SORT-12).
+        var size: SIMD3<Double>
 
         init(min: SIMD3<Double>, max: SIMD3<Double>) {
             self.min = min
             self.max = max
+            size = max - min
         }
 
         /// `box` moved to the grid point it is relative to.
         init(_ box: SortBox, at point: GridPoint) {
             let at = SIMD3(point.i, point.j, point.h)
-            min = at + SIMD3(box.min.i, box.min.j, box.min.h)
-            max = at + SIMD3(box.max.i, box.max.j, box.max.h)
+            let (low, high) = (SIMD3(box.min.i, box.min.j, box.min.h), SIMD3(box.max.i, box.max.j, box.max.h))
+            min = at + low
+            max = at + high
+            size = high - low
         }
 
         var centre: SIMD3<Double> { (min + max) / 2 }
@@ -181,29 +197,41 @@ enum BoxSort {
     ///   disjoint convex boxes whose silhouettes overlap every such axis agrees, and an axis seen edge-on cannot
     ///   separate overlapping silhouettes: this is the true occlusion. Touching counts as separated, so a box
     ///   stacked on another is in front of it and a flat road under a box behind it.
-    /// - **Intersecting boxes** (E-SORT-10: a mover standing on a stair box is inside its bounds). Per axis
-    ///   with a view component, `a` comes first along it when its centre lies strictly below `b`'s range or
-    ///   `b`'s centre strictly above `a`'s; when every axis that so decides agrees, it decides. Otherwise, or
-    ///   when none decides, the box whose centre is deeper along the view is in front, and equal centres are
-    ///   unrelated. The limit: where the axes disagree (a box lower than the centre of the box it stands in,
-    ///   at that box's edge) the centres decide and may draw it behind.
+    /// - **Intersecting boxes of two sizes** (E-SORT-10: a mover standing on a stair box is inside its bounds).
+    ///   Per axis with a view component, `a` comes first along it when its centre lies strictly below `b`'s
+    ///   range or `b`'s centre strictly above `a`'s; when every axis that so decides agrees, it decides.
+    ///   Otherwise, or when none decides, the box whose centre is deeper along the view is in front, and equal
+    ///   centres are unrelated. The limit: where the axes disagree (a box lower than the centre of the box it
+    ///   stands in, at that box's edge) the centres decide and may draw it behind.
+    /// - **Intersecting boxes of one size** (E-SORT-12: movers walking through each other; `Extent.size`,
+    ///   equal as numbers). The depth of the centres alone, equal centres unrelated: one order of all such
+    ///   boxes, where the axes order three of them in a ring.
     static func relation(_ a: Extent, _ b: Extent, view: View) -> Relation {
+        judge(a, b, view: view).relation
+    }
+
+    /// `relation(_:_:view:)` and which of its rules gave it: `apart` when the two boxes are separated on an
+    /// axis, so the relation is the occlusion of one by the other, and not when they stand in each other,
+    /// where it is the rule's choice (E-SORT-12). A pure function of the two boxes and the view, which is
+    /// what lets the cache keep an edge (E-SORT-9).
+    static func judge(_ a: Extent, _ b: Extent, view: View) -> (relation: Relation, apart: Bool) {
         for normal in view.normals {
             let (aLow, aHigh) = a.interval(along: normal)
             let (bLow, bHigh) = b.interval(along: normal)
-            guard aHigh > bLow, bHigh > aLow else { return .none }
+            guard aHigh > bLow, bHigh > aLow else { return (.none, false) }
         }
         let toward = view.direction
         for axis in 0..<3 where toward[axis] != 0 {
             let aFirst = a.max[axis] <= b.min[axis]
             let bFirst = b.max[axis] <= a.min[axis]
             guard aFirst != bFirst else { continue }
-            return aFirst == (toward[axis] > 0) ? .behind : .inFront
+            return (aFirst == (toward[axis] > 0) ? .behind : .inFront, true)
         }
         let (ca, cb) = (a.centre, b.centre)
         var decided: Relation?
         var split = false
-        for axis in 0..<3 where toward[axis] != 0 {
+        // Boxes of one size take no axis: the depth of their centres alone is one order of them all.
+        for axis in 0..<3 where toward[axis] != 0 && a.size != b.size {
             let aFirst = ca[axis] < b.min[axis] || cb[axis] > a.max[axis]
             let bFirst = cb[axis] < a.min[axis] || ca[axis] > b.max[axis]
             guard aFirst != bFirst else { continue }
@@ -211,9 +239,9 @@ enum BoxSort {
             if let decided, decided != says { split = true }
             decided = says
         }
-        if let decided, !split { return decided }
+        if let decided, !split { return (decided, false) }
         let (da, db) = ((toward * ca).sum(), (toward * cb).sum())
-        return da < db ? .behind : da > db ? .inFront : .none
+        return (da < db ? .behind : da > db ? .inFront : .none, false)
     }
 
     /// A box's screen rectangle: x and y intervals of its corners, without the projection's origin.
@@ -308,7 +336,7 @@ enum BoxSort {
         // The edges kept between boxes that stand, then the new ones, in one array reserved once for both: the
         // kept ones by their count in the cache, which is at least the count carried. Reserved in two steps
         // the array was allocated twice wherever the first left no room for the second.
-        var edges = [(from: Int, to: Int)]()
+        var edges = [Edge]()
         if let cache, let standing {
             edges.reserveCapacity(cache.edges.count + pairs)
             cache.carry(standing, into: &edges)
@@ -316,9 +344,10 @@ enum BoxSort {
             edges.reserveCapacity(pairs)
         }
         eachOverlap { first, a, second, b in
-            switch relation(a, b, view: view) {
-            case .behind: edges.append((first, second))
-            case .inFront: edges.append((second, first))
+            let (relation, apart) = judge(a, b, view: view)
+            switch relation {
+            case .behind: edges.append((first, second, apart))
+            case .inFront: edges.append((second, first, apart))
             case .none: break
             }
         }
@@ -327,9 +356,18 @@ enum BoxSort {
         for edge in edges { indegree[edge.to] += 1 }
         var drawn = [Bool](repeating: false, count: count)
         var heap = RankHeap(capacity: count)
-        // Found at the first stall, for the whole graph: a component never spans two bands.
+        // Found at the first stall, for the whole graph (a component never spans two bands): the strongly
+        // connected components of the relation, those of its occlusions alone (the edges between boxes that
+        // are apart), and per rank the undrawn predecessors that stay before it whatever is broken (`owed`).
         var component = [Int]()
-        var outside = [Int]()
+        var occlusion = [Int]()
+        var owed = [Int]()
+        // An edge that is never broken: it leaves its component, or it is an occlusion that is in no cycle of
+        // occlusions. What may give way is an edge between two boxes standing in each other, inside a
+        // component, and an occlusion inside a cycle of occlusions.
+        func holds(_ from: Int, _ to: Int, _ apart: Bool) -> Bool {
+            component[from] != component[to] || (apart && occlusion[from] != occlusion[to])
+        }
         for band in bands {
             for rank in band where indegree[rank] == 0 { heap.push(rank) }
             var left = band.count
@@ -337,14 +375,18 @@ enum BoxSort {
                 if heap.isEmpty {
                     if component.isEmpty {
                         component = graph.components()
-                        outside = [Int](repeating: 0, count: count)
-                        for edge in edges where !drawn[edge.from] && component[edge.from] != component[edge.to] {
-                            outside[edge.to] += 1
+                        occlusion = Graph(count: count, edges: edges.filter { $0.apart }).components()
+                        owed = [Int](repeating: 0, count: count)
+                        for edge in edges where !drawn[edge.from] && holds(edge.from, edge.to, edge.apart) {
+                            owed[edge.to] += 1
                         }
-                        result.cycles = cycles(of: component, keyed)
+                        // What is reported is a cycle of occlusions (E-SORT-8), never a ring that needs two
+                        // boxes standing in each other to close (E-SORT-12).
+                        result.cycles = cycles(of: occlusion, keyed)
                     }
-                    // A source of the components left: its undrawn predecessors are all in its own cycle.
-                    for rank in band where !drawn[rank] && outside[rank] == 0 {
+                    // The least rank left that owes nothing: every undrawn predecessor of it is in its own
+                    // component and either stands in it or shares a cycle of occlusions with it.
+                    for rank in band where !drawn[rank] && owed[rank] == 0 {
                         heap.push(rank)
                         break
                     }
@@ -353,9 +395,9 @@ enum BoxSort {
                 drawn[rank] = true
                 left -= 1
                 result.order.append(keyed[rank].index)
-                for next in graph.successors(of: rank) {
+                for (next, apart) in graph.successors(of: rank) {
                     indegree[next] -= 1
-                    if !component.isEmpty, component[next] != component[rank] { outside[next] -= 1 }
+                    if !component.isEmpty, holds(rank, next, apart) { owed[next] -= 1 }
                     if indegree[next] == 0, !drawn[next] { heap.push(next) }
                 }
             }
@@ -378,23 +420,24 @@ enum BoxSort {
     /// The relation as a directed graph over ranks: each node's successors in one array.
     struct Graph {
         let offsets: [Int]
-        let targets: [Int]
+        /// Each edge's end and whether its two boxes are apart (`Edge.apart`).
+        let targets: [(node: Int, apart: Bool)]
 
-        init(count: Int, edges: [(from: Int, to: Int)]) {
+        init(count: Int, edges: [Edge]) {
             var offsets = [Int](repeating: 0, count: count + 1)
             for edge in edges { offsets[edge.from + 1] += 1 }
             for node in 0..<count { offsets[node + 1] += offsets[node] }
             var cursor = offsets
-            var targets = [Int](repeating: 0, count: edges.count)
+            var targets = [(node: Int, apart: Bool)](repeating: (0, false), count: edges.count)
             for edge in edges {
-                targets[cursor[edge.from]] = edge.to
+                targets[cursor[edge.from]] = (edge.to, edge.apart)
                 cursor[edge.from] += 1
             }
             self.offsets = offsets
             self.targets = targets
         }
 
-        func successors(of node: Int) -> ArraySlice<Int> {
+        func successors(of node: Int) -> ArraySlice<(node: Int, apart: Bool)> {
             targets[offsets[node]..<offsets[node + 1]]
         }
 
@@ -423,7 +466,7 @@ enum BoxSort {
                 while let (node, edge) = calls.last {
                     if edge < offsets[node + 1] {
                         calls[calls.count - 1].edge += 1
-                        let target = targets[edge]
+                        let target = targets[edge].node
                         if index[target] < 0 {
                             visit(target)
                         } else if onStack[target] {

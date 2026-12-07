@@ -349,6 +349,126 @@ struct BoxSortCrowdTests {
         #expect(try SpriteOrder.sorted(of: twins, projection: grid).order == [1, 0])
     }
 
+    @Test func `E-SORT-12 one size is the size given to the last bit`() throws {
+        // The trace's mover, a third of a tile wide and half a level tall, at places that are no binary fractions.
+        let box = SortBox(min: GridPoint(i: -1.0 / 6, j: -1.0 / 6, h: 0), max: GridPoint(i: 1.0 / 6, j: 1.0 / 6, h: 0.5))
+        let given = SIMD3(1.0 / 6 - -1.0 / 6, 1.0 / 6 - -1.0 / 6, 0.5)
+        let view = BoxSort.View(try Self.diamond.engine())
+        var differing = 0
+        for step in 0..<100 {
+            let point = GridPoint(i: Double(step) * 0.37, j: Double(step) / 7, h: Double(step % 5) / 3)
+            let a = BoxSort.Extent(box, at: point)
+            #expect(a.size == given, "step \(step)")
+            #expect(a.min == SIMD3(point.i + -1.0 / 6, point.j + -1.0 / 6, point.h) && a.max == SIMD3(point.i + 1.0 / 6, point.j + 1.0 / 6, point.h + 0.5))
+            // A second mover standing in the first, 0.2 along j and 0.2 lower: the axis says the first is behind
+            // (the rule of two sizes), the centres that it is in front, and one size takes the centres.
+            let b = BoxSort.Extent(box, at: GridPoint(i: point.i, j: point.j + 0.2, h: point.h - 0.2))
+            #expect(Self.ruleOfMain(a, b, view: view) == .behind, "step \(step)")
+            #expect(BoxSort.relation(a, b, view: view) == .inFront && BoxSort.relation(b, a, view: view) == .behind, "step \(step)")
+            // Where they stand, the far corner less the near one is not one number for the two.
+            if a.max - a.min != b.max - b.min { differing += 1 }
+        }
+        #expect(differing > 10, "\(differing) pairs whose sizes differ where they stand")
+        // A box given by its corners has their difference for a size, a flat one 0.
+        let corners = BoxSort.Extent(min: SIMD3(1, 2, 3), max: SIMD3(1.5, 4, 3))
+        #expect(corners.size == SIMD3(0.5, 2, 0))
+        // The size is part of what a box is: the same corners with another size given are another box.
+        var other = corners
+        other.size.x = 0.75
+        #expect(other != corners && other.min == corners.min && other.max == corners.max)
+    }
+
+    @Test func `E-SORT-12 apart is exactly separated`() throws {
+        let view = BoxSort.View(try Self.diamond.engine())
+        func mirrored(_ relation: BoxSort.Relation) -> BoxSort.Relation {
+            relation == .behind ? .inFront : relation == .inFront ? .behind : .none
+        }
+        // The ring's first two: touching along i, the nearer 0.8 lower. Apart, and the separation decides.
+        let (a, b) = (BoxSortTests.extent(Self.ring[0]), BoxSortTests.extent(Self.ring[1]))
+        #expect(BoxSort.judge(a, b, view: view) == (.behind, true))
+        #expect(BoxSort.judge(b, a, view: view) == (.inFront, true))
+        // A hundredth into each other: not apart, and the centres decide the other way.
+        let into = BoxSortTests.extent(Self.moved(Self.ring[1], by: [-1, 0, 0]))
+        #expect(BoxSort.judge(a, into, view: view) == (.inFront, false))
+        #expect(BoxSort.judge(into, a, view: view) == (.behind, false))
+        // A hundredth clear of each other: apart as when touching.
+        #expect(BoxSort.judge(a, BoxSortTests.extent(Self.moved(Self.ring[1], by: [1, 0, 0])), view: view) == (.behind, true))
+        // Unrelated boxes are not apart in this sense: there is no edge to call an occlusion.
+        #expect(BoxSort.judge(a, BoxSortTests.extent(Self.moved(Self.ring[1], by: [900, 0, 0])), view: view) == (.none, false))
+        #expect(BoxSort.judge(a, a, view: view) == (.none, false))
+        // Seeded pairs in quarter tiles, half of them of one size, on every test projection.
+        var random = SplitMix64(seed: 0xA9A7)
+        for projection in Projection.corpus {
+            let view = BoxSort.View(try projection.engine())
+            var (apart, standing, oneSize) = (0, 0, 0)
+            for _ in 0..<1000 {
+                func box(_ size: [Int]) -> Box {
+                    let low = (0..<3).map { _ in Int.random(in: 0...5, using: &random) * 25 }
+                    return Box(min: low, max: (0..<3).map { low[$0] + size[$0] })
+                }
+                func size() -> [Int] { (0..<3).map { _ in Int.random(in: 1...6, using: &random) * 25 } }
+                let first = size()
+                let (one, two) = (box(first), box(Bool.random(using: &random) ? first : size()))
+                let (x, y) = (BoxSortTests.extent(one), BoxSortTests.extent(two))
+                let found = BoxSort.judge(x, y, view: view)
+                #expect(BoxSort.relation(x, y, view: view) == found.relation)
+                #expect(BoxSort.judge(y, x, view: view) == (mirrored(found.relation), found.apart), "\(projection): \(one) \(two)")
+                #expect(found.apart == (found.relation != .none && !one.intersects(two)), "\(projection): \(one) \(two)")
+                if found.apart { apart += 1 } else if found.relation != .none { standing += 1 }
+                if found.relation != .none, x.size == y.size, !found.apart {
+                    // Of one size and standing in each other: the centres, whatever the axes say.
+                    let (da, db) = (Self.depth(one, projection), Self.depth(two, projection))
+                    let expected: BoxSort.Relation = da < db ? .behind : .inFront
+                    #expect(found.relation == expected && da != db, "\(projection): \(one) \(two)")
+                    oneSize += 1
+                }
+            }
+            #expect(apart > 100 && standing > 100 && oneSize > 30, "\(projection): \(apart) apart, \(standing) standing, \(oneSize) of one size")
+        }
+    }
+
+    @Test func `E-SORT-12 a ring kept in a cache keeps which of its pairs are apart`() throws {
+        let grid = try Self.diamond.engine()
+        let cache = BoxSort.Cache()
+        var held: BoxSortCacheTests.Held?
+        // Keyed B, A, C: were the kept edge from A to B no occlusion, B would be drawn first.
+        let ring = Self.ringSprites()
+        for step in 0..<4 {
+            // A fourth box, keyed first, steps far from the ring: the ring's three edges are kept, not asked again.
+            let far = BoxSortTests.sprite(9, Self.moved(Self.cube, by: [1500 + step * 100, 1500, 0]), Self.key(-5, 9))
+            let sprites = ring + [far]
+            let result = try BoxSortCacheTests.check(sprites, on: grid, through: cache, after: &held, "step \(step)")
+            #expect(result.cycles.isEmpty && BoxSortTests.ids(result.order, sprites) == [9, 1, 2, 3], "step \(step)")
+            #expect(result.resorted == (step == 0 ? 4 : 1) && result.pairTests == (step == 0 ? 3 : 0), "step \(step)")
+            let occlusions = cache.edges.filter { $0.apart }
+            #expect(cache.edges.count == 3 && occlusions.count == 1, "step \(step)")
+            #expect(occlusions.first.map { [cache.keyed[$0.from].key.id, cache.keyed[$0.to].key.id] } == [1, 2], "step \(step)")
+        }
+    }
+
+    @Test func `E-SORT-9 a box given another size at the same place is sorted again`() throws {
+        let view = BoxSort.View(try Self.diamond.engine())
+        var keyed: [SpriteOrder.Keyed] = [
+            (Self.key(0, 1), 0, BoxSort.Extent(min: SIMD3(0, 0, 0), max: SIMD3(1, 1, 1))),
+            (Self.key(1, 2), 1, BoxSort.Extent(min: SIMD3(0.5, 0, 0), max: SIMD3(1.5, 1, 1))),
+        ]
+        let cache = BoxSort.Cache()
+        func sort() -> BoxSort.Result {
+            var result = BoxSort.Result()
+            BoxSort.order(keyed, view: view, cache: cache, into: &result)
+            return result
+        }
+        let first = sort()
+        #expect(first.order == [0, 1] && first.resorted == 2 && first.pairTests == 1)
+        let second = sort()
+        #expect(second.order == [0, 1] && second.resorted == 0 && second.pairTests == 0)
+        // The same corners, another size given: which rule orders the pair may have changed, so it is asked again.
+        keyed[1].box?.size.x = 0.75
+        let third = sort()
+        #expect(third.order == [0, 1] && third.resorted == 1 && third.pairTests == 1)
+        #expect(sort().resorted == 0)
+    }
+
     @Test func `E-SORT-12 a crowd of two, of one and of none`() throws {
         for projection in Projection.corpus {
             let grid = try projection.engine()
