@@ -1,8 +1,8 @@
 import Foundation
 
-/// The one GPU boundary (invariant 4, Decisions D4). Everything above it is plain Swift values; everything
-/// below it is one graphics API. A Metal 4 back end would be a second conformer. Textures cross it as
-/// `PageBackend` and `TexturePage`.
+/// The GPU boundary as far as it goes (invariant 4, Decisions D4): it covers the offscreen `submit(_:target:)`.
+/// The on-screen encode, the instance ring, the page binding and `capture` are members of `MetalBackend` and
+/// `MetalFrameSubmitter`; `docs/Architecture.md` *Extension points* says what a second back end moves behind it.
 protocol GPUBackend: AnyObject {
     var deviceName: String { get }
     /// What the device offers after restrictions; it decides the pass layout and the texture limit.
