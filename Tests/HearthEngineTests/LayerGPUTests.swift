@@ -109,8 +109,9 @@ import Testing
 
     @MainActor
     @Test(.requiresGPU) func `E-LAYER-3 an edit while a frame is in flight does not change it`() async throws {
-        for restrictions in [GPURestrictions.none, .floor] {
+        for (restrictions, passCount) in bothPassLayouts {
             let rig = try await RingGPUTests.Rig(restrictions: restrictions)
+            defer { #expect(rig.submitter.backend.counters.renderPasses == passCount, "\(restrictions)") }
             let projection = try GridProjection.orthogonal(cell: 8)
             let layer = TileLayer(bounds: GridBounds(i: 0...4, j: 0...3))
             try layer.edit(setting: Self.ringTiles(1))

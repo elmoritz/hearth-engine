@@ -89,9 +89,9 @@ import Testing
             return RGBA8(e(m(c.r)), e(m(c.g)), e(m(c.b) + (1 - a)), 255)
         }
         var images = [PixelImage]()
-        for (restrictions, layout) in [(GPURestrictions.none, PassLayout.singlePass), (.floor, .twoPass)] {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.renderer(restrictions: restrictions)
-            #expect(renderer.capabilities.passLayout == layout)
+            #expect(renderer.capabilities.passLayout.passes.count == passCount, "\(restrictions)")
             _ = try await renderer.textures.load("straight", from: Self.source(straight, .straight))
             _ = try await renderer.textures.load("srgb", from: try Self.ramp(.sRGB))
             let frame = FrameDescription(clearColor: .black, quads: [
@@ -100,6 +100,7 @@ import Testing
                 Quad(x: 0, y: 0, width: 16, height: 16, texture: "straight", blend: .premultipliedOver),
             ])
             let image = try renderer.render(frame, target: RenderTarget(width: 256, height: 17))
+            #expect(renderer.counters.renderPasses == passCount, "\(restrictions)")
             let blended = try TextureFixtures.image(width: 16, height: 16) { x, y in image[x, y] ?? .clear }
             #expect(try Self.nearExact(blended, expected))
             let ramp = try TextureFixtures.image(width: 256, height: 1) { x, _ in image[x, 16] ?? .clear }
@@ -570,8 +571,9 @@ import Testing
     // MARK: E-TEX-7, E-TEX-9
 
     @Test(.requiresGPU) func `E-TEX-7 every texture the engine created passes the audit`() async throws {
-        for restrictions in [GPURestrictions.none, .floor] {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.renderer(restrictions: restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             let layout = renderer.capabilities.passLayout
             for scene in try HarnessScene.catalogue() {
                 try scene.load(into: renderer)

@@ -8,7 +8,6 @@ import Testing
 /// pass layouts give the analytic pixels.
 @Suite struct PipelineTests {
     static let clear = RGBA8(17, 34, 51)
-    static let layouts: [(GPURestrictions, PassLayout)] = [(.none, .singlePass), (.floor, .twoPass)]
 
     static func device() throws -> MTLDevice {
         try #require(HarnessGPU.current.device)
@@ -44,9 +43,11 @@ import Testing
     // MARK: E-PSO-1
 
     @Test(.requiresGPU) func `E-PSO-1 no pipeline is created after warm-up across a feature tour`() async throws {
-        for (restrictions, layout) in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await HarnessGPU.makeRenderer(restrictions: restrictions)
-            #expect(renderer.capabilities.passLayout == layout)
+            let layout = renderer.capabilities.passLayout
+            #expect(layout.passes.count == passCount)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             let warmed = renderer.counters.pipelinesCreated
             #expect(warmed == PipelineKey.precompiled(layout: layout).count)
             for scene in try HarnessScene.catalogue() {
@@ -115,8 +116,11 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-PSO-2 the warmed set equals the precompiled set`() async throws {
-        for (restrictions, layout) in Self.layouts {
+        // lint:allow pass-count - no frame is rendered; the layout the backend chose is held to the count instead
+        for (restrictions, passCount) in bothPassLayouts {
             let backend = try await Self.backend(restrictions: restrictions)
+            let layout = backend.passLayout
+            #expect(layout.passes.count == passCount, "\(restrictions)")
             #expect(backend.pipelineKeys == Set(PipelineKey.precompiled(layout: layout)))
         }
     }
@@ -155,8 +159,11 @@ import Testing
     }
 
     @Test(.requiresGPU) func `Perf E-PSO-2 pipelines warmed`() async throws {
-        for (restrictions, layout) in Self.layouts {
+        // lint:allow pass-count - no frame is rendered; the layout the renderer chose is held to the count instead
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await HarnessGPU.makeRenderer(restrictions: restrictions)
+            let layout = renderer.capabilities.passLayout
+            #expect(layout.passes.count == passCount, "\(restrictions)")
             print("PERF pso.warm.\(layout) \(renderer.counters.pipelinesCreated) pipelines count")
             #expect(renderer.counters.pipelinesCreated == PipelineKey.precompiled(layout: layout).count)
         }
@@ -166,8 +173,10 @@ import Testing
 
     @MainActor
     @Test(.requiresGPU) func `E-PSO-3 every pipeline is built off the main thread`() async throws {
-        for (restrictions, _) in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await HarnessGPU.makeRenderer(restrictions: restrictions)
+            // No frame is rendered here (the pass count read below is 0): the layout chosen is held to the count.
+            #expect(renderer.capabilities.passLayout.passes.count == passCount, "\(restrictions)")
             #expect(renderer.counters.pipelinesCreatedOnMainThread == 0)
             #expect(renderer.counters.pipelinesCreated == renderer.backend.builds.count)
             #expect(renderer.backend.builds.allSatisfy { !$0.onMainThread })
@@ -180,7 +189,8 @@ import Testing
         let broken: FunctionTable = { key in
             key.stage == .textured && key.blend == .opaque ? (key.functions.vertex, "no_such_fragment") : key.functions
         }
-        for (restrictions, _) in Self.layouts {
+        // lint:allow pass-count - the init fails on both layouts, so there is no backend to count a pass of
+        for (restrictions, _) in bothPassLayouts {
             let text = await Self.gpuFailureText { _ = try await Self.backend(restrictions: restrictions, functions: broken) }
             #expect(text == "no_such_fragment: the device returned nothing")
         }
@@ -221,10 +231,12 @@ import Testing
 
     @Test(.requiresGPU) func `E-PSO-1 a key outside the set ends the encoder and throws`() async throws {
         let device = try Self.device()
-        for restrictions in [GPURestrictions.none, .floor] {
+        for (restrictions, passCount) in bothPassLayouts {
             let warmup = try await MetalBackend.warm(device: device, restrictions: restrictions, targetFormats: [.bgra8Unorm])
             let backend = try MetalBackend(device: device, warmup: warmup)
+            // The layout the messages below are read by is the one asked for, not the fallback twice.
             let layout = backend.passLayout
+            #expect(layout.passes.count == passCount, "\(restrictions)")
             let quad = FrameDescription(quads: [Quad(x: 0, y: 0, width: 1, height: 1, color: .red)])
             let scene = await Self.gpuFailureText { _ = try Self.render(backend, quad, width: 2, height: 2) }
             let empty = await Self.gpuFailureText { _ = try Self.render(backend, FrameDescription(), width: 2, height: 2) }
@@ -239,6 +251,8 @@ import Testing
                 FramePlan(frame: quad, target: RenderTarget(width: 2, height: 2, format: .bgra8Unorm), options: RenderOptions(), table: .empty),
                 target: RenderTarget(width: 2, height: 2, format: .bgra8Unorm))
             #expect(image[0, 0] == .red)
+            // The one frame that encoded took the layout's passes; the refused ones counted nothing.
+            #expect(backend.counters.renderPasses == passCount, "\(restrictions)")
         }
     }
 
@@ -249,8 +263,11 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-PSO-3 warm-up builds each key exactly once`() async throws {
-        for (restrictions, layout) in Self.layouts {
+        // lint:allow pass-count - no frame is rendered; the layout the backend chose is held to the count instead
+        for (restrictions, passCount) in bothPassLayouts {
             let backend = try await Self.backend(restrictions: restrictions)
+            let layout = backend.passLayout
+            #expect(layout.passes.count == passCount, "\(restrictions)")
             let built = backend.builds.map(\.key)
             #expect(built.count == Set(built).count)
             #expect(Set(built) == Set(PipelineKey.precompiled(layout: layout)))
@@ -307,9 +324,11 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-PASS-1 the scene attachment is memoryless in the single pass and one level`() async throws {
-        for (restrictions, layout) in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let backend = try await Self.backend(restrictions: restrictions)
+            let layout = backend.passLayout
             _ = try Self.render(backend, FrameDescription(clearColor: Self.clear), width: 5, height: 3)
+            #expect(backend.counters.renderPasses == passCount, "\(restrictions)")
             let scene = try #require(backend.sceneTexture)
             #expect(scene.storageMode == (layout == .singlePass ? .memoryless : .private))
             #expect(scene.mipmapLevelCount == 1 && scene.pixelFormat == .rgba16Float)
@@ -399,18 +418,19 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-PASS-2 an empty frame is still one pass`() async throws {
-        for (restrictions, layout) in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await HarnessGPU.makeRenderer(restrictions: restrictions)
             _ = try renderer.render(FrameDescription(clearColor: Self.clear), target: RenderTarget(width: 3, height: 3))
-            #expect(renderer.counters.renderPasses == (layout == .singlePass ? 1 : 2))
+            #expect(renderer.counters.renderPasses == passCount, "\(restrictions)")
             #expect(renderer.counters.draws == 1)
             #expect(renderer.counters.pipelineBinds == 1)
         }
     }
 
     @Test(.requiresGPU) func `E-PASS-2 empty and partly covered frames are defined on both layouts`() async throws {
-        for (restrictions, _) in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await HarnessGPU.makeRenderer(restrictions: restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             for format in [PixelFormat.rgba8Unorm, .bgra8Unorm] {
                 let target = RenderTarget(width: 33, height: 7, format: format)
                 let empty = try renderer.render(FrameDescription(clearColor: Self.clear), target: target)
@@ -425,11 +445,13 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-PASS-2 negative control a missing final stage fails the coverage check`() async throws {
-        for (restrictions, _) in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let backend = try await Self.backend(restrictions: restrictions)
             backend.skipsFinalStage = true
             let frame = FrameDescription(clearColor: Self.clear, quads: [Quad(x: 0, y: 0, width: 11, height: 7, color: .green)])
             let image = try Self.render(backend, frame, width: 33, height: 7)
+            // The passes are the layout's with the stage left out: what is missing is the draw, not a pass.
+            #expect(backend.counters.renderPasses == passCount, "\(restrictions)")
             #expect(try !matchesExactly(image, expectedImage(width: 33, height: 7, clear: Self.clear) { x, _ in
                 x < 11 ? .green : nil
             }))
@@ -475,8 +497,9 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-PASS-3 premultiplied over blends on the GPU`() async throws {
-        for (restrictions, _) in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await HarnessGPU.makeRenderer(restrictions: restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             let image = try renderer.render(Self.blendFrame(.premultipliedOver), target: RenderTarget(width: 4, height: 4))
             let mixed = try #require(image[1, 2])
             // Linear light (E-COL-1): red keeps its premultiplied value, blue is encode(1 - 128/255) = 187.
@@ -542,8 +565,9 @@ import Testing
     // MARK: E-API-3
 
     @Test(.requiresGPU) func `E-API-3 the corpus renders with every optional feature forced off`() async throws {
-        for (restrictions, _) in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await HarnessGPU.makeRenderer(restrictions: restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             for entry in try SyntheticCorpus.generate() {
                 try renderer.setTexture(entry.textureID, image: entry.image)
                 let frame = FrameDescription(clearColor: Self.clear, quads: [

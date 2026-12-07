@@ -114,8 +114,9 @@ import Testing
     // MARK: E-API-4
 
     @Test(.requiresGPU) func `E-API-4 frames in flight keep their instances while later frames are submitted`() async throws {
-        for restrictions in [GPURestrictions.none, .floor] {
+        for (restrictions, passCount) in bothPassLayouts {
             let rig = try await Rig(restrictions: restrictions)
+            defer { #expect(rig.submitter.backend.counters.renderPasses == passCount, "\(restrictions)") }
             let layout = rig.submitter.backend.passLayout
             let first = try rig.hold()
             let f0 = try rig.submit(0, quads: 5)

@@ -193,14 +193,17 @@ import Testing
     }
 
     @Test(.requiresGPU) func `Perf E-PSO-2 on-screen pipelines warmed`() async throws {
-        for (restrictions, expected) in [(GPURestrictions.none, 5), (.floor, 5)] {
+        // lint:allow pass-count - no frame is submitted; the layout the loop's backend chose is held to the count
+        for (restrictions, passCount) in bothPassLayouts {
             let loop = try await FrameLoop(
                 layer: CAMetalLayer(), device: Self.device(), configuration: FrameLoopConfiguration(restrictions: restrictions, idiom: .mac),
                 source: FakeSource())
             let submitter = try #require(loop.submitter as? MetalFrameSubmitter)
             let layout = submitter.backend.passLayout
+            #expect(layout.passes.count == passCount, "\(restrictions)")
             print("PERF pso.warm.onscreen.\(layout) \(submitter.backend.counters.pipelinesCreated) pipelines count")
-            #expect(submitter.backend.counters.pipelinesCreated == expected)
+            // Five on either layout.
+            #expect(submitter.backend.counters.pipelinesCreated == 5)
             loop.invalidate()
         }
     }

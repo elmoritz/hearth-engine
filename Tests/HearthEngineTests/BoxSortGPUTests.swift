@@ -156,6 +156,7 @@ import Testing
                 let image = try renderer.render(scene.frame, target: scene.target, options: options)
                 let outcome = try GoldenCheck.control(image, against: scene.expected, tier: .nearExact(.exact), breaking: "the box sort off: the keys alone")
                 #expect(outcome.passed, "\(projection) \(layout.passes) passes: \(outcome.summary)")
+                #expect(renderer.counters.renderPasses == layout.passes)
             }
         }
     }
