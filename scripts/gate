@@ -37,7 +37,8 @@ full (once per review round, started by the loop) adds:
   validation  the suite again, serial, under MTL_DEBUG_LAYER=1 and MTL_SHADER_VALIDATION=1 (E-VAL-1)
   repeat      the suite a third time; a test whose result differs between the three runs is flaky
   tsan        the suite under Thread Sanitizer (GATE_TSAN=0 turns it off)
-  ios         xcodebuild build for generic iOS (B-HOST-1)
+  ios         xcodebuild build of the package for generic iOS, then of the device runner's project,
+              Apps/DeviceRunner, whose listing must name its scheme (B-HOST-1)
   diffcov     changed lines under Sources/ that no test executed (needs --base; below GATE_DIFFCOV_MIN,
               default 90, the step fails; `// cov:allow - why` exempts a line)
   mutation    scripts/mutate.py over the changed lines (needs --base); survivors are evidence for the
@@ -521,16 +522,43 @@ def step_tsan(r):
            (races + ["%s: %s" % f for f in fails] or error_lines(out)) if code != 0 or races else (), time.time() - t)
 
 
+# The device runner (HE-133, B-HOST-1): an iOS app outside the package, built by the ios step after the package.
+RUNNER = os.path.join("Apps", "DeviceRunner", "DeviceRunner.xcodeproj")
+RUNNER_SCHEME = "DeviceRunner"
+
+
+def listed_schemes(out):
+    """The schemes `xcodebuild -list -json` printed, or None when what it printed is no listing."""
+    try:
+        listing = json.JSONDecoder().raw_decode(out[out.index("{"):])[0]
+        return list((listing.get("workspace") or listing.get("project"))["schemes"])
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def runner_commands(root=ROOT):
+    """The device runner's half of the ios step as its two commands: the listing, which reads the project and
+    resolves its local reference to the package, and the build of its scheme for generic iOS, unsigned, with
+    derived data of its own under .build."""
+    project = os.path.join(root, RUNNER)
+    return (["xcodebuild", "-list", "-json", "-project", project],
+            ["xcodebuild", "build", "-project", project, "-scheme", RUNNER_SCHEME, "-destination", "generic/platform=iOS",
+             "-derivedDataPath", os.path.join(root, ".build", "xcode-runner"), "-quiet", "CODE_SIGNING_ALLOWED=NO"])
+
+
+def runner_listed(code, out):
+    """Whether the runner's listing shows a project that can be built: it succeeded and names the scheme."""
+    return code == 0 and RUNNER_SCHEME in (listed_schemes(out) or [])
+
+
 def step_ios(r):
     t = time.time()
     code, out = sh(["xcodebuild", "-list", "-json"], r.log("ios"), timeout=600)
     if code == 127:
         r.note("ios", "FAIL", "xcodebuild not found (B-HOST-1 cannot be shown here)")
         return
-    try:
-        listing = json.JSONDecoder().raw_decode(out[out.index("{"):])[0]
-        schemes = (listing.get("workspace") or listing.get("project"))["schemes"]
-    except (ValueError, KeyError, TypeError):
+    schemes = listed_schemes(out)
+    if schemes is None:
         r.note("ios", "FAIL", "xcodebuild -list gave no schemes", error_lines(out))
         return
     scheme = next((s for s in schemes if s.endswith("-Package")), schemes[0] if schemes else None)
@@ -540,7 +568,18 @@ def step_ios(r):
     code, out = sh(["xcodebuild", "build", "-scheme", scheme, "-destination", "generic/platform=iOS",
                     "-derivedDataPath", os.path.join(ROOT, ".build", "xcode"), "-quiet",
                     "CODE_SIGNING_ALLOWED=NO"], r.log("ios"), timeout=3600)
-    r.note("ios", "ok" if code == 0 else "FAIL", "scheme %s, generic iOS" % scheme, error_lines(out) if code else (), time.time() - t)
+    if code != 0:
+        r.note("ios", "FAIL", "scheme %s, generic iOS" % scheme, error_lines(out), time.time() - t)
+        return
+    # The device runner, after the package: a runner that does not build is a red gate on this Mac.
+    listing, build = runner_commands()
+    code, out = sh(listing, r.log("ios"), timeout=600)
+    if not runner_listed(code, out):
+        r.note("ios", "FAIL", "%s: xcodebuild -list gave no scheme %s" % (RUNNER, RUNNER_SCHEME), error_lines(out), time.time() - t)
+        return
+    code, out = sh(build, r.log("ios"), timeout=3600)
+    r.note("ios", "ok" if code == 0 else "FAIL", "scheme %s, then %s, generic iOS" % (scheme, RUNNER),
+           error_lines(out) if code else (), time.time() - t)
 
 
 def lcov_lines():
@@ -1057,6 +1096,20 @@ def self_test():
          receipt_note(134, "dyld: no such library\nabort\n", False) == ("FAIL", "the harness printed no result (exit 134)",
                                                                        ["dyld: no such library", "abort"], [])
          and receipt_note(0, "[1, 2]", True)[0] == "FAIL" and receipt_note(0, "{", True)[0] == "FAIL"),
+        ("a listing's schemes are read past what xcodebuild prints before it, and no listing is None",
+         listed_schemes('note: x\n{"project": {"schemes": ["DeviceRunner", "HearthEngine"]}}\n') == ["DeviceRunner", "HearthEngine"]
+         and listed_schemes('{"workspace": {"schemes": []}}') == [] and listed_schemes("xcodebuild: error: no project") is None
+         and listed_schemes('{"project": {}}') is None and listed_schemes("[1]{") is None and listed_schemes('{"project": 3}') is None),
+        ("the ios step lists the device runner's project and builds its scheme for generic iOS, unsigned, in its own derived data",
+         runner_commands("/r")[0] == ["xcodebuild", "-list", "-json", "-project", "/r/Apps/DeviceRunner/DeviceRunner.xcodeproj"]
+         and runner_commands("/r")[1][:2] == ["xcodebuild", "build"]
+         and [after(runner_commands("/r")[1], o) for o in ("-project", "-scheme", "-destination", "-derivedDataPath")]
+         == ["/r/Apps/DeviceRunner/DeviceRunner.xcodeproj", "DeviceRunner", "generic/platform=iOS", "/r/.build/xcode-runner"]
+         and "CODE_SIGNING_ALLOWED=NO" in runner_commands("/r")[1]),
+        ("a runner whose listing failed, is no listing or lacks its scheme is not built",
+         runner_listed(0, '{"project": {"schemes": ["HearthEngine", "DeviceRunner"]}}')
+         and not runner_listed(66, '{"project": {"schemes": ["DeviceRunner"]}}')
+         and not runner_listed(0, '{"project": {"schemes": ["HearthEngine"]}}') and not runner_listed(0, "error")),
         ("no banner means not validated", validation_messages("Test passed\n") == ([], set())),
         ("the GPU banner alone is not the API layer", validation_messages("x Metal GPU Validation Enabled\n") == ([], {"GPU"})),
         ("the API banner alone is not shader validation", validation_messages("x Metal API Validation Enabled\n") == ([], {"API"})),

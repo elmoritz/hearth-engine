@@ -299,5 +299,143 @@ import Testing
         let between = gate[check.upperBound..<compile.lowerBound]
         #expect(between.contains("return \"infra\""))
     }
+
+    // MARK: B-HOST-1, the device runner (HE-133)
+
+    @Test func `B-HOST-1 the device runner's project names the package its source and the pinned trace and the gate builds it`() throws {
+        let project = try Repo.read(RunnerProject.file)
+        // The package by a local reference, and the two libraries the shell imports as its products.
+        #expect(project.contains("isa = XCLocalSwiftPackageReference;\n\t\t\trelativePath = ../..;"))
+        #expect(RunnerProject.values(of: "productName", in: project, section: "XCSwiftPackageProductDependency") == ["HearthHarness", "HearthEngine"])
+        #expect(RunnerProject.count("isa = XCRemoteSwiftPackageReference", in: project) == 0)
+        // One source and one resource, the trace where the tests pin it: a reference, not a copy.
+        let references = RunnerProject.references(in: project)
+        #expect(references.map(\.path) == ["App/RunnerApp.swift", "../../Tests/HearthEngineTests/Traces/peak-wave.json"])
+        #expect(RunnerProject.count("in Sources */ = {isa = PBXBuildFile;", in: project) == 1)
+        #expect(RunnerProject.count("RunnerApp.swift in Sources */ = {isa = PBXBuildFile;", in: project) == 1)
+        #expect(RunnerProject.count("in Resources */ = {isa = PBXBuildFile;", in: project) == 1)
+        #expect(RunnerProject.count("peak-wave.json in Resources */ = {isa = PBXBuildFile;", in: project) == 1)
+        let trace = RunnerProject.resolved(references[1].path)
+        #expect(trace.path == Repo.root.appendingPathComponent("Tests/HearthEngineTests/Traces/peak-wave.json").standardizedFileURL.path)
+        // Swift 6 in both configurations, on the package's own iOS floor, as an application.
+        #expect(RunnerProject.count("SWIFT_VERSION = 6.0;", in: project) == 2)
+        #expect(RunnerProject.count("IPHONEOS_DEPLOYMENT_TARGET = 26.4;", in: project) == 2)
+        #expect(try Repo.read("Package.swift").contains(".iOS(\"26.4\")"))
+        #expect(project.contains("productType = \"com.apple.product-type.application\";"))
+        // The shared scheme is the target's and runs the optimised build: what is measured is what ships.
+        let scheme = try Repo.read(RunnerProject.folder + "/DeviceRunner.xcodeproj/xcshareddata/xcschemes/DeviceRunner.xcscheme")
+        #expect(project.contains("DC0000000000000000000001 /* DeviceRunner */ = {\n\t\t\tisa = PBXNativeTarget;"))
+        #expect(RunnerProject.count("BlueprintIdentifier = \"DC0000000000000000000001\"", in: scheme) == 3)
+        #expect(scheme.contains("<LaunchAction\n      buildConfiguration = \"Release\""))
+        // The gate's ios step builds that project and that scheme, after the package's.
+        let gate = try Repo.read("scripts/gate")
+        #expect(gate.contains("RUNNER = os.path.join(\"Apps\", \"DeviceRunner\", \"DeviceRunner.xcodeproj\")"))
+        #expect(gate.contains("RUNNER_SCHEME = \"DeviceRunner\""))
+        let start = try #require(gate.range(of: "def step_ios(r):"))
+        let end = try #require(gate.range(of: "\ndef ", range: start.upperBound..<gate.endIndex))
+        let step = gate[start.upperBound..<end.lowerBound]
+        let package = try #require(step.range(of: "\"-scheme\", scheme, \"-destination\", \"generic/platform=iOS\""))
+        let runner = try #require(step.range(of: "listing, build = runner_commands()"))
+        #expect(package.lowerBound < runner.lowerBound)
+        #expect(step[runner.upperBound...].contains("if not runner_listed(code, out):"))
+        #expect(step[runner.upperBound...].contains("code, out = sh(build, r.log(\"ios\"), timeout=3600)"))
+        #expect(gate.contains("STEPS_FULL = [\"lint\", \"selftest\", \"build\", \"test\", \"trace\", \"receipt\", \"validation\", \"repeat\", \"tsan\", \"ios\","))
+    }
+
+    @Test func `B-HOST-1 every file the runner's project names exists`() throws {
+        let project = try Repo.read(RunnerProject.file)
+        let references = RunnerProject.references(in: project)
+        #expect(references.count == 2)
+        for reference in references {
+            #expect(FileManager.default.fileExists(atPath: RunnerProject.resolved(reference.path).path), "\(reference.path)")
+            // Both are found from the project's own folder, whatever the group they are listed in.
+            #expect(["\"<group>\"", "SOURCE_ROOT"].contains(reference.tree), "\(reference.path)")
+        }
+        // The one file reference that is no file of the checkout is the product.
+        #expect(RunnerProject.count("isa = PBXFileReference;", in: project) == 3)
+        #expect(RunnerProject.count("path = DeviceRunner.app; sourceTree = BUILT_PRODUCTS_DIR;", in: project) == 1)
+        // And the shell has no source the project does not build.
+        #expect(RunnerProject.sources() == ["App/RunnerApp.swift"])
+        // A path that is not there is seen: the check is of the file, not of the text.
+        #expect(!FileManager.default.fileExists(atPath: RunnerProject.resolved("App/Absent.swift").path))
+    }
+
+    @Test func `B-HOST-1 the runner's shell holds the one clock read and the sources hold none`() throws {
+        // What a clock read is, is the clock lint's to say: the shell's text is linted as if it lay under Sources/.
+        let shell = try Repo.read(RunnerProject.folder + "/App/RunnerApp.swift").components(separatedBy: "\n")
+        let hits = try Repo.lint(fixture: "runner-shell", ["Sources/Shell/RunnerApp.swift": shell])
+            .filter { $0.contains("[clock]") || $0.contains("[sleep]") }
+        #expect(hits.count == 1)
+        let hit = try #require(hits.first)
+        #expect(hit.hasSuffix(": [clock]"))
+        // It is the stopwatch handed to the run, and nothing else.
+        let line = try #require(Int(hit.dropFirst("Sources/Shell/RunnerApp.swift:".count).prefix { $0.isNumber }))
+        #expect(shell[line - 1].contains("stopwatch: { Dispatch" + "Time.now().uptimeNanoseconds }"))
+        // A second read in the shell would be a second hit.
+        let twice = try Repo.lint(fixture: "runner-shell-twice", ["Sources/Shell/RunnerApp.swift": shell + ["let t = CACurrent" + "MediaTime()"]])
+        #expect(twice.filter { $0.contains("[clock]") }.count == 2)
+        // The engine and the harness read none, and none is let through by a marker.
+        #expect(try Repo.lintTree().filter { $0.contains("[clock]") } == [])
+        let marker = "lint:allow " + "clock"
+        for path in Repo.sourceFiles() where path.hasPrefix("Sources/") && path.hasSuffix(".swift") {
+            #expect(try !Repo.read(path).contains(marker), "\(path)")
+        }
+    }
+}
+
+/// The device runner's Xcode project as text (B-HOST-1): what its file references and settings say.
+enum RunnerProject {
+    static let folder = "Apps/DeviceRunner"
+    static let file = folder + "/DeviceRunner.xcodeproj/project.pbxproj"
+
+    static func count(_ text: String, in project: String) -> Int {
+        project.components(separatedBy: text).count - 1
+    }
+
+    /// The value of `key = value;` on a line, without its quotes.
+    static func value(of key: String, in line: String) -> String? {
+        guard let start = line.range(of: key + " = "), let end = line.range(of: ";", range: start.upperBound..<line.endIndex) else {
+            return nil
+        }
+        return String(line[start.upperBound..<end.lowerBound])
+    }
+
+    /// Every value of `key` between the section's begin and end comments, in file order.
+    static func values(of key: String, in project: String, section: String) -> [String] {
+        guard let start = project.range(of: "/* Begin \(section) section */"),
+            let end = project.range(of: "/* End \(section) section */", range: start.upperBound..<project.endIndex)
+        else {
+            return []
+        }
+        return project[start.upperBound..<end.lowerBound].components(separatedBy: "\n").compactMap { value(of: key, in: $0) }
+    }
+
+    /// The file references that name a file of the checkout: every one but the built product.
+    static func references(in project: String) -> [(path: String, tree: String)] {
+        project.components(separatedBy: "\n").compactMap { line in
+            guard line.contains("isa = PBXFileReference;"), let path = value(of: "path", in: line), let tree = value(of: "sourceTree", in: line),
+                tree != "BUILT_PRODUCTS_DIR"
+            else {
+                return nil
+            }
+            return (path.trimmingCharacters(in: CharacterSet(charactersIn: "\"")), tree)
+        }
+    }
+
+    /// A path of the project, from the folder the project lies in.
+    static func resolved(_ path: String) -> URL {
+        Repo.root.appendingPathComponent(folder).appendingPathComponent(path).standardizedFileURL
+    }
+
+    /// The Swift files under the runner's folder, relative to it.
+    static func sources() -> [String] {
+        let base = Repo.root.appendingPathComponent(folder)
+        guard let walker = FileManager.default.enumerator(at: base, includingPropertiesForKeys: nil) else { return [] }
+        var out = [String]()
+        for case let url as URL in walker where url.pathExtension == "swift" {
+            out.append(String(url.standardizedFileURL.path.dropFirst(base.standardizedFileURL.path.count + 1)))
+        }
+        return out.sorted()
+    }
 }
 #endif

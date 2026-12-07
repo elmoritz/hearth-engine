@@ -31,13 +31,16 @@ the frame the loop last presented. Since HE-51 the harness reads a consumer's mo
 scene file per frame (D25 consequence 3); the engine reads no trace. Since HE-132 the box sort of the frames on
 screen keeps the frame before in a cache and tests only the boxes that moved (E-SORT-9). Since HE-133 the harness
 plays a converted trace under continuous motion on a frame loop and reports what the loop did against the budgets
-(D25 consequence 4).
+(D25 consequence 4), and an iOS app outside the package, `Apps/DeviceRunner`, hosts that run on a device.
 
 ## Invariants
 
 Numbered so a review can cite them. Each names where it comes from; an invariant with a catalogue id is also a test.
 
-1. **Time is injected.** No clock read outside the display-link adapter (E-HAR-2, lint `clock`).
+1. **Time is injected.** No clock read outside the display-link adapter (E-HAR-2, lint `clock`). It binds the
+   engine and the harness, everything under `Sources/`. A host has its own clock: the device runner's shell
+   (`Apps/DeviceRunner`, HE-133) reads one in one place, the stopwatch it injects into the run, which measures
+   and never reaches a frame (B-HOST-1).
 2. **A frame is a function of an immutable description and a time.** The render thread reads only an immutable
    `Sendable` frame description (E-API-2). Same inputs, same pixels on one GPU (E-HAR-3).
 3. **Game-agnostic.** No consumer type, name or rule in the engine (D5, lint `agnostic`). The engine never reads a
@@ -79,6 +82,16 @@ One package (`Package.swift`: Swift 6 language mode and warnings as errors on ev
 | `HearthHarness` | `Sources/HearthHarness` | What tests, the D22 harness tool, the device runner and later the viewer and the benchmark app are built on: device probe, receipts, golden comparison, synthetic corpus, scene catalogue, the frame report, the tool's commands and the device run (HE-133) | `HearthEngine`, Metal, QuartzCore, Foundation, CryptoKit, Darwin |
 | `hearth-harness` | `Sources/hearth-harness` | The D22 harness as a command: `HarnessCommand` hands the process's arguments to `HarnessTool.run`, prints what it returns and exits with its code. No logic of its own; the test target depends on it so that the entry is compiled and reached by a test | `HearthHarness`, Foundation |
 | `HearthEngineTests` | `Tests/HearthEngineTests` | The E and B suites that run on the Mac; `Fixtures/` holds a scene file of every version the engine reads (E-SER-2) and the version-1 file whose rendering is pinned (E-SER-4); `Oracle/` is the vendored oracle tier of the art corpus (HE-35, E-CORPUS-3), the one folder with binary assets; `References/<family>/` holds the engine's own stored references, one folder per GPU family (HE-106, E-GOLD-10): renders of synthetic scenes, PNGs `ReferenceStore` wrote, excluded from the target and read in the checkout; `Traces/` holds the pinned mover trace, a consumer's export copied byte for byte, and the README that states its format, its source commit and its SHA-256 (HE-51, E-TRACE-3), likewise excluded from the target and read in the checkout | the three libraries, `hearth-harness`, AppKit for the host view's tests |
+
+Outside the package, `Apps/DeviceRunner` (HE-133, B-HOST-1) is the device runner: an Xcode project of one iOS app
+target with one source, `App/RunnerApp.swift`, that names the package by a local reference (`../..`), links
+`HearthHarness` and `HearthEngine`, and bundles the pinned trace by reference
+(`Tests/HearthEngineTests/Traces/peak-wave.json`: one copy). It is a host, like a game: a SwiftUI window over a
+`UIView` whose layer is a `CAMetalLayer`, which forwards layout and scene phase, injects the stopwatch and writes
+the report (*Device*, below) to the screen, the console and its Documents folder. Nothing in it decides a number.
+Its shared scheme runs the Release configuration. The gate's `ios` step lists the project and builds that scheme
+for generic iOS, unsigned, after the package; the Mac never runs it, and the clock lint does not read it (its
+scope is `Sources/` and `Tests/`): its one clock read is held by B-HOST-1's test.
 
 The engine imports nothing of the harness or the host view. Inside `HearthEngine`:
 
@@ -922,7 +935,7 @@ Inside `HearthHarness`:
   table have no command-line spelling and nothing calls for one yet), a camera or ground tiles in the scenes,
   and any use of `ticksPerSecond`, `seed` and `wave` beyond reading them.
 - **`Device/`** (HE-133, D25 consequence 4, E-BENCH-1..4): a measured run of a converted trace on a frame loop,
-  what the device runner hosts and #13's suite grows from. Everything that decides a number is here and runs
+  what `Apps/DeviceRunner` hosts and #13's suite grows from. Everything that decides a number is here and runs
   on the Mac under the tests; the device rows it measures are D-WAVE-1..3.
   `PeakWavePlayback` (pure) is a trace as a function of time: the converted frames (`MoverScenes.frames(of:)`)
   walked back and forth at the trace's `ticksPerSecond`, turning at both ends (`position(at:)`: even in time, a
