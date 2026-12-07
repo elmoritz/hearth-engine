@@ -10,7 +10,6 @@ import Testing
 @Suite struct DepthGPUTests {
     static let target = RenderTarget(width: 24, height: 12)
     static let ground = RGBA8(40, 90, 160)
-    static let layouts = ColorPipelineGPUTests.layouts
     static let lamp = RGBA8(120, 100, 0)
 
     /// An 8x8 building: opaque but for a clear ring, and when `soft` a half-transparent left column.
@@ -77,8 +76,9 @@ import Testing
         for light: Float in [0, 1] {
             let front = Self.building("front", x: 8, depth: 2, id: 2, light: light)
             let expected = try Self.reference([rear, front])
-            for restrictions in Self.layouts {
+            for (restrictions, passCount) in bothPassLayouts {
                 let renderer = try await Self.renderer(restrictions)
+                defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
                 let plan = try renderer.plan(Self.frame([front, rear]), target: Self.target)
                 // Rear base, rear glow, front base, front glow: each glow before any nearer surface, in one draw.
                 #expect(plan.sprites.map(\.sprite) == [1, 0] && plan.batches.count == 1)
@@ -111,8 +111,9 @@ import Testing
             return one
         }
         let late = [layer(rear, 0, depth: 1), layer(front, 0, depth: 2), layer(rear, 1, depth: 3)]
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.renderer(restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             let image = try renderer.render(Self.frame(late), target: Self.target)
             #expect(try !Self.passes(image, expected))
             #expect(image[10, 5] != Self.frontColor)
@@ -146,8 +147,9 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-SORT-5 the rear glow shows where the front building is transparent or absent`() async throws {
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.renderer(restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             let rear = Self.building("rear", x: 4, depth: 1, id: 1)
             // Partial overlap: through the front building's clear ring the rear building and its glow show.
             let front = Self.building("front", x: 8, depth: 2, id: 2, light: 0)
@@ -188,8 +190,9 @@ import Testing
     @Test(.requiresGPU) func `E-SORT-2 shuffles of the tied scene give one framebuffer hash`() async throws {
         // The order the keys give, written out: band, then depth, then id, then part.
         let expected = try Self.reference([0, 1, 2, 3, 9, 10, 4, 5, 11, 6, 7, 8].map { Self.tied[$0] })
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await HarnessGPU.makeRenderer(restrictions: restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             let first = try renderer.render(Self.frame(Self.tied), target: Self.target)
             #expect(try NearExact.compare(first, expected, tolerance: BatchGPUTests.nearExact).passed)
             var random = SplitMix64(seed: 0x5082_6001)
@@ -249,8 +252,9 @@ import Testing
             #expect(plan.sprites.map { shuffled[$0.sprite] } == [sprites[2], sprites[1], sprites[0]])
             #expect(plan.places.map(\.uv) == [SIMD4(0, 0, 0.5, 1), SIMD4(0, 0, 1, 1), SIMD4(0.5, 0, 1, 1)])
         }
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.renderer(restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             let image = try renderer.render(Self.frame(sprites), target: Self.target)
             #expect(try Self.passes(image, expected))
             // The animal covers the back rail and the front posts cover the animal.
@@ -263,8 +267,9 @@ import Testing
         // One sprite of both slices has one depth: the animal is in front of all of it or behind all of it.
         var fence = Self.slice(0, depth: 1)
         fence.stack.append(.layer(SpriteLayer(fill: .texture("fence"), pose: .cell(column: 1, count: 2))))
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.renderer(restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             for depth: Float in [0, 2] {
                 let image = try renderer.render(Self.frame([fence, Self.animal(depth: depth)]), target: Self.target)
                 #expect(try !Self.passes(image, expected), "animal at \(depth)")
@@ -289,8 +294,9 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-RIG-4 slices at the animal's own depth, and slices of one page in one draw`() async throws {
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.renderer(restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             // All at one depth: the id decides, then the part. An animal with a lower id than the fence is behind
             // both slices, one with a higher id in front of both.
             let slices = [Self.slice(1, depth: 4), Self.slice(0, depth: 4)]

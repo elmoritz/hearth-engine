@@ -149,8 +149,9 @@ import Testing
         // Half a height unit is 7 px or 8 px; 1.75 units are 28 px on two projections and 24.5 px on the third.
         #expect(Self.wholeLift(.diamond48x28, 0.5) == 7 && Self.wholeLift(.diamond48x28, 1.75) == nil && Self.wholeLift(.diamond2to1, 1.75) == 28)
         #expect(Self.wholeLift(.orthogonal, 0.5) == 8 && Self.wholeLift(.orthogonal, 0) == 0)
-        for restrictions in GridGPUTests.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await GridGPUTests.renderer(restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             for kind in CorpusProjection.allCases {
                 var whole = 0
                 for h in Self.heights {
@@ -730,9 +731,10 @@ import Testing
         let scenes = try HarnessScene.catalogue()
         #expect(scenes.count >= 8)
         let corpus = try CorpusProjection.allCases.map { try $0.grid(origin: GridGPUTests.origin) }
-        for restrictions in GridGPUTests.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             for scene in scenes {
                 let renderer = try await HarnessGPU.makeRenderer(restrictions: restrictions)
+                defer { #expect(renderer.counters.renderPasses == passCount, "\(scene.name) \(restrictions)") }
                 try scene.load(into: renderer)
                 for seconds in [0, 0.6, 2.3] {
                     let frame = scene.frame(EngineTime(seconds: seconds))
@@ -793,8 +795,9 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-ELEV-3 control a tile that is raised changes the bytes`() async throws {
-        for restrictions in GridGPUTests.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await TileGPUTests.numberedRenderer(restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             for kind in CorpusProjection.allCases {
                 let images = try TileGPUTests.numberedImages(kind)
                 let expected = try Self.reference(kind, Self.uniform(0), images: images).image

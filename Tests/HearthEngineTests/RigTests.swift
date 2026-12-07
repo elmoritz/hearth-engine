@@ -12,7 +12,6 @@ import Testing
     static let target = RenderTarget(width: 24, height: 16)
     static let rect = PixelRect(x: 8, y: 4, width: 8, height: 8)
     static let ground = RGBA8(40, 90, 160)
-    static let layouts = ColorPipelineGPUTests.layouts
     static let frames = PartMotion.frames(count: columns, period: 1)
 
     /// The sheet of layer `layer`: every cell its own colour, changing with x so a mirror shows, with holes and a
@@ -134,8 +133,9 @@ import Testing
 
     @Test(.requiresGPU) func `E-RIG-1 a rig of N layers equals the reference composite`() async throws {
         let sheets = try Self.sheets(16)
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.renderer(restrictions, sheets)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             for count in [1, 4, 16] {
                 for (column, row) in [(0, 0), (2, 1), (3, 0), (3, 1)] {
                     let rig = Self.rig(count, column: column, row: row)
@@ -278,8 +278,9 @@ import Testing
     @Test(.requiresGPU) func `E-RIG-2 swapping one layer's sheet changes only that layer and keeps the frame`() async throws {
         let sheets = try Self.sheets(4)
         let table = Self.table(sheets)
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.renderer(restrictions, sheets)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             for column in [1, 3] {
                 let rig = Self.rig(4, column: column, row: 1)
                 var swapped = rig
@@ -309,8 +310,9 @@ import Testing
 
     @Test(.requiresGPU) func `E-RIG-2 reverting after a delay restores the bytes`() async throws {
         let sheets = try Self.sheets(4)
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.renderer(restrictions, sheets)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             func render(at seconds: Double, mouth: Bool) throws -> PixelImage {
                 var rig = Self.rig(4, column: Self.frames.column(at: EngineTime(seconds: seconds)), row: 1)
                 if mouth { rig.layers[2].sheet = .texture("rig/mouth") }
@@ -330,8 +332,9 @@ import Testing
 
     @Test(.requiresGPU) func `E-RIG-2 a layer's alpha fades that layer alone`() async throws {
         let sheets = try Self.sheets(4)
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.renderer(restrictions, sheets)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             for alpha: Float in [0.5, 0.25] {
                 var rig = Self.rig(4, column: 2, row: 0)
                 rig.layers[1].alpha = alpha
@@ -408,8 +411,9 @@ import Testing
 
     @Test(.requiresGPU) func `E-RIG-3 a mirrored rig equals the mirrored reference composite`() async throws {
         let sheets = try Self.sheets(4)
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.renderer(restrictions, sheets)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             for row in 0..<Self.rows {
                 for axis: Float in [4, 2, 7] {
                     // Every layer and the glow flipped about the one line.
@@ -464,8 +468,9 @@ import Testing
         scaled.canvas = CanvasSize(width: 16, height: 16)
         #expect(try corners(scaled) == [[SIMD2(16, 4), SIMD2(8, 4), SIMD2(16, 12), SIMD2(8, 12)]])
         #expect(try Self.plan(scaled.sprite, table).places.map(\.uv) == [Self.uv(1, 0)])
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.renderer(restrictions, sheets)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             // About the centre, the mirrored rig is the picture of the rig flipped: flipped again, it is the rig.
             let plain = try renderer.render(Self.frame(Self.rig(3).sprite), target: Self.target)
             let mirrored = try renderer.render(Self.frame(Self.rig(3, mirrorAxis: 4).sprite), target: Self.target)

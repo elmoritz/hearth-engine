@@ -11,7 +11,6 @@ import Testing
     static let K = FramePlan.textureSetCapacity
     static let over = Quad.Blend.premultipliedOver
     static let target = RenderTarget(width: 16, height: 8)
-    static let layouts = ColorPipelineGPUTests.layouts
 
     /// One instance per draw call: the reference path.
     static var single: RenderOptions {
@@ -56,8 +55,9 @@ import Testing
     // MARK: E-BATCH-1
 
     @Test(.requiresGPU) func `E-BATCH-1 500 sprites of one texture and one blend are one draw`() async throws {
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.renderer(restrictions, pages: 1)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             let frame = FrameDescription(clearColor: .black, sprites: Self.sprites(Array(repeating: 0, count: 500)))
             #expect(try renderer.plan(frame, target: Self.target).batches == [FramePlan.Batch(draws: 0..<500, blend: Self.over, textures: [0])])
             let image = try renderer.render(frame, target: Self.target)
@@ -70,8 +70,9 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-BATCH-1 the postcard scene stays within 8 draws`() async throws {
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await HarnessGPU.makeRenderer(restrictions: restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             let postcard = try HarnessScene.postcard()
             try postcard.load(into: renderer)
             for seconds in [0, 0.7, 3.3] {
@@ -90,8 +91,9 @@ import Testing
         #expect(plan.batches.map(\.blend) == [.opaque, Self.over])
         #expect(plan.draws[plan.batches[1].draws].contains { $0.source == .color(RGBA8(96, 80, 0)) })
         #expect(plan.batches[1].draws.count == 10 && plan.batches[1].textures.count == 2)
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await HarnessGPU.makeRenderer(restrictions: restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             try overlay.load(into: renderer)
             _ = try overlay.render(at: EngineTime(seconds: 0.5), with: renderer)
             #expect(renderer.counters.draws == 3 && renderer.counters.instances == 11)
@@ -100,10 +102,12 @@ import Testing
 
     @Test(.requiresGPU) func `E-BATCH-1 a pipeline outside the frozen set ends the encoder with gpuFailure`() async throws {
         let device = try PipelineTests.device()
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             // Warmed for the drawable's format only: a batch into an rgba8 target has no pipeline.
             let warmup = try await MetalBackend.warm(device: device, restrictions: restrictions, targetFormats: [.bgra8Unorm])
             let backend = try MetalBackend(device: device, warmup: warmup)
+            // The frames in the drawable's format are the ones that encode; the refused one counts nothing.
+            defer { #expect(backend.counters.renderPasses == passCount, "\(restrictions)") }
             let quads = FrameDescription(quads: (0..<5).map { Quad(x: Float($0), y: 0, width: 1, height: 1, color: .red, blend: Self.over) })
             let drawn = try FramePlan(frame: quads, target: RenderTarget(width: 8, height: 8, format: .bgra8Unorm), options: RenderOptions(), table: .empty)
             _ = try backend.render(drawn, target: RenderTarget(width: 8, height: 8, format: .bgra8Unorm))
@@ -121,8 +125,9 @@ import Testing
     // MARK: E-BATCH-2
 
     @Test(.requiresGPU) func `E-BATCH-2 counters report draws instances texture binds and pipeline binds`() async throws {
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.renderer(restrictions, pages: 3)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             let frame = FrameDescription(
                 quads: [
                     Quad(x: 0, y: 0, width: 4, height: 4, texture: "p0"), Quad(x: 4, y: 0, width: 4, height: 4, color: .red),
@@ -154,9 +159,10 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-BATCH-2 every catalogue scene is within its budget`() async throws {
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             for scene in try HarnessScene.catalogue() {
                 let renderer = try await HarnessGPU.makeRenderer(restrictions: restrictions)
+                defer { #expect(renderer.counters.renderPasses == passCount, "\(scene.name) \(restrictions)") }
                 try scene.load(into: renderer)
                 for seconds in [0, 0.5, 1.9, 7.25] {
                     _ = try scene.render(at: EngineTime(seconds: seconds), with: renderer)
@@ -196,8 +202,9 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-BATCH-2 a texture already bound is not bound again`() async throws {
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.renderer(restrictions, pages: Self.K + 1)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             func cost(_ frame: FrameDescription, _ options: RenderOptions = RenderOptions()) throws -> GPUCounters {
                 _ = try renderer.render(frame, target: Self.target, options: options)
                 return renderer.counters
@@ -261,9 +268,10 @@ import Testing
     /// The scene draws of `frame` (the final stage's left out), the most over both pass layouts.
     static func sceneDraws(_ frame: FrameDescription, _ renderer: (GPURestrictions) async throws -> OffscreenRenderer) async throws -> Int {
         var most = 0
-        for restrictions in layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await renderer(restrictions)
             _ = try renderer.render(frame, target: target)
+            #expect(renderer.counters.renderPasses == passCount, "\(restrictions)")
             most = max(most, renderer.counters.draws - 1)
         }
         return most
@@ -311,8 +319,9 @@ import Testing
     @Test(.requiresGPU) func `E-BATCH-3 1000 overlapping blended quads composite in submission order`() async throws {
         let frame = FrameDescription(clearColor: RGBA8(40, 90, 160), quads: Self.overlapping(Self.over, seed: 0xBA7C_3001))
         let expected = try SpriteReference.render(frame, target: Self.target)
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await HarnessGPU.makeRenderer(restrictions: restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             let image = try renderer.render(frame, target: Self.target)
             #expect(renderer.counters.draws == 2 && renderer.counters.instances == 1000)
             #expect(try NearExact.compare(image, expected, tolerance: Self.nearExact).passed)
@@ -328,8 +337,9 @@ import Testing
             if case .color(let color) = last?.fill { return color }
             return nil
         }
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await HarnessGPU.makeRenderer(restrictions: restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             let image = try renderer.render(FrameDescription(clearColor: clear, quads: quads), target: Self.target)
             #expect(renderer.counters.draws == 2)
             #expect(try matchesExactly(image, expected))
@@ -349,8 +359,9 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-BATCH-3 order holds across a split and within one instance of a batch`() async throws {
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.renderer(restrictions, pages: 3)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             // A set of 2 and pages cycling through 3: a split at every third sprite, and the order survives it.
             let cycling = FrameDescription(clearColor: .black, sprites: Self.sprites((0..<30).map { $0 % 3 }))
             let reference = try renderer.render(cycling, target: Self.target, options: Self.single)
@@ -396,8 +407,9 @@ import Testing
     }()
 
     @Test(.requiresGPU) func `E-BATCH-4 sprites alternating between an ASTC page and an uncompressed one are one draw`() async throws {
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.mixedRenderer(restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             let plan = try renderer.plan(Self.alternating, target: Self.target)
             #expect(plan.batches.count == 1 && plan.batches[0].textures.count == 2 && plan.batches[0].draws == 0..<8)
             #expect(plan.instances.map(\.slot) == [0, 1, 0, 1, 0, 1, 0, 1])
@@ -412,8 +424,9 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-BATCH-4 control without the slot index the pages are confused`() async throws {
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.mixedRenderer(restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             let reference = try renderer.render(Self.alternating, target: Self.target, options: Self.single)
             var broken = RenderOptions()
             broken.controls.slotIndex = false
@@ -424,9 +437,10 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-BATCH-4 every catalogue scene renders the same bytes batched and one draw per instance`() async throws {
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             for scene in try HarnessScene.catalogue() {
                 let renderer = try await HarnessGPU.makeRenderer(restrictions: restrictions)
+                defer { #expect(renderer.counters.renderPasses == passCount, "\(scene.name) \(restrictions)") }
                 try scene.load(into: renderer)
                 for seconds in [0, 0.85, 2.6] {
                     let frame = scene.frame(EngineTime(seconds: seconds))
@@ -441,11 +455,12 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-BATCH-4 a missing or non-resident page of a batch draws what the options say`() async throws {
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let gate = Gate()
             let renderer = try await OffscreenRenderer(
                 device: HarnessGPU.current.device, restrictions: restrictions, textureBudget: .max,
                 controls: MetalPageBackend.Controls(beforeCommit: { await gate.pass() }))
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             try renderer.setTexture("p0", image: try Self.page(Self.pageColor(0)))
             let source = TextureSource.bytes(KTX2File(levels: [try Self.page(Self.pageColor(1))]).encode())
             let textures = renderer.textures
@@ -477,8 +492,9 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-BATCH-4 pages of different sizes levels and sampling share a draw`() async throws {
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await HarnessGPU.makeRenderer(restrictions: restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             try renderer.setTexture("dot", image: try PixelImage(width: 1, height: 1, filledWith: RGBA8(250, 120, 10)))
             let big = try TextureFixtures.image(width: 64, height: 64) { x, y in RGBA8(UInt8(x * 4), UInt8(y * 4), 128, 255) }
             let whole = [TextureRegion(name: "all", x: 0, y: 0, width: 64, height: 64)]
@@ -509,8 +525,9 @@ import Testing
     static let overflowing = FrameDescription(clearColor: .black, sprites: sprites(Array(0...K)))
 
     @Test(.requiresGPU) func `E-BATCH-5 K plus one textures split into exactly two draws`() async throws {
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.renderer(restrictions, pages: Self.K + 1)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             #expect(try renderer.plan(Self.overflowing, target: Self.target).batches.map(\.draws) == [0..<Self.K, Self.K..<(Self.K + 1)])
             let split = try renderer.render(Self.overflowing, target: Self.target)
             // Two scene draws and the final stage.
@@ -529,8 +546,9 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-BATCH-5 control a split that reorders instances misses the reference`() async throws {
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.renderer(restrictions, pages: Self.K + 1)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             let reference = try renderer.render(Self.overflowing, target: Self.target, options: Self.single)
             var plan = try renderer.plan(Self.overflowing, target: Self.target)
             #expect(try matchesExactly(try renderer.backend.render(plan, target: Self.target), reference))
@@ -543,8 +561,9 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-BATCH-5 shuffled submissions of K plus one textures give one framebuffer hash`() async throws {
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.renderer(restrictions, pages: Self.K + 1)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             var sprites = Self.sprites(Array(0...Self.K))
             for index in sprites.indices {
                 sprites[index].order = SpriteOrder(depth: Float(index % 5), id: index)

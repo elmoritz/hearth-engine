@@ -10,7 +10,6 @@ import Testing
 /// here; no stored reference.
 @Suite struct PartMotionGPUTests {
     static let ground = RGBA8(40, 90, 160)
-    static let layouts = ColorPipelineGPUTests.layouts
 
     // MARK: E-XF-1
 
@@ -37,8 +36,9 @@ import Testing
 
     @Test(.requiresGPU) func `E-XF-1 a numbered part turned 90 degrees about its pivot lands where the analytic reference puts it`() async throws {
         let part = try Self.part()
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await HarnessGPU.makeRenderer(restrictions: restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             try renderer.setTexture("part", image: part)
             for scale in [1, 2] {
                 let image = try renderer.render(Self.turnedFrame(scale: Float(scale)), target: Self.turnTarget)
@@ -58,8 +58,9 @@ import Testing
 
     @Test(.requiresGPU) func `E-XF-1 control a pivot from the bottom-left or a clockwise turn misses the reference`() async throws {
         let yUp = (x: Self.pivot.x, y: 32 - Self.pivot.y)
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await HarnessGPU.makeRenderer(restrictions: restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             try renderer.setTexture("part", image: try Self.part())
             for scale in [1, 2] {
                 let image = try renderer.render(Self.turnedFrame(scale: Float(scale)), target: Self.turnTarget)
@@ -111,8 +112,9 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-XF-4 each column of the numbered sheet shows its cell`() async throws {
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.sheetRenderer(restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             for fill in Self.fills {
                 // One second of the 8-cell sheet: the middle of every cell's eighth, then its first instant.
                 for column in 0..<8 {
@@ -128,8 +130,9 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-XF-4 control a column drawn against its neighbour's cell fails`() async throws {
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.sheetRenderer(restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             for fill in Self.fills {
                 for column in 0..<8 {
                     let image = try renderer.render(Self.cellFrame(fill, at: (Double(column) + 0.5) / 8), target: Self.cellTarget)
@@ -163,8 +166,9 @@ import Testing
             }
             return count
         }
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await HarnessGPU.makeRenderer(restrictions: restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             _ = try await renderer.textures.load("flats", from: .bytes(try TextureFixtures.alphaPage(page, levels: 1)))
             var unclamped = RenderOptions()
             unclamped.controls.regionClamp = false
@@ -231,8 +235,9 @@ import Testing
     @Test(.requiresGPU) func `E-XF-6 a mirrored left sprite lands at the right placement with its light`() async throws {
         let left = try Self.left()
         let expected = try Self.rightReference()
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.mirrorRenderer(restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             let image = try renderer.render(Self.leftFrame(mirrorAxis: 5), target: Self.mirrorTarget)
             let result = try NearExact.compare(image, expected, tolerance: Self.tolerance)
             #expect(result.passed, "\(restrictions): \(result)")
@@ -252,8 +257,9 @@ import Testing
 
     @Test(.requiresGPU) func `E-XF-6 control mirroring about the canvas centre or not at all misses the right placement`() async throws {
         let expected = try Self.rightReference()
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.mirrorRenderer(restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             for axis: Float? in [8, nil, 6, 4] {
                 let image = try renderer.render(Self.leftFrame(mirrorAxis: axis), target: Self.mirrorTarget)
                 #expect(try !NearExact.compare(image, expected, tolerance: Self.tolerance).passed, "\(restrictions) \(String(describing: axis))")
@@ -296,8 +302,9 @@ import Testing
 
     @Test(.requiresGPU) func `E-XF-8 a square stays square at 0 30 45 and 90 degrees`() async throws {
         let page = try Self.square()
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.squareRenderer(restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             let rest = TurnedReference.Shape(coverageOf: try renderer.render(Self.squareFrame(.rest, clear: .clear), target: Self.squareTarget))
             // At rest it is the fixture's own square: 30 by 30 texels, one pixel each.
             #expect(abs(rest.area - 900) < 1 && abs(rest.xx - rest.yy) < 1 && abs(rest.xy) < 1)
@@ -323,8 +330,9 @@ import Testing
 
     @Test(.requiresGPU) func `E-XF-8 control a part turned in a squashed rectangle is not square`() async throws {
         let page = try Self.square()
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.squareRenderer(restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             let rest = TurnedReference.Shape(coverageOf: try renderer.render(Self.squareFrame(.rest, clear: .clear), target: Self.squareTarget))
             // The same part and turn in a rectangle half as high as its canvas is wide: a rhombus.
             let squashed = PixelRect(x: 32, y: 48, width: 64, height: 32)
@@ -349,8 +357,9 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-XF-8 at 0 degrees the bytes are the rest pose's and at 90 the rest image turned`() async throws {
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.squareRenderer(restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             // A pivot off the centre, so the turned square is somewhere else.
             let pivot = CanvasPoint(x: 20, y: 40)
             for clear in [Self.grey, .clear] {
@@ -376,8 +385,9 @@ import Testing
         let scene = try HarnessScene.parts()
         let names = try HarnessScene.catalogue().map(\.name)
         #expect(scene.name == "parts" && names.contains("parts"))
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await HarnessGPU.makeRenderer(restrictions: restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             try scene.load(into: renderer)
             var seen = Set<[UInt8]>()
             // Thirty days is a whole number of every loop here, so the last time is a little past it.

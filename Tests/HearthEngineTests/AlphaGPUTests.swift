@@ -194,8 +194,9 @@ import Testing
     @Test(.requiresGPU) func `E-ALPHA-1 minified sprites equal the analytic trilinear composite`() async throws {
         let lod = Self.levelOfDetail(side: 64, scale: Self.minified, levels: 4)
         #expect(abs(lod - 1.4344) < 0.0001)
-        for restrictions in ColorPipelineGPUTests.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await HarnessGPU.makeRenderer(restrictions: restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             for (id, color) in [("white", RGBA8.white), ("red", .red)] {
                 try await Self.loadSprite(renderer, TextureID(id), color: color)
                 let levels = try Self.spriteLevels(color: color)
@@ -354,16 +355,21 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-ALPHA-1 nearest sampling and the two-pass layout hold the same bound`() async throws {
-        for (restrictions, sampling) in [(GPURestrictions.none, Sampling.nearest), (.floor, .linear), (.floor, .nearest)] {
+        // Each sampling on each layout: the list is the one that carries the pass count, so linear in the single
+        // pass, which other tests of this row draw, is drawn here once more.
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await HarnessGPU.makeRenderer(restrictions: restrictions)
             try await Self.loadSprite(renderer, "white", color: .white)
             try await Self.loadSprite(renderer, "red", color: .red)
-            for scale in Self.scales {
-                for offset in Self.offsets {
-                    let white = try renderer.render(Self.spriteFrame("white", offset: offset, scale: scale, sampling: sampling), target: Self.target)
-                    #expect(Self.deficit(white, below: Self.grey) <= 1, "\(sampling) \(restrictions) \(scale) \(offset)")
-                    let red = try renderer.render(Self.spriteFrame("red", offset: offset, scale: scale, sampling: sampling), target: Self.target)
-                    #expect(Self.redCheck(red).passes, "\(sampling) \(restrictions) \(scale) \(offset)")
+            for sampling in Sampling.allCases {
+                for scale in Self.scales {
+                    for offset in Self.offsets {
+                        let white = try renderer.render(Self.spriteFrame("white", offset: offset, scale: scale, sampling: sampling), target: Self.target)
+                        #expect(Self.deficit(white, below: Self.grey) <= 1, "\(sampling) \(restrictions) \(scale) \(offset)")
+                        let red = try renderer.render(Self.spriteFrame("red", offset: offset, scale: scale, sampling: sampling), target: Self.target)
+                        #expect(Self.redCheck(red).passes, "\(sampling) \(restrictions) \(scale) \(offset)")
+                        #expect(renderer.counters.renderPasses == passCount, "\(sampling) \(restrictions)")
+                    }
                 }
             }
         }
@@ -443,8 +449,9 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-ALPHA-2 a premultiplied alpha ramp over grey equals the analytic over`() async throws {
-        for restrictions in ColorPipelineGPUTests.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await HarnessGPU.makeRenderer(restrictions: restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             #expect(try await Self.rampsMatch(renderer) { try TextureFixtures.alphaPage(try Self.ramp($0), levels: 1) })
         }
     }
@@ -597,16 +604,18 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-ALPHA-3 a white building on black is halo-free at mips 1 to 3`() async throws {
-        for restrictions in ColorPipelineGPUTests.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await HarnessGPU.makeRenderer(restrictions: restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             let rings = try await Self.rings(renderer, building: .white, background: .black, Self.shipped)
             #expect(rings.count == 3 && rings.allSatisfy(\.passes), "\(rings)")
         }
     }
 
     @Test(.requiresGPU) func `E-ALPHA-3 a black building on white is halo-free at mips 1 to 3`() async throws {
-        for restrictions in ColorPipelineGPUTests.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await HarnessGPU.makeRenderer(restrictions: restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             let rings = try await Self.rings(renderer, building: .black, background: .white, Self.shipped)
             #expect(rings.count == 3 && rings.allSatisfy(\.passes), "\(rings)")
         }

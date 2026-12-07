@@ -72,8 +72,9 @@ import Testing
     static let declared = [color(brick), texture(), color(glass)]
 
     @Test(.requiresGPU) func `E-BLEND-1 a stack of layers equals the reference composite in declared order`() async throws {
-        for restrictions in ColorPipelineGPUTests.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.renderer(restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             for clear in [Self.ground, .clear, .white] {
                 for layers in [Self.declared, [Self.texture(), Self.color(Self.glass)], [Self.color(Self.glass), Self.texture(), Self.texture(.glow)]] {
                     let frame = Self.frame(layers, clear: clear)
@@ -91,8 +92,9 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-BLEND-1 control swapping two layers changes the output and fails the declared composite`() async throws {
-        for restrictions in ColorPipelineGPUTests.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.renderer(restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             var swapped = Self.declared
             swapped.swapAt(1, 2)
             let declared = try renderer.render(Self.frame(Self.declared), target: Self.target)
@@ -108,8 +110,9 @@ import Testing
     @Test(.requiresGPU) func `E-BLEND-1 the overlay scene draws its sprites as the reference composite`() async throws {
         let scene = try HarnessScene.overlay()
         let page = try #require(scene.textures.first { $0.name == "overlay/sprite" }).image
-        for restrictions in ColorPipelineGPUTests.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await HarnessGPU.makeRenderer(restrictions: restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             try scene.load(into: renderer)
             for seconds in [0.0, 1, 2, 3.5] {
                 let frame = scene.frame(EngineTime(seconds: seconds))
@@ -144,8 +147,9 @@ import Testing
 
     @Test(.requiresGPU) func `E-BLEND-2 glow over a known background equals background plus light`() async throws {
         let g = Self.ground
-        for restrictions in ColorPipelineGPUTests.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.renderer(restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             // A light is what its colour holds; its alpha is not coverage and is dropped.
             for alpha in [UInt8(255), 128, 0] {
                 let light = RGBA8(Self.lamp.r, Self.lamp.g, Self.lamp.b, alpha)
@@ -183,8 +187,9 @@ import Testing
     @Test(.requiresGPU) func `E-BLEND-2 permuting glow order changes nothing`() async throws {
         let orders = SpriteStackTests.permutations(4)
         #expect(orders.count == 24)
-        for restrictions in ColorPipelineGPUTests.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.renderer(restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             // On the grid: the same bytes in every order, and they are the sum.
             let first = try renderer.render(Self.frame(Self.gridLights, clear: .black), target: Self.target)
             #expect(Self.reads(first[8, 4], 0.46875, 0.40625, 0.15625) && first[8, 4]?.a == 255)
@@ -212,8 +217,9 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-BLEND-2 glow and surface layers share the one premultiplied pipeline`() async throws {
-        for restrictions in ColorPipelineGPUTests.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.renderer(restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             let warmed = renderer.counters.pipelinesCreated
             let layers = [Self.texture(), Self.texture(.glow), Self.texture(), Self.texture(.glow, intensity: 0.5)]
             let plan = try renderer.plan(Self.frame(layers), target: Self.target)
@@ -240,8 +246,9 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-BLEND-2 control a light drawn as a surface layer fails background plus light`() async throws {
-        for restrictions in ColorPipelineGPUTests.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.renderer(restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             let expected = try Self.reference(Self.frame([Self.color(Self.lamp, .glow)]))
             let covered = try renderer.render(Self.frame([Self.color(Self.lamp, .surface)]), target: Self.target)
             #expect(try !Self.passes(covered, expected))
@@ -263,8 +270,9 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-BLEND-2 light over a clear target, a sum past one and a black light`() async throws {
-        for restrictions in ColorPipelineGPUTests.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.renderer(restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             // Light has no coverage: over nothing it is light at alpha 0.
             let alone = try renderer.render(Self.frame([Self.color(Self.lamp, .glow)], clear: .clear), target: Self.target)
             #expect(alone[8, 4] == RGBA8(Self.lamp.r, Self.lamp.g, Self.lamp.b, 0))
@@ -283,8 +291,9 @@ import Testing
 
     @Test(.requiresGPU) func `E-BLEND-3 intensity 0 is the layer absent, 1 the layer and a half the linear half`() async throws {
         let g = Self.ground
-        for restrictions in ColorPipelineGPUTests.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.renderer(restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             let base = try renderer.render(Self.frame([Self.color(Self.glass)]), target: Self.target)
             for kind in SpriteLayer.Kind.allCases {
                 for fill in [Quad.Fill.color(Self.lamp), .texture("ramp")] {
@@ -317,8 +326,9 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-BLEND-3 control half of the encoded value is not the linear half`() async throws {
-        for restrictions in ColorPipelineGPUTests.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.renderer(restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             let half = Self.frame([Self.color(.white, .glow, intensity: 0.5)], clear: .black)
             let image = try renderer.render(half, target: Self.target)
             // Half of the encoded bytes: 128 where the linear half is 188.
@@ -334,8 +344,9 @@ import Testing
     // MARK: E-BLEND-5
 
     @Test(.requiresGPU) func `E-BLEND-5 identity tint and alpha are the layers as quads draw them`() async throws {
-        for restrictions in ColorPipelineGPUTests.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.renderer(restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             for clear in [Self.ground, .clear] {
                 let quads = Self.declared.map { Quad(rect: Self.rect, fill: $0.fill, blend: .premultipliedOver) }
                 let asQuads = try renderer.render(FrameDescription(clearColor: clear, quads: quads), target: Self.target)
@@ -348,8 +359,9 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-BLEND-5 alpha 0 draws nothing`() async throws {
-        for restrictions in ColorPipelineGPUTests.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.renderer(restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             for clear in [Self.ground, .clear] {
                 let background = try renderer.render(FrameDescription(clearColor: clear), target: Self.target)
                 let layers = Self.declared + [Self.texture(.glow)]
@@ -364,8 +376,9 @@ import Testing
 
     @Test(.requiresGPU) func `E-BLEND-5 a tint multiplies in linear light and alpha fades the stack`() async throws {
         let warm = RGBA8(200, 100, 50)
-        for restrictions in ColorPipelineGPUTests.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.renderer(restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             for (tint, alpha) in [(warm, Float(1)), (.white, 0.6), (warm, 0.6), (RGBA8(255, 255, 255, 128).premultiplied(), 1), (warm, 0.25)] {
                 for clear in [Self.ground, .clear] {
                     let frame = Self.frame(Self.declared + [Self.texture(.glow)], clear: clear, tint: tint, alpha: alpha)
@@ -393,8 +406,9 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-BLEND-5 control a tinted sprite fails the identity comparison`() async throws {
-        for restrictions in ColorPipelineGPUTests.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.renderer(restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             let quads = Self.declared.map { Quad(rect: Self.rect, fill: $0.fill, blend: .premultipliedOver) }
             let asQuads = try renderer.render(FrameDescription(clearColor: Self.ground, quads: quads), target: Self.target)
             for (tint, alpha) in [(RGBA8(254, 255, 255), Float(1)), (.white, 0.99), (RGBA8(200, 100, 50), 1)] {
@@ -417,8 +431,9 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-BLEND-6 a trim inserted between two layers draws above the lower and below the upper`() async throws {
-        for restrictions in ColorPipelineGPUTests.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.renderer(restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             let frame = Self.trimmed([Sprite.Insert(slot: "trim", layer: Self.trim)])
             let image = try renderer.render(frame, target: Self.target)
             #expect(try Self.passes(image, try Self.reference(frame)))
@@ -438,8 +453,9 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-BLEND-6 removing the trim restores the original bytes`() async throws {
-        for restrictions in ColorPipelineGPUTests.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.renderer(restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             let original = try renderer.render(Self.trimmed([]), target: Self.target)
             let with = try renderer.render(Self.trimmed([Sprite.Insert(slot: "trim", layer: Self.trim)]), target: Self.target)
             #expect(with != original)
@@ -453,8 +469,9 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-BLEND-6 control a trim appended on top fails the comparison`() async throws {
-        for restrictions in ColorPipelineGPUTests.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.renderer(restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             let between = try Self.reference(Self.trimmed([Sprite.Insert(slot: "trim", layer: Self.trim)]))
             let top: [Sprite.Element] = [.layer(Self.color(Self.brick)), .layer(Self.texture()), .slot("trim")]
             let bottom: [Sprite.Element] = [.slot("trim"), .layer(Self.color(Self.brick)), .layer(Self.texture())]
@@ -470,8 +487,9 @@ import Testing
     static let flat = RGBA8(20, 40, 200)
 
     @Test(.requiresGPU) func `E-BLEND-7 a silhouette keeps the exact alpha of the sprite`() async throws {
-        for restrictions in ColorPipelineGPUTests.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.renderer(restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             for layers in [[Self.texture()], [Self.texture(), Self.color(Self.glass)], [Self.texture(intensity: 0.5), Self.color(Self.glass)]] {
                 for alpha in [Float(1), 0.5] {
                     let plain = try renderer.render(Self.frame(layers, clear: .clear, alpha: alpha), target: Self.target)
@@ -503,8 +521,9 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-BLEND-7 desaturate 1 equals the luminance reference and 0 is identity`() async throws {
-        for restrictions in ColorPipelineGPUTests.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.renderer(restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             // The number: an opaque colour becomes its Rec. 709 luminance in linear light on every channel.
             let luminance = 0.2126 * Self.lin(Self.brick.r) + 0.7152 * Self.lin(Self.brick.g) + 0.0722 * Self.lin(Self.brick.b)
             let grey = try #require(try renderer.render(Self.frame([Self.color(Self.brick)], mode: .desaturated(amount: 1, dim: 0)), target: Self.target)[8, 4])
@@ -527,8 +546,9 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-BLEND-7 dim scales light and keeps alpha`() async throws {
-        for restrictions in ColorPipelineGPUTests.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.renderer(restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             let plain = try renderer.render(Self.frame(Self.declared, clear: .clear), target: Self.target)
             for dim in [Float(0.5), 0.25, 1] {
                 for amount in [Float(0), 1] {
@@ -548,8 +568,9 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-BLEND-7 half desaturation is the midpoint and a glow under a silhouette adds nothing`() async throws {
-        for restrictions in ColorPipelineGPUTests.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.renderer(restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             let layers = Self.declared + [Self.texture(.glow)]
             for amount in [Float(0.5), 0.25] {
                 let frame = Self.frame(layers, mode: .desaturated(amount: amount, dim: 0))
@@ -563,8 +584,9 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-BLEND-7 control the plain sprite fails the silhouette and luminance references`() async throws {
-        for restrictions in ColorPipelineGPUTests.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.renderer(restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             let plain = try renderer.render(Self.frame(Self.declared), target: Self.target)
             let silhouette = Self.frame(Self.declared, mode: .silhouette(Self.flat))
             let grey = Self.frame(Self.declared, mode: .desaturated(amount: 1, dim: 0))

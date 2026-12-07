@@ -9,7 +9,6 @@ import Testing
 @Suite struct GridGPUTests {
     static let target = RenderTarget(width: 160, height: 120)
     static let ground = RGBA8(40, 90, 160)
-    static let layouts = ColorPipelineGPUTests.layouts
     static let origin = WorldPoint(x: 80, y: 30)
 
     /// Where boxes stand: whole tiles, raised ones, and one between tiles.
@@ -67,8 +66,9 @@ import Testing
     // MARK: E-GRID-3
 
     @Test(.requiresGPU) func `E-GRID-3 a sprite at a grid point renders as the same sprite at the projected point`() async throws {
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.renderer(restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             for kind in CorpusProjection.allCases {
                 let frames = try Self.frames(kind, at: Self.points)
                 let onGrid = try renderer.render(frames.onGrid, target: Self.target)
@@ -90,8 +90,9 @@ import Testing
     @Test(.requiresGPU) func `E-GRID-3 control with grid placement off the grid sprite is not where its twin is`() async throws {
         var broken = RenderOptions()
         broken.controls.gridPlacement = false
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.renderer(restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             for kind in CorpusProjection.allCases {
                 let frames = try Self.frames(kind, at: Self.points)
                 let inWorld = try renderer.render(frames.inWorld, target: Self.target)
@@ -107,8 +108,9 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-GRID-3 a grid sprite with a pose, a mirror and a key renders as its twin`() async throws {
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.renderer(restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             for kind in CorpusProjection.allCases {
                 var frames = try Self.frames(kind, at: Self.points)
                 // Every other box turned about a pivot, every third mirrored, each with a depth of its own.
@@ -144,9 +146,10 @@ import Testing
         // The flat scenes: the grid scenes (#106) stand on a projection and are not what this row is about.
         let flat = try HarnessScene.catalogue().filter { $0.frame(.zero).projection == nil }
         #expect(flat.map(\.name) == ["postcard", "bars", "overlay", "parts", "depth"])
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             for scene in flat {
                 let renderer = try await HarnessGPU.makeRenderer(restrictions: restrictions)
+                defer { #expect(renderer.counters.renderPasses == passCount, "\(scene.name) \(restrictions)") }
                 try scene.load(into: renderer)
                 for seconds in [0, 0.6, 2.3] {
                     let frame = scene.frame(EngineTime(seconds: seconds))
@@ -165,8 +168,9 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-GRID-6 control a sprite that does use the grid changes the bytes`() async throws {
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await Self.renderer(restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             for kind in CorpusProjection.allCases {
                 // A flat world-point frame, and the same frame with a projection attached: the same bytes.
                 let world = try Self.frames(kind, at: Self.points).inWorld
