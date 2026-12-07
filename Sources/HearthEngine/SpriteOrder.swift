@@ -34,6 +34,16 @@ public struct SortCycle: Sendable, Hashable {
     }
 }
 
+/// What one sort of a frame's sprites cost (`SpriteOrder.sortCost(of:)`).
+package struct SortCost: Sendable, Hashable {
+    /// The sprites the sort ordered: every sprite of the frame.
+    package let sprites: Int
+    /// The pairs of boxes it tested (`BoxSort.Result.pairTests`).
+    package let pairTests: Int
+    /// The cycles it broke.
+    package let cycles: Int
+}
+
 /// Where a sprite is drawn among the others: a total order key (E-SORT-1).
 ///
 /// Sprites are drawn in ascending order of (`band`, `depth`, `id`, `part`), so the greater key is on top. `band`
@@ -76,6 +86,16 @@ public struct SpriteOrder: Sendable, Hashable, Comparable {
         of sprites: [Sprite], projection: GridProjection? = nil, tieBreak: Bool = true
     ) throws(EngineError) -> [Int] {
         try sorted(of: sprites, projection: projection, tieBreak: tieBreak).order
+    }
+
+    /// The sort of a frame's sprites alone, as the frame plan runs it with its default options, and what it
+    /// cost: how many sprites it ordered, the box pairs it tested and the cycles it broke (HE-133, E-BENCH-3).
+    /// For a measurement off the frame path (the harness's device run); it throws what `sorted` throws. It
+    /// hands the sort no cache (E-SORT-9), so every call is the full sort of the frame, the number D-SORT-1's
+    /// "full re-sort" names: what a frame costs when every box moved since the frame before.
+    package static func sortCost(of frame: FrameDescription) throws(EngineError) -> SortCost {
+        let sorted = try sorted(of: frame.sprites, projection: frame.projection)
+        return SortCost(sprites: sorted.order.count, pairTests: sorted.pairTests, cycles: sorted.cycles.count)
     }
 
     /// The order `sprites` are drawn in, as indices into it, with what the box sort found: those without a key

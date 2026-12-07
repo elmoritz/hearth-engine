@@ -16,6 +16,16 @@
    "unit": "draws",
    "value": 2.0
   },
+  "bench.pair_tests_fullest": {
+   "kind": "count",
+   "unit": "pairs",
+   "value": 1049.0
+  },
+  "bench.sheet_texel_bytes": {
+   "kind": "count",
+   "unit": "bytes",
+   "value": 245760.0
+  },
   "draws.layer_terraced_256_min_zoom": {
    "kind": "count",
    "unit": "draws",
