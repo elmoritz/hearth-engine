@@ -214,7 +214,12 @@ The engine imports nothing of the harness or the host view. Inside `HearthEngine
   of each axis whose image is not a point, sums of per-axis products, no corners); for separated boxes the first
   axis with a view component that separates them, touching counting as separated (a box stacked on another is in
   front, a flat road under one behind), which for disjoint boxes is the true occlusion (E-SORT-3 holds it to a
-  brute force on 10,000 seeds of every test projection); for boxes of two sizes that intersect (a mover standing
+  brute force on 10,000 seeds of every test projection). Touching is taken with the rounding of the sums that
+  place a box (`BoxSort.touching`): a box may end past the start of another by four units in the last place of
+  1, times the largest coordinate the two have on that axis, and still be separated from it, so boxes that touch
+  in decimal coordinates (0.4 wide at 1.28 ends at 1.6800000000000002, past a box at 1.68) are ordered as those
+  that touch in whole tiles (HE-144's review). The outlines on screen have no such allowance: two that only
+  touch in decimal coordinates can share area by the last bit and be related, which no test holds. For boxes of two sizes that intersect (a mover standing
   in a stair box, E-SORT-10) each axis with a view component on which one box's centre lies strictly outside the
   other's range, when they all agree, and otherwise the depth of the centres, equal centres unrelated. Its limit,
   held by a test: where those axes disagree (a box lower than the centre of the box it stands in, at that box's
@@ -228,14 +233,15 @@ The engine imports nothing of the harness or the host view. Inside `HearthEngine
   heap of ranks: the least key whose predecessors are drawn, so unboxed and unrelated sprites take the key's
   place and the result does not depend on the order given (E-SORT-6). When nothing is free the strongly
   connected components are found once (Tarjan, an explicit stack) of the relation and once of its occlusions
-  alone. Each component of two or more sprites of the occlusions is a `SortCycle` (band, its ids ascending and
+  alone, on the same graph with the other edges passed over. Each component of two or more sprites of the occlusions is a `SortCycle` (band, its ids ascending and
   once) and is reported (E-SORT-8); a ring that needs two boxes standing in each other to close is broken and
   not reported (E-SORT-12), since neither order of such a pair is wrong and there is nothing for the host to
   fix. The least rank is drawn next whose undrawn predecessors are all in its own component and each either
   stands in it or shares a cycle of occlusions with it, those edges ignored: only edges inside a component are
   broken, by the keys, and an occlusion only inside a cycle of occlusions, so a crowd's ring never draws a box
   before one that hides it. Where every edge is an occlusion this is the rule HE-24 had. What stays possible
-  and quiet: boxes of two sizes standing in each other in a ring, and three boxes of one size where two are
+  and quiet: boxes of two sizes standing in each other in a ring, a mover standing in a stair drawn before it
+  where two occlusions through a third box close the ring (a constructed case of E-SORT-12), and three boxes of one size where two are
   apart and the third stands in both (the pinned trace holds such rings in some frames); no rule for a pair alone
   removes the second, as `Decisions.md` D14 records.
   Layers, glows and turned parts are walked with their sprite after its place is fixed, so they ride with it and

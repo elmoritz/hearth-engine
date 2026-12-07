@@ -164,7 +164,20 @@ ticket's recommendation; 0 and 0 with both (E-SORT-12).
    trace after rule 1.
 5. **What it costs.** A ring through boxes standing in each other is drawn in an order the keys pick, with no
    warning: among boxes of two sizes (E-SORT-10's rule can still ring) and in the arrangement of point 3. The
-   slicing fix of D14 is for a reported cycle only; movers that walk through each other need none.
+   slicing fix of D14 is for a reported cycle only; movers that walk through each other need none. The plainest
+   case, held by a test: a mover standing in a stair, behind a pillar that is behind the stair. The two
+   occlusions are kept, so the mover is drawn before its stair, where the rule as it was reported a cycle.
+6. **Touching is taken with the rounding of the sums** (the review of HE-144; the implementer's choice, the
+   supervisor's to overrule). The centre rule made the last bit matter: a box 0.4 wide at 1.28 ends at
+   1.6800000000000002, past a box of the same size at 1.68, and the pair, which touches, was taken as standing
+   in each other and ordered by its centres, against the occlusion wherever the rear box is the higher. The
+   rule as it was hid this, because its axes gave the occlusion's order for such a pair. So "separated" on an
+   axis is `a.max - b.min <= 4 ulp(1) x the largest coordinate of the two boxes on that axis`: the most two
+   ends can be off by when each is the sum of a grid point and a corner and the box holds its grid point. It
+   holds for boxes of any size. Not chosen: an allowance for boxes of one size only (the sums are the same
+   for all), and comparing the boxes as given (the grid points differ, and their difference is rounded too).
+   Left as it is: the outlines on screen, whose sums have no allowance; two that only touch can be related by
+   the last bit (follow-up draft of HE-144).
 
 **D15. Batching across textures: a bound texture set with a per-instance slot index.** Up to K textures are bound
 at once and each instance selects its slot, so textures of different size and format (ASTC bases, uncompressed

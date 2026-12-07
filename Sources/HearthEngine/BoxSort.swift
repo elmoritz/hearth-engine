@@ -196,7 +196,9 @@ enum BoxSort {
     ///   separates them decides: `a` is behind when the view direction points from `a` to `b` along it. For
     ///   disjoint convex boxes whose silhouettes overlap every such axis agrees, and an axis seen edge-on cannot
     ///   separate overlapping silhouettes: this is the true occlusion. Touching counts as separated, so a box
-    ///   stacked on another is in front of it and a flat road under a box behind it.
+    ///   stacked on another is in front of it and a flat road under a box behind it; and `<=` is taken with the
+    ///   rounding of the sums that placed the boxes (`touching`), so boxes that touch in decimal coordinates
+    ///   are separated as those that touch in whole tiles are.
     /// - **Intersecting boxes of two sizes** (E-SORT-10: a mover standing on a stair box is inside its bounds).
     ///   Per axis with a view component, `a` comes first along it when its centre lies strictly below `b`'s
     ///   range or `b`'s centre strictly above `a`'s; when every axis that so decides agrees, it decides.
@@ -210,6 +212,16 @@ enum BoxSort {
         judge(a, b, view: view).relation
     }
 
+    /// How far past the start of a box another may end and still touch it, as a part of the largest coordinate
+    /// the two have on that axis: four units in the last place of 1. A box stands at the sum of its grid point
+    /// and its corner (`Extent.init(_:at:)`), and two boxes that touch as the consumer wrote them need not
+    /// touch after the sums: 0.4 wide at 1.28 ends at 1.6800000000000002, past a box at 1.68. Each end is off
+    /// by at most half a unit in the last place for each of its two terms and for the sum, and for a box that
+    /// holds its grid point no term is more than twice the largest coordinate: four units between two ends.
+    /// Nothing a consumer places is that small (at 10,000 tiles it is a hundred-billionth of a tile), and two
+    /// flat boxes within it of each other lie in one plane.
+    static let touching = 4 * Double.ulpOfOne
+
     /// `relation(_:_:view:)` and which of its rules gave it: `apart` when the two boxes are separated on an
     /// axis, so the relation is the occlusion of one by the other, and not when they stand in each other,
     /// where it is the rule's choice (E-SORT-12). A pure function of the two boxes and the view, which is
@@ -222,8 +234,10 @@ enum BoxSort {
         }
         let toward = view.direction
         for axis in 0..<3 where toward[axis] != 0 {
-            let aFirst = a.max[axis] <= b.min[axis]
-            let bFirst = b.max[axis] <= a.min[axis]
+            let (aMin, aMax, bMin, bMax) = (a.min[axis], a.max[axis], b.min[axis], b.max[axis])
+            let reach = touching * Swift.max(Swift.max(abs(aMin), abs(aMax)), Swift.max(abs(bMin), abs(bMax)))
+            let aFirst = aMax - bMin <= reach
+            let bFirst = bMax - aMin <= reach
             guard aFirst != bFirst else { continue }
             return (aFirst == (toward[axis] > 0) ? .behind : .inFront, true)
         }
@@ -375,7 +389,7 @@ enum BoxSort {
                 if heap.isEmpty {
                     if component.isEmpty {
                         component = graph.components()
-                        occlusion = Graph(count: count, edges: edges.filter { $0.apart }).components()
+                        occlusion = graph.components(ofOcclusions: true)
                         owed = [Int](repeating: 0, count: count)
                         for edge in edges where !drawn[edge.from] && holds(edge.from, edge.to, edge.apart) {
                             owed[edge.to] += 1
@@ -442,8 +456,9 @@ enum BoxSort {
         }
 
         /// The strongly connected component of every node, numbered from 0: Tarjan's algorithm with an explicit
-        /// stack, so a long chain of boxes cannot exhaust the thread's stack.
-        func components() -> [Int] {
+        /// stack, so a long chain of boxes cannot exhaust the thread's stack. With `ofOcclusions` the components
+        /// of the graph without the edges between boxes standing in each other: those edges are passed over.
+        func components(ofOcclusions: Bool = false) -> [Int] {
             let count = offsets.count - 1
             var index = [Int](repeating: -1, count: count)
             var low = [Int](repeating: 0, count: count)
@@ -466,8 +481,10 @@ enum BoxSort {
                 while let (node, edge) = calls.last {
                     if edge < offsets[node + 1] {
                         calls[calls.count - 1].edge += 1
-                        let target = targets[edge].node
-                        if index[target] < 0 {
+                        let (target, apart) = targets[edge]
+                        if ofOcclusions && !apart {
+                            continue
+                        } else if index[target] < 0 {
                             visit(target)
                         } else if onStack[target] {
                             low[node] = Swift.min(low[node], index[target])

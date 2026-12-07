@@ -158,8 +158,8 @@ struct BoxSortCrowdTests {
 
     /// `count` boxes 0.5 by 0.5 by 1 standing near one place of `area` (quarter tiles, `i`, `j`, `h`), up to
     /// three quarters apart: in each other, touching each other, and in whatever stands there. Quarters,
-    /// because a quarter is a binary fraction: two boxes that touch here touch as the engine adds them up,
-    /// where 1.28 + 0.4 is past 1.68 by the last bit and the two would stand in each other.
+    /// because a quarter is a binary fraction: every sum here is exact, the boxes' and their outlines' on
+    /// screen. Boxes in hundredths, where 1.28 + 0.4 is past 1.68 by the last bit, are `BoxSortTouchTests`'.
     static func movers(_ count: Int, in area: [ClosedRange<Int>], using random: inout SplitMix64) -> [Box] {
         let middle = area.map { Int.random(in: $0, using: &random) }
         return (0..<count).map { _ in
