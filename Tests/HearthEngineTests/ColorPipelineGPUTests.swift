@@ -7,8 +7,6 @@ import Testing
 
 /// The colour pipeline on a real device (D1, provisional: linear light). Every expectation is computed here.
 @Suite struct ColorPipelineGPUTests {
-    /// The single pass and the two-pass fallback.
-    static let layouts: [GPURestrictions] = [.none, .floor]
     static let formats: [PixelFormat] = [.rgba8Unorm, .bgra8Unorm]
 
     /// The product's options, or the negative control's: the scene written without the output encode.
@@ -57,8 +55,9 @@ import Testing
     @Test(.requiresGPU) func `E-COL-1 50% white over black reads 188`() async throws {
         let solid = RGBA8(255, 255, 255, 128).premultiplied()
         #expect(solid == RGBA8(188, 188, 188, 128))
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await HarnessGPU.makeRenderer(restrictions: restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             try await Self.loadHalfWhites(renderer)
             for fill in [Quad.Fill.texture("straight"), .texture("premultiplied"), .color(solid)] {
                 for frame in Self.overBlack(fill) {
@@ -72,8 +71,9 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-COL-1 control without the output encode the same frame reads 128`() async throws {
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await HarnessGPU.makeRenderer(restrictions: restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             try await Self.loadHalfWhites(renderer)
             for frame in Self.overBlack(.texture("straight")) {
                 let image = try renderer.render(frame, target: RenderTarget(width: 4, height: 4), options: Self.options(encode: false))
@@ -130,8 +130,9 @@ import Testing
         let scene = try HarnessScene.overlay()
         let grey = RGBA8(128, 128, 128)
         let g = ColorMathTests.decode(128.0 / 255)
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await HarnessGPU.makeRenderer(restrictions: restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             try scene.load(into: renderer)
             let image = try scene.render(at: EngineTime(seconds: 2), with: renderer)
             #expect(image.width == 256 && image.height == 96)
@@ -205,8 +206,9 @@ import Testing
     @Test(.requiresGPU) func `E-COL-2 the swatch chart through the full pipeline is within deltaE2000 1 of the source`() async throws {
         let chart = try SyntheticCorpus.swatchChart()
         #expect(chart.width == 64 && chart.height == 68)
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await HarnessGPU.makeRenderer(restrictions: restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             _ = try await renderer.textures.load("chart", from: Self.chartPage(chart, .sRGB))
             for (name, frame) in Self.chartFrames(chart, texture: "chart") {
                 for format in Self.formats {
@@ -255,8 +257,9 @@ import Testing
                 solids.append(Quad(x: Float(x), y: Float(y), width: 1, height: 1, color: levels[x, y] ?? .clear))
             }
         }
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await HarnessGPU.makeRenderer(restrictions: restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             try renderer.setTexture("levels", image: levels)
             // An image is display values: its page is sRGB, premultiplied.
             let info = try #require(renderer.textures.info("levels"))
@@ -289,8 +292,9 @@ import Testing
         // 8-bit and has no extended range, so it reads white, never a wrapped or darker value.
         let light = RGBA8(255, 255, 255, 0)
         let grey = RGBA8(128, 128, 128)
-        for restrictions in Self.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await HarnessGPU.makeRenderer(restrictions: restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             let frame = FrameDescription(clearColor: grey, quads: [
                 Quad(x: 0, y: 0, width: 2, height: 4, color: light, blend: .premultipliedOver),
                 Quad(x: 0, y: 0, width: 2, height: 4, color: light, blend: .premultipliedOver),
