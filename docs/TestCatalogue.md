@@ -457,6 +457,21 @@ sets, against a loop that records what it is told and against `FrameLoop` over t
 | E-DBG-1 | Debug primitives (lines, outlined diamonds, ellipses, filled rects) in world space on the top band, compiled out of release builds | G+S | Primitives land on the expected pixels; release build contains no debug pipeline (IdleVillage hitbox overlay, `Hitboxes.md`) |
 | E-DBG-2 | Debug view of the sort boxes and hit shapes (D14, D17) | G+S | The wireframe of a box of known footprint and height lands on the analytic pixels; compiled out of release builds |
 
+### E-SHAPE: shapes in shipping builds
+
+What a game with many units draws over and among its sprites, in release builds (HE-15): bars anchored over
+sprites and the placement ghost. Anything numerous or attached to a world object is the engine's; a handful of
+interactive UI stays the host's, through E-CAM-6. Rings, shaped highlights and the drag rectangle are a later
+ticket's.
+
+| Id | Requirement | Kind | Pass |
+|---|---|---|---|
+| E-SHAPE-1 | A bar keeps its size in points at any zoom, and its anchor follows its sprite | G+P | A bar of `FrameDescription.bars` is drawn at its anchor's place in the view plus its rectangle, in points: at two zooms its pixels are the bar composited in the test where the sprite's anchor went, the same width and height in pixels, within 1/255. In the plan, over 1,000 seeded cameras, anchors and elevations, its corners are `(viewPoint(anchor) + rect) * pixelsPerPoint` computed in the test, a grid anchor through the projection and its height. Negative control: a bar whose size follows the camera's scale fails the comparison |
+| E-SHAPE-2 | A bar's fill fraction is a branch of the sprite shader: one instance, no pipeline | G+P | Left of `fraction * width` a bar is its fill colour, right of it its track, and the pixel the edge crosses is their mix by the part the fill covers, each composited over the ground in the test, within 1/255. Fraction 0 is the track and 1 the fill, the bytes a colour draws. The precompiled pipeline set is what it was (E-PSO-2) and an instance stays 128 bytes; 200 bars over 200 sprites of one page are 200 more instances in the sprites' 1 draw, and planning 200 more bars allocates 0 times more. Negative control: a bar that ignores its fraction fails the comparison |
+| E-SHAPE-3 | Bars are a band above every world sprite and below screen space | G+P | A bar anchored to a sprite is drawn over a taller sprite that stands in front of that sprite, whatever the sprites' keys, bands and boxes; a screen-space sprite is drawn over the bar, and a later bar over an earlier one. In the plan every bar's draw follows every world sprite's and precedes every screen sprite's. Negative control: the bar drawn as a sprite with its own sprite's key is hidden by the taller sprite and fails the comparison |
+| E-SHAPE-4 | A placement ghost is its sprite at a tint and a ghost alpha, in its own world band | G+P | A sprite with tint T and alpha a draws every layer as E-BLEND-5's tint T at a: the layer times T times a, composited over the ground in the test, within 1/255, and two tints give two pictures. It keeps its order key: its draw order is the untinted sprite's, a sprite in front of it covers it and it covers one behind. Negative control: a ghost whose alpha stays 1, and one with the identity tint, fail the comparison |
+| E-SHAPE-5 | A frame without bars is the frame it was (the pattern of E-GRID-6) | G+P | A frame renders byte-identically with no bar, with bars that have no area and with bars outside the view; the draws and places of everything else are the same values with bars and without. Negative control: one visible bar changes the bytes |
+
 ### E-RPT: harness and frame report (D22)
 
 The headless harness is a command-line tool on the engine library. Per run it emits a PNG, a JSON frame report,
