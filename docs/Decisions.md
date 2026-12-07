@@ -47,8 +47,9 @@ on demand when nothing on screen changes, and lower the rate while only slow amb
 `research/performance-and-power.md` section 2; tests E-RATE-1..4.
 
 **D4. Metal API level (owner, 2026-11-25: "stay up to date, but if there is no improvement, stick with Metal 3").**
-The engine uses the Metal 3-era API and Apple5 features only, behind one small internal GPU protocol so a Metal 4
-back end can be added without touching the rest. Why Metal 4 brings no improvement here:
+The engine uses the Metal 3-era API and Apple5 features only, behind one small internal GPU protocol. The seam
+covers the offscreen render today; a Metal 4 back end moves the on-screen path behind it first. Why Metal 4 brings
+no improvement here:
 - Its gains are lower CPU encode overhead (command allocators, argument tables, residency sets, explicit barriers)
   and faster, controllable pipeline compilation (`MTL4Compiler`, flexible pipelines). This engine plans 8 or fewer
   draws per frame (E-BATCH-1) with a CPU encode budget of 2 ms or less (D-GPU-1), and fewer than 10 pipelines, all

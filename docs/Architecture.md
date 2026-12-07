@@ -1308,12 +1308,12 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   `GPU/MetalFrameSubmitter.swift:16` hold `MetalBackend`, and `FrameLoop`'s public initialiser builds both Metal
   types by name (`Loop/FrameLoop.swift:268-273`). So a conformer alone draws no frame on screen. Off the
   protocol, as members of the two Metal types:
-  - the **on-screen encode**: every frame on screen goes through `GPU/MetalFrameSubmitter.swift:90`,
+  - the **on-screen encode**: every frame on screen goes through `GPU/MetalFrameSubmitter.swift:94`,
     `backend.encode(_:into:format:commands:instances:)` (`GPU/MetalBackend.swift:360`), whose parameters are an
     `MTLTexture`, an `MTLCommandBuffer` and an `MTLBuffer`; the submitter makes the command buffer on its own
     `MTLCommandQueue` and presents a `CAMetalDrawable`;
   - the **instance ring** (HE-6, HE-72): `MetalFrameSubmitter`'s three `MTLBuffer`s and `instanceBuffer(for:slot:)`
-    (`GPU/MetalFrameSubmitter.swift:32`, `:117`); `FrameSlots`, who holds which slot, is pure and would carry over;
+    (`GPU/MetalFrameSubmitter.swift:35`, `:121`); `FrameSlots`, who holds which slot, is pure and would carry over;
   - the **page binding**: `encode` casts each slot's page to `MetalPage` and binds its texture
     (`GPU/MetalBackend.swift:408`), and both holders make their `TextureLibrary` over a `MetalPageBackend` from
     the back end's `door`. `PageBackend` and `TexturePage` are protocols already; which one a library is made
