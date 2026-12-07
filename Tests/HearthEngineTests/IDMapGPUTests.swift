@@ -23,8 +23,10 @@ import Testing
         let values: [UInt32] = [1, 255, 256, 65_535, 65_536, 16_777_215]
         let frame = FrameDescription(quads: values.indices.map { Quad(x: Float($0), y: 0, width: 1, height: 1, color: .red) })
         let target = RenderTarget(width: 7, height: 1)
-        for restrictions in [GPURestrictions.none, .floor] {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await HarnessGPU.makeCapturingRenderer(restrictions: restrictions)
+            // A capture's counters are its frame's, as a render's are: the id pass adds none to them.
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             let plan = try renderer.plan(frame, target: target)
             let captured = try renderer.backend.capture(plan, ids: values, target: target)
             #expect(Self.ids(captured.ids) == values.map { Int($0) } + [0])
@@ -64,8 +66,10 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-RPT-8 the id pass samples the level and the filter the frame samples`() async throws {
-        for restrictions in [GPURestrictions.none, .floor] {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await HarnessGPU.makeCapturingRenderer(restrictions: restrictions)
+            // A capture's counters are its frame's, as a render's are: the id pass adds none to them.
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             let all = TextureRegion(name: "all", x: 0, y: 0, width: 8, height: 8)
             // Two pages of two levels: one covered only at level 1, the other only at level 0.
             let deep = try TextureFixtures.flatLevels(width: 8, height: 8, levels: 2, regions: [all]) { $0 == 1 ? .white : .clear }
@@ -164,8 +168,10 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-RPT-8 the id map names the drawable whose colour the image shows`() async throws {
-        for restrictions in [GPURestrictions.none, .floor] {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await HarnessGPU.makeCapturingRenderer(restrictions: restrictions)
+            // A capture's counters are its frame's, as a render's are: the id pass adds none to them.
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             let (frame, colors, target) = try Self.silhouettes(into: renderer)
             // One batch of six pages.
             let whole = try renderer.capture(frame, target: target)
@@ -219,8 +225,10 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-RPT-8 a capture leaves the frame as it was`() async throws {
-        for restrictions in [GPURestrictions.none, .floor] {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await HarnessGPU.makeCapturingRenderer(restrictions: restrictions)
+            // A capture's counters are its frame's, as a render's are: the id pass adds none to them.
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             for scene in try HarnessScene.catalogue() {
                 try scene.load(into: renderer)
                 for format in [PixelFormat.rgba8Unorm, .bgra8Unorm] {
@@ -251,8 +259,11 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-RPT-8 a renderer without the id stage refuses a capture`() async throws {
-        for (restrictions, layout) in PipelineTests.layouts {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await HarnessGPU.makeRenderer(restrictions: restrictions)
+            let layout = renderer.capabilities.passLayout
+            // The frame drawn after the refused capture is the one counted.
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             let warmed = renderer.counters
             #expect(throws: EngineError.gpuFailure("pipeline solidID/opaque/\(layout)/ids was not built at warm-up")) {
                 _ = try renderer.capture(FrameDescription(quads: [Quad(x: 0, y: 0, width: 1, height: 1, color: .red)]), target: RenderTarget(width: 2, height: 2))

@@ -417,6 +417,7 @@ import Testing
         let target = RenderTarget(width: 14, height: 12)
         for layout in bothPassLayouts {
             let renderer = try await HarnessGPU.makeCapturingRenderer(restrictions: layout.restrictions)
+            defer { #expect(renderer.counters.renderPasses == layout.passes) }
             try renderer.setTexture("ramp", image: try SpriteGPUTests.ramp())
             // In a solid batch, and in a textured one behind a sprite of a page.
             for textured in [false, true] {

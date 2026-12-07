@@ -61,8 +61,9 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-PICK-1 the first hit equals the id buffer at 1000 seeded points`() async throws {
-        for restrictions in [GPURestrictions.none, .floor] {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await HarnessGPU.makeCapturingRenderer(restrictions: restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             for seed in [261 as UInt64, 2610] {
                 let (wrong, owned) = try Self.disagreements(renderer, seed: seed) { $0.first }
                 #expect(wrong == 0, "\(restrictions) seed \(seed)")

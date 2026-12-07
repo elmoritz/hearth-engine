@@ -663,7 +663,7 @@ import Testing
                 }
                 #expect(judged > 25 * 3000, "\(kind)")
                 // 36 tiles of one page are one draw.
-                #expect(renderer.counters.draws == 2 && renderer.counters.textureBinds == 1)
+                #expect(renderer.counters.draws == 2 && renderer.counters.textureBinds == 1 && renderer.counters.renderPasses == layout.passes)
             }
         }
     }
@@ -697,8 +697,9 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-RPT-8 the id map names the tile a pixel shows`() async throws {
-        for restrictions in [GPURestrictions.none, .floor] {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await HarnessGPU.makeCapturingRenderer(restrictions: restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             for kind in CorpusProjection.allCases {
                 let start = kind == .orthogonal ? WorldPoint(x: 8.3, y: 6.6) : WorldPoint(x: 104.3, y: 6.6)
                 let projection = try Self.projection(kind, zoom: 1.37, origin: start)

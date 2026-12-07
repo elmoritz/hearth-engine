@@ -94,8 +94,9 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-RPT-4 opaque full-quad sprites equal their quad within 1 px`() async throws {
-        for restrictions in [GPURestrictions.none, .floor] {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await HarnessGPU.makeCapturingRenderer(restrictions: restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             try renderer.setTexture("flat", image: try SyntheticCorpus.flat(.white, width: 16, height: 8))
             let report = try Self.observe(renderer, Self.frame(Self.opaque())).report
             #expect(report.disagreements().isEmpty)
@@ -162,8 +163,9 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-RPT-5 A hides a quarter of B`() async throws {
-        for restrictions in [GPURestrictions.none, .floor] {
+        for (restrictions, passCount) in bothPassLayouts {
             let renderer = try await HarnessGPU.makeCapturingRenderer(restrictions: restrictions)
+            defer { #expect(renderer.counters.renderPasses == passCount, "\(restrictions)") }
             let observed = try #require(try Self.observe(renderer, Self.frame(Self.quarter())).report.observed)
             let hidden = try #require(observed.drawables[0].hidden)
             #expect(abs(hidden - 0.25) <= 0.01)
