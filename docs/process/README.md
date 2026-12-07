@@ -80,6 +80,13 @@ The catalogue says what must be true. These rules say what a test has to look li
 10. **Numbers the catalogue states get a probe.** A row that names a count (draws per frame, pipelines, bytes)
     gets a `PERF` count probe (`scripts/perf.py`), so the next ticket cannot raise it unnoticed.
 11. **A bug found in review gets a regression test** named for the id it violated.
+12. **Both pass layouts through the one list** (E-PASS-5, HE-104). A GPU test that runs on the single pass and on
+    the two-pass fallback iterates `bothPassLayouts` (`Tests/HearthEngineTests/Support/GPU.swift`) and asserts
+    `renderer.counters.renderPasses` against the list's count after its renders, on each layout; otherwise a
+    renderer that fell back silently proves the row on the fallback twice. The lint rule `pass-count` fails a
+    list of the two layouts written anywhere else and a loop over the list that does not name the counter. A loop
+    that renders no frame holds the layout chosen (`passLayout.passes.count`) and carries
+    `// lint:allow pass-count - <why>`.
 
 ## The gate
 

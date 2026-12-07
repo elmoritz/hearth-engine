@@ -23,6 +23,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 IMPORT = (r"^\s*(?:@\w+(?:\([^)]*\))?\s+)*import\s+(?:(?:typealias|struct|class|enum|protocol|let|var|func)\s+)?"
           r"(?!(?:typealias|struct|class|enum|protocol|let|var|func|%s)\b)\w")
 
+# The two pass layouts as a list literal that is iterated (`in [`) or bound (`= [`, not a comparison): `.none` first,
+# `.floor` after it, bare or in tuples. Or the one list, `bothPassLayouts`, bound to another name.
+PASS_LIST = (r"(?:\bin|(?<![=!<>])=)\s*\[\s*\(?\s*(?:GPURestrictions)?\.none\b[^\]]*[(,]\s*(?:GPURestrictions)?\.floor\b"
+             r"|(?<![=!<>])=\s*bothPassLayouts\b(?!\s*\.)")
+
 # (rule, enforces, path regex, exempt path regex or None, pattern, message)
 RULES = [
     ("clock", "E-HAR-2", r"^(Sources|Tests)/.*\.swift$", r"DisplayLink",
@@ -81,7 +86,13 @@ RULES = [
      "HearthEngine imports Foundation, Metal, QuartzCore, os and Dispatch only (Architecture, module map)"),
     ("host-imports", "E-HOST-1", r"^Sources/HearthHost/.*\.swift$", None, IMPORT % "AppKit|HearthEngine",
      "HearthHost imports AppKit and HearthEngine only (Architecture, module map)"),
+    ("pass-count", "E-PASS-5", r"^Tests/.*\.swift$", None, PASS_LIST,
+     "the two pass layouts as a list of the test's own; iterate bothPassLayouts, which carries the pass count of each"),
 ]
+# The other half of pass-count: a loop over the one list, whose body must name the counter.
+PASS_LOOP = re.compile(r"\bfor\b.*\bin\s+bothPassLayouts\b(.*)")
+PASS_LOOP_PATHS = re.compile(r"^Tests/.*\.swift$")
+PASS_LOOP_MESSAGE = "a loop over bothPassLayouts that asserts no pass count; its body names renderPasses"
 EMOJI = re.compile("[%s-%s%s-%s%s%s%s]" % tuple(chr(c) for c in (0x1F000, 0x1FAFF, 0x2600, 0x27BF, 0x2B50, 0x2B55, 0xFE0F)))
 EMOJI_PATHS = re.compile(r"\.(swift|metal|h|md|py|sh|json|yml|yaml|txt)$|^scripts/[^/.]+$|^Package\.swift$")
 ALLOW = re.compile(r"lint:allow\s+([a-z0-9-]+)\s*(?:-\s*(\S.*))?")
@@ -104,11 +115,30 @@ def code_part(line):
     return line if i < 0 else line[:i]
 
 
+def loop_names(lines, n, rest, word):
+    """Whether the loop whose header is line `n` (1-based) names `word` in its body: in `rest`, what the header has
+    after the list, or in the code of a line below that is indented deeper than the header. The body ends at the
+    first line that is not (blank lines aside), so a mention after the closing brace is none."""
+    if word in rest:
+        return True
+    header = lines[n - 1]
+    indent = len(header) - len(header.lstrip())
+    for line in lines[n:]:
+        if not line.strip():
+            continue
+        if len(line) - len(line.lstrip()) <= indent:
+            return False
+        if word in code_part(line):
+            return True
+    return False
+
+
 def lint(root, paths=None):
     hits = []
     for rel in sorted(paths if paths is not None else tracked(root)):
         full = os.path.join(root, rel)
         rules = [r for r in RULES if re.search(r[2], rel) and not (r[3] and re.search(r[3], rel))]
+        loops = bool(PASS_LOOP_PATHS.search(rel))
         emoji = bool(EMOJI_PATHS.search(rel)) or bool(EMOJI.search(rel))
         if not rules and not emoji:
             continue
@@ -147,6 +177,12 @@ def lint(root, paths=None):
                             hits.append((rel, n, rule, "lint:allow without a reason"))
                         continue
                     hits.append((rel, n, rule, message))
+            loop = PASS_LOOP.search(code) if loops else None
+            if loop and not loop_names(lines, n, loop.group(1), "renderPasses"):
+                if "pass-count" not in allowed:
+                    hits.append((rel, n, "pass-count", PASS_LOOP_MESSAGE))
+                elif not allowed["pass-count"]:
+                    hits.append((rel, n, "pass-count", "lint:allow without a reason"))
     return hits
 
 
@@ -235,6 +271,39 @@ def self_test():
         "Tests/EngineTests/T.swift": [("try await Task.sleep(for: .seconds(1))", ["sleep"]),
                                       ("let x = try! f()", []),
                                       ("let s = load(\"sheet.json\")", ["manifest"])],
+        "Tests/EngineTests/P.swift": [
+            ("for restrictions in [GPURestrictions.none, .floor] {", ["pass-count"]),
+            ("static let layouts: [GPURestrictions] = [.none, .floor]", ["pass-count"]),
+            ("let pairs = [(GPURestrictions.none, PassLayout.singlePass), (.floor, .twoPass)]", ["pass-count"]),
+            ("#expect(list.map(\\.restrictions) == [.none, .floor])", []),
+            ("let one = [GPURestrictions.none]", []),
+            ("static let layouts = bothPassLayouts", ["pass-count"]),
+            ("let single = try #require(bothPassLayouts.first)", []),
+            ("let list = [.none, .floor] // lint:allow pass-count - the one definition", []),
+            ("for layout in bothPassLayouts {", []),
+            ("    #expect(renderer.counters.renderPasses == layout.passes)", []),
+            ("}", []),
+            ("for layout in bothPassLayouts {", ["pass-count"]),
+            ("    // renderPasses in a comment", []),
+            ("    render(layout)", []),
+            ("}", []),
+            ("#expect(renderer.counters.renderPasses == 1)", []),
+            ("for (restrictions, passes) in bothPassLayouts {", []),
+            ("", []),
+            ("    for format in formats {", []),
+            ("        #expect(renderer.counters.renderPasses == passes)", []),
+            ("    }", []),
+            ("}", []),
+            ("for layout in bothPassLayouts { #expect(counters.renderPasses == layout.passes) }", []),
+            ("for layout in bothPassLayouts {}", ["pass-count"]),
+            ("// lint:allow pass-count - no frame is rendered", []),
+            ("for layout in bothPassLayouts {", []),
+            ("}", []),
+            ("for layout in bothPassLayouts { // lint:allow pass-count", ["pass-count"]),
+            ("}", []),
+            ("for layout in bothPassLayouts {", ["pass-count"]),
+        ],
+        "Sources/Engine/P.swift": [("for restrictions in [GPURestrictions.none, .floor] {}", [])],
         "Package.swift": [(".package(url: \"x\", from: \"1.0.0\"),", ["deps"])],
         "docs/x.md": [("fine", []), ("party \U0001F389", ["emoji"])],
     }

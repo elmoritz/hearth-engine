@@ -250,6 +250,108 @@ import Testing
         #expect(try Repo.lintTree().filter { $0.contains("[wide-colour]") } == [])
     }
 
+    // MARK: E-PASS-5: a test on both pass layouts is held to the pass count of each
+
+    /// The one list's name and the two layouts as a literal, in pieces: this file is linted too.
+    static let passList = "both" + "PassLayouts"
+    static let passLiteral = "[GPURestrictions" + ".none, .floor]"
+    static let passAssertion = "    #expect(renderer.counters.renderPasses == layout.passes)"
+
+    @Test func `E-PASS-5 the pass-count lint passes a loop over bothPassLayouts that names renderPasses`() throws {
+        let hits = try Repo.lint(fixture: "pass-count", [
+            "Tests/EngineTests/T.swift": [
+                "for layout in \(Self.passList) {", "    render(layout.restrictions)", Self.passAssertion, "}",
+                // The destructured form, and the assertion in a loop of the body.
+                "for (restrictions, passes) in \(Self.passList) {", "", "    for format in formats {",
+                "        #expect(renderer.counters.renderPasses == passes)", "    }", "}",
+                // On the header's own line.
+                "for layout in \(Self.passList) { #expect(counters.renderPasses == layout.passes) }",
+                // The list read without being iterated.
+                "let single = try #require(\(Self.passList).first)",
+            ],
+        ])
+        #expect(hits == [])
+    }
+
+    @Test func `E-PASS-5 control a fixture with the literal list fails the check`() throws {
+        let lines = [
+            "for restrictions in \(Self.passLiteral) {",
+            "static let layouts: [GPURestrictions] = [" + ".none, .floor]",
+            "for (restrictions, layout) in [(GPURestrictions" + ".none, PassLayout.singlePass), (.floor, .twoPass)] {",
+            "static let layouts: [(GPURestrictions, PassLayout)] = [(" + ".none, .singlePass), (.floor, .twoPass)]",
+        ]
+        let hits = try Repo.lint(fixture: "pass-count-control", ["Tests/EngineTests/T.swift": lines, "Sources/Engine/A.swift": lines])
+        // Each form on its line, in a test file; the rule reads no source of the engine.
+        #expect(hits == (1...4).map { "Tests/EngineTests/T.swift:\($0): [pass-count]" })
+    }
+
+    @Test func `E-PASS-5 the pass-count lint fails on a loop over bothPassLayouts without renderPasses`() throws {
+        let hits = try Repo.lint(fixture: "pass-count-loop", [
+            "Tests/EngineTests/T.swift": [
+                "for layout in \(Self.passList) {", "    render(layout.restrictions)", "}",
+                "    for (restrictions, _) in \(Self.passList) {", "        render(restrictions)", "    }",
+                // The list under another name would be iterated unseen.
+                "static let layouts = " + Self.passList,
+            ],
+        ])
+        #expect(hits == ["Tests/EngineTests/T.swift:1: [pass-count]", "Tests/EngineTests/T.swift:4: [pass-count]", "Tests/EngineTests/T.swift:7: [pass-count]"])
+    }
+
+    @Test func `E-PASS-5 renderPasses after the loop or in a comment does not count and a comparison is no list`() throws {
+        let hits = try Repo.lint(fixture: "pass-count-edge", [
+            "Tests/EngineTests/T.swift": [
+                // After the closing brace.
+                "for layout in \(Self.passList) {", "    render(layout.restrictions)", "}", "#expect(renderer.counters.renderPasses == 1)",
+                // In a comment of the body only.
+                "for layout in \(Self.passList) {", "    // renderPasses is not asserted here", "    render(layout.restrictions)", "}",
+                // A comparison with the two layouts, and a list of one.
+                "#expect(list.map(\\.restrictions) == [" + ".none, .floor])", "let one = [GPURestrictions" + ".none]",
+                // An empty body, and a loop the file ends in.
+                "for layout in \(Self.passList) {}",
+                "for layout in \(Self.passList) {",
+            ],
+        ])
+        #expect(hits == [1, 5, 11, 12].map { "Tests/EngineTests/T.swift:\($0): [pass-count]" })
+    }
+
+    @Test func `E-PASS-5 a marker needs its reason`() throws {
+        let marker = "// lint:allow " + "pass-count"
+        let hits = try Repo.lint(fixture: "pass-count-marker", [
+            "Tests/EngineTests/T.swift": [
+                marker + " - no frame is rendered", "for layout in \(Self.passList) {", "}",
+                "let list = \(Self.passLiteral) " + marker + " - the one definition", "let other = 1",
+                "for layout in \(Self.passList) { " + marker, "}",
+                "let list = \(Self.passLiteral) " + marker,
+            ],
+        ])
+        #expect(hits == ["Tests/EngineTests/T.swift:6: [pass-count]", "Tests/EngineTests/T.swift:8: [pass-count]"])
+    }
+
+    @Test func `E-PASS-5 the tree holds every loop over both pass layouts to its pass count`() throws {
+        #expect(try Repo.lintTree().filter { $0.contains("[pass-count]") } == [])
+        // The rule has loops to read, and the two layouts are written down once.
+        var loops = 0
+        var marked = [String]()
+        for path in Repo.sourceFiles() where path.hasPrefix("Tests/") && path.hasSuffix(".swift") {
+            let lines = try Repo.read(path).components(separatedBy: "\n")
+            loops += lines.filter { $0.contains(" in " + Self.passList) }.count
+            marked += lines.filter { $0.contains("lint:allow " + "pass-count") }.map { _ in path }
+        }
+        #expect(loops >= 100)
+        #expect(marked == Self.passMarkers)
+    }
+
+    /// The files that carry a `pass-count` marker, once per marker: the definition of the list, and each loop that
+    /// renders no frame and so has no pass count.
+    static let passMarkers = [
+        // The on-screen warm-up probe: no frame is submitted.
+        "Tests/HearthEngineTests/LoopGPUTests.swift",
+        // E-PSO-2's warmed set and its probe, E-PSO-3's failing init and its build count: no frame is rendered.
+        "Tests/HearthEngineTests/PipelineTests.swift", "Tests/HearthEngineTests/PipelineTests.swift",
+        "Tests/HearthEngineTests/PipelineTests.swift", "Tests/HearthEngineTests/PipelineTests.swift",
+        "Tests/HearthEngineTests/Support/GPU.swift",
+    ]
+
     // MARK: E-VAL-1, the control of the validation step
 
     @Test func `E-VAL-1 control a validation message or a missing banner fails the gate's validation step`() throws {
