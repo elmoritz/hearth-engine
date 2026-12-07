@@ -48,6 +48,44 @@ import Testing
         }
     }
 
+    @Test func `E-SORT-12 the pinned trace reports no cycle on any of its 90 frames`() throws {
+        let (frames, grid) = try Self.frames()
+        let view = BoxSort.View(grid)
+        let cache = BoxSort.Cache()
+        var (ringed, occlusions, standing) = (0, 0, 0)
+        for (index, frame) in frames.enumerated() {
+            let plain = try SpriteOrder.sorted(of: frame.sprites, projection: grid)
+            let cached = try SpriteOrder.sorted(of: frame.sprites, projection: grid, cache: cache)
+            #expect(plain.cycles.isEmpty && cached.cycles.isEmpty, "frame \(index): \(plain.cycles)")
+            #expect(cached.order == plain.order, "frame \(index)")
+            var place = [Int](repeating: 0, count: frame.sprites.count)
+            for (position, sprite) in plain.order.enumerated() { place[sprite] = position }
+            let extents = try frame.sprites.map { try #require(BoxSortCacheTests.extent($0)) }
+            let rects = extents.map { BoxSort.Rect($0, view) }
+            var before = Array(repeating: [Int](), count: extents.count)
+            for a in extents.indices {
+                for b in extents.indices where b > a && rects[a].overlaps(rects[b]) {
+                    let relation = BoxSort.relation(extents[a], extents[b], view: view)
+                    guard relation != .none else { continue }
+                    let (first, second) = relation == .behind ? (a, b) : (b, a)
+                    before[first].append(second)
+                    // Two movers that are apart, one hiding the other: drawn in that order, whatever ring
+                    // the movers standing in them close.
+                    if (0..<3).contains(where: { extents[a].max[$0] <= extents[b].min[$0] || extents[b].max[$0] <= extents[a].min[$0] }) {
+                        #expect(place[first] < place[second], "frame \(index): \(a) \(b)")
+                        occlusions += 1
+                    } else {
+                        standing += 1
+                    }
+                }
+            }
+            if BoxOracle.components(before).contains(where: { $0.count > 1 }) { ringed += 1 }
+        }
+        // The trace is the case: movers hide each other and stand in each other on it, and in some frames the
+        // relation holds a ring, which is broken and is no cycle of occlusions.
+        #expect(ringed > 0 && occlusions > 10_000 && standing > 1000, "\(ringed) frames with a ring, \(occlusions) occlusions, \(standing) pairs standing in each other")
+    }
+
     // MARK: unhappy
 
     @Test func `E-SORT-11 the percentile of no sample is refused`() {
@@ -109,8 +147,9 @@ import Testing
             let plain = try SpriteOrder.sorted(of: frame.sprites, projection: grid)
             let cached = try SpriteOrder.sorted(of: frame.sprites, projection: grid, cache: cache)
             #expect(cached.order == plain.order)
-            // Movers that stand in each other intersect, and the rule for intersecting boxes is not transitive:
-            // the frames with a cycle and the most movers in the cycles of one frame.
+            // The frames with a cycle and the most movers in the cycles of one frame: 0 since HE-144 (E-SORT-12).
+            // Movers that stand in each other are of one size and are ordered by their centres, and a ring
+            // they close with movers that hide each other is no cycle of occlusions.
             if !plain.cycles.isEmpty { cyclic += 1 }
             inCycles = max(inCycles, plain.cycles.map(\.ids.count).reduce(0, +))
             fullest = max(fullest, plain.pairTests)

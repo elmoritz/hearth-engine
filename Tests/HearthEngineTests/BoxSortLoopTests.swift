@@ -88,6 +88,20 @@ import Testing
         #expect(rig.frames == 3)
     }
 
+    @Test func `E-SORT-12 the loop warns of no ring through boxes standing in each other`() throws {
+        let rig = try Self.rig()
+        // The constructed ring: one box behind another and a third standing in both. Broken, not reported.
+        let ring = BoxSortCrowdTests.ringSprites()
+        Self.draw(rig, ring, times: 3)
+        #expect(rig.events.isEmpty && rig.frames == 3)
+        // A cycle of occlusions beside it is reported as ever, and alone.
+        let cycle = Self.cycle(10, ids: [4, 5, 6])
+        Self.draw(rig, ring + cycle, times: 2)
+        #expect(rig.events == [Self.warning([4, 5, 6])])
+        Self.draw(rig, ring, times: 2)
+        #expect(rig.events == [Self.warning([4, 5, 6])])
+    }
+
     @Test(.requiresGPU) func `E-SORT-8 the on-screen submitter reports its frame's cycles`() async throws {
         let device = try LoopGPUTests.device()
         let (layer, surface) = try LoopGPUTests.surface()
