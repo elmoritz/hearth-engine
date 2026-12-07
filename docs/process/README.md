@@ -84,9 +84,12 @@ The catalogue says what must be true. These rules say what a test has to look li
     the two-pass fallback iterates `bothPassLayouts` (`Tests/HearthEngineTests/Support/GPU.swift`) and asserts
     `renderer.counters.renderPasses` against the list's count after its renders, on each layout; otherwise a
     renderer that fell back silently proves the row on the fallback twice. The lint rule `pass-count` fails a
-    list of the two layouts written anywhere else and a loop over the list that does not name the counter. A loop
-    that renders no frame holds the layout chosen (`passLayout.passes.count`) and carries
-    `// lint:allow pass-count - <why>`.
+    list of the two layouts written anywhere else, in either order, and the list iterated (a `for ... in` loop, a
+    `forEach`, the `arguments:` of a `@Test`) by a body that does not name the counter. A loop that renders no
+    frame holds the layout chosen (`passLayout.passes.count`) and carries `// lint:allow pass-count - <why>`.
+    The rule cannot read a test that makes its two renderers by name (`makeRenderer()` and
+    `makeRenderer(restrictions: .floor)`): such a test asserts 1 pass on the first and 2 on the second itself,
+    and the reviewer reads that it does.
 
 ## The gate
 

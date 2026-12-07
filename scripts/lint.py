@@ -23,10 +23,13 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 IMPORT = (r"^\s*(?:@\w+(?:\([^)]*\))?\s+)*import\s+(?:(?:typealias|struct|class|enum|protocol|let|var|func)\s+)?"
           r"(?!(?:typealias|struct|class|enum|protocol|let|var|func|%s)\b)\w")
 
-# The two pass layouts as a list literal that is iterated (`in [`) or bound (`= [`, not a comparison): `.none` first,
-# `.floor` after it, bare or in tuples. Or the one list, `bothPassLayouts`, bound to another name.
-PASS_LIST = (r"(?:\bin|(?<![=!<>])=)\s*\[\s*\(?\s*(?:GPURestrictions)?\.none\b[^\]]*[(,]\s*(?:GPURestrictions)?\.floor\b"
-             r"|(?<![=!<>])=\s*bothPassLayouts\b(?!\s*\.)")
+# The two pass layouts as a list literal on one line, wherever it stands (iterated, bound, passed, returned) except
+# as the right side of `==` or `!=`: one layout first and the other after it, in either order, bare or in tuples.
+# Or the one list, `bothPassLayouts`, bound to another name, whole or through a member that yields a list; one
+# element or a number of it (`.first`, `.last`, `.count`, `.isEmpty`, a subscript) is no list.
+PASS_LIST = (r"(?:^|(?<=\S)(?<![=!]=))\s*\[\s*\(?\s*(?:GPURestrictions)?\."
+             r"(?:none\b[^\]]*[(,]\s*(?:GPURestrictions)?\.floor|floor\b[^\]]*[(,]\s*(?:GPURestrictions)?\.none)\b"
+             r"|(?<![=!])=\s*bothPassLayouts\b(?!\s*(?:\.(?:first|last|count|isEmpty)\b|\[))")
 
 # (rule, enforces, path regex, exempt path regex or None, pattern, message)
 RULES = [
@@ -89,10 +92,15 @@ RULES = [
     ("pass-count", "E-PASS-5", r"^Tests/.*\.swift$", None, PASS_LIST,
      "the two pass layouts as a list of the test's own; iterate bothPassLayouts, which carries the pass count of each"),
 ]
-# The other half of pass-count: a loop over the one list, whose body must name the counter.
+# The other half of pass-count: the one list iterated, by a `for ... in` loop, by a `forEach` closure or as the
+# `arguments:` of a parameterized test. The body of the loop, the closure or the test function must name the counter.
 PASS_LOOP = re.compile(r"\bfor\b.*\bin\s+bothPassLayouts\b(.*)")
+PASS_EACH = re.compile(r"\bbothPassLayouts\b.*\.forEach\b(.*)")
+PASS_ARGUMENTS = re.compile(r"\barguments\s*:\s*bothPassLayouts\b")
 PASS_LOOP_PATHS = re.compile(r"^Tests/.*\.swift$")
-PASS_LOOP_MESSAGE = "a loop over bothPassLayouts that asserts no pass count; its body names renderPasses"
+PASS_LOOP_MESSAGE = "bothPassLayouts iterated with no pass count asserted; the body names renderPasses"
+# How far below its `arguments:` line a parameterized test's `func` is looked for (the rest of the attribute).
+PASS_ARGUMENTS_REACH = 4
 EMOJI = re.compile("[%s-%s%s-%s%s%s%s]" % tuple(chr(c) for c in (0x1F000, 0x1FAFF, 0x2600, 0x27BF, 0x2B50, 0x2B55, 0xFE0F)))
 EMOJI_PATHS = re.compile(r"\.(swift|metal|h|md|py|sh|json|yml|yaml|txt)$|^scripts/[^/.]+$|^Package\.swift$")
 ALLOW = re.compile(r"lint:allow\s+([a-z0-9-]+)\s*(?:-\s*(\S.*))?")
@@ -131,6 +139,27 @@ def loop_names(lines, n, rest, word):
         if word in code_part(line):
             return True
     return False
+
+
+def test_names(lines, n, word):
+    """Whether the parameterized test whose `arguments:` is on line `n` (1-based) names `word` in its function's
+    body: the `func` is on that line or one of the few below it, and its body is what follows its opening brace,
+    read as a loop's is. The function's own name is no body, and an attribute no `func` follows has none."""
+    for k in range(n, min(n + PASS_ARGUMENTS_REACH, len(lines)) + 1):
+        code = code_part(lines[k - 1])
+        at = re.search(r"\bfunc\b", code)
+        if at:
+            brace = code.find("{", at.end())
+            return loop_names(lines, k, code[brace + 1:] if brace >= 0 else "", word)
+    return False
+
+
+def iterates_unheld(lines, n, code):
+    """Whether line `n` (1-based) iterates the one list of pass layouts without `renderPasses` in the body."""
+    loop = PASS_LOOP.search(code) or PASS_EACH.search(code)
+    if loop:
+        return not loop_names(lines, n, loop.group(1), "renderPasses")
+    return bool(PASS_ARGUMENTS.search(code)) and not test_names(lines, n, "renderPasses")
 
 
 def lint(root, paths=None):
@@ -177,8 +206,7 @@ def lint(root, paths=None):
                             hits.append((rel, n, rule, "lint:allow without a reason"))
                         continue
                     hits.append((rel, n, rule, message))
-            loop = PASS_LOOP.search(code) if loops else None
-            if loop and not loop_names(lines, n, loop.group(1), "renderPasses"):
+            if loops and iterates_unheld(lines, n, code):
                 if "pass-count" not in allowed:
                     hits.append((rel, n, "pass-count", PASS_LOOP_MESSAGE))
                 elif not allowed["pass-count"]:
@@ -302,6 +330,60 @@ def self_test():
             ("for layout in bothPassLayouts { // lint:allow pass-count", ["pass-count"]),
             ("}", []),
             ("for layout in bothPassLayouts {", ["pass-count"]),
+        ],
+        "Tests/EngineTests/Q.swift": [
+            ("@Test(.requiresGPU, arguments: bothPassLayouts)", ["pass-count"]),
+            ("func a(layout: Layout) async throws {", []),
+            ("    render(layout.restrictions)", []),
+            ("}", []),
+            ("@Test(.requiresGPU, arguments: bothPassLayouts)", []),
+            ("func b(layout: Layout) async throws {", []),
+            ("    #expect(render(layout.restrictions).counters.renderPasses == layout.passes)", []),
+            ("}", []),
+            ("@Test(arguments: bothPassLayouts) func c(layout: Layout) throws { #expect(counters.renderPasses == layout.passes) }", []),
+            ("@Test(arguments: bothPassLayouts) func `renderPasses in a name`(layout: Layout) throws {", ["pass-count"]),
+            ("}", []),
+            ("@Test(", []),
+            ("    arguments: bothPassLayouts", []),
+            (")", []),
+            ("func d(layout: Layout) throws {", []),
+            ("    #expect(counters.renderPasses == layout.passes)", []),
+            ("}", []),
+            ("@Test(.requiresGPU, arguments: [GPURestrictions.none, .floor])", ["pass-count"]),
+            ("func e(restrictions: GPURestrictions) {}", []),
+            ("bothPassLayouts.forEach { layout in", ["pass-count"]),
+            ("    render(layout.restrictions)", []),
+            ("}", []),
+            ("bothPassLayouts.forEach { layout in", []),
+            ("    #expect(render(layout.restrictions).counters.renderPasses == layout.passes)", []),
+            ("}", []),
+            ("bothPassLayouts.reversed().forEach { render($0.restrictions) }", ["pass-count"]),
+            ("[.none, .floor].forEach { render($0) }", ["pass-count"]),
+            ("for restrictions in [GPURestrictions.floor, .none] {}", ["pass-count"]),
+            ("let layouts = [(GPURestrictions.floor, 2), (.none, 1)]", ["pass-count"]),
+            ("#expect(layouts != [.none, .floor])", []),
+            ("#expect(layouts == [.floor, .none])", []),
+            ("#expect(layouts == bothPassLayouts)", []),
+            ("#expect(layouts != bothPassLayouts)", []),
+            ("let layouts = bothPassLayouts.reversed()", ["pass-count"]),
+            ("let kept = bothPassLayouts.filter { $0.passes == 1 }", ["pass-count"]),
+            ("let single = bothPassLayouts.first", []),
+            ("let count = bothPassLayouts.count", []),
+            ("let two = bothPassLayouts[1]", []),
+            ("// lint:allow pass-count - no frame is rendered", []),
+            ("@Test(arguments: bothPassLayouts) func f(layout: Layout) {}", []),
+            ("@Test(arguments: bothPassLayouts)", []),
+            ("@MainActor", []),
+            ("@available(macOS 14, *)", []),
+            ("nonisolated", []),
+            ("func g(layout: Layout) { #expect(counters.renderPasses == layout.passes) }", []),
+            ("@Test(arguments: bothPassLayouts)", ["pass-count"]),
+            ("@MainActor", []),
+            ("@available(macOS 14, *)", []),
+            ("nonisolated", []),
+            ("// the function is out of reach", []),
+            ("func h(layout: Layout) { #expect(counters.renderPasses == layout.passes) }", []),
+            ("@Test(arguments: bothPassLayouts)", ["pass-count"]),
         ],
         "Sources/Engine/P.swift": [("for restrictions in [GPURestrictions.none, .floor] {}", [])],
         "Package.swift": [(".package(url: \"x\", from: \"1.0.0\"),", ["deps"])],

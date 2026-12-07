@@ -327,6 +327,69 @@ import Testing
         #expect(hits == ["Tests/EngineTests/T.swift:6: [pass-count]", "Tests/EngineTests/T.swift:8: [pass-count]"])
     }
 
+    @Test func `E-PASS-5 the pass-count lint passes a parameterized test and a forEach that name renderPasses`() throws {
+        let hits = try Repo.lint(fixture: "pass-count-forms", [
+            "Tests/EngineTests/T.swift": [
+                // The attribute on its own line, on the line of the function, and broken across lines.
+                "@Test(.requiresGPU, arguments: \(Self.passList))", "func a(layout: Layout) async throws {", "    render(layout.restrictions)",
+                Self.passAssertion, "}",
+                "@Test(arguments: \(Self.passList)) func b(layout: Layout) throws {", Self.passAssertion, "}",
+                "@Test(", "    .requiresGPU,", "    arguments: \(Self.passList)", ")", "func c(layout: Layout) async throws {", Self.passAssertion, "}",
+                // The function four lines below its attribute, which is as far as the rule looks for it.
+                "@Test(arguments: \(Self.passList))", "@MainActor", "@available(macOS 14, *)", "nonisolated", "func d(layout: Layout) throws {",
+                Self.passAssertion, "}",
+                // A closure over the list, on lines of its own and on the header's.
+                "\(Self.passList).forEach { layout in", "    render(layout.restrictions)", Self.passAssertion, "}",
+                "\(Self.passList).forEach { #expect(render($0).counters.renderPasses == $0.passes) }",
+                // One element or a number of the list bound, which is no list.
+                "let single = \(Self.passList).first", "let last = \(Self.passList).last", "let count = \(Self.passList).count",
+                "let none = \(Self.passList).isEmpty", "let two = \(Self.passList)[1]",
+                // Comparisons, with the literal and with the list.
+                "#expect(layouts != [" + ".none, .floor])", "#expect(layouts == [GPURestrictions" + ".floor, .none])",
+                "#expect(layouts == \(Self.passList))", "#expect(layouts != \(Self.passList))",
+            ],
+        ])
+        #expect(hits == [])
+    }
+
+    @Test func `E-PASS-5 control the literal list fails in every form that iterates it and in either order`() throws {
+        let hits = try Repo.lint(fixture: "pass-count-literal-forms", [
+            "Tests/EngineTests/T.swift": [
+                "@Test(.requiresGPU, arguments: \(Self.passLiteral))", "func a(restrictions: GPURestrictions) async throws {", "}",
+                "[" + ".none, .floor].forEach { render($0) }",
+                // The fallback first: bare, qualified and in tuples.
+                "for restrictions in [GPURestrictions" + ".floor, .none] {",
+                "let layouts = [" + ".floor, GPURestrictions.none]",
+                "run(on: [(GPURestrictions" + ".floor, 2), (.none, 1)])",
+                "return [" + ".none, .floor]",
+            ],
+        ])
+        #expect(hits == [1, 4, 5, 6, 7, 8].map { "Tests/EngineTests/T.swift:\($0): [pass-count]" })
+    }
+
+    @Test func `E-PASS-5 the pass-count lint fails on a parameterized test or a forEach over bothPassLayouts without renderPasses`() throws {
+        let hits = try Repo.lint(fixture: "pass-count-forms-control", [
+            "Tests/EngineTests/T.swift": [
+                "@Test(.requiresGPU, arguments: \(Self.passList))", "func a(layout: Layout) async throws {", "    render(layout.restrictions)", "}",
+                "@Test(arguments: \(Self.passList)) func b(layout: Layout) throws {", "    render(layout.restrictions)", "}",
+                "\(Self.passList).forEach { layout in", "    render(layout.restrictions)", "}",
+                "\(Self.passList).reversed().forEach { render($0.restrictions) }",
+                // The list bound through a member that yields a list.
+                "let layouts = \(Self.passList).reversed()", "let kept = \(Self.passList).filter { $0.passes == 1 }",
+                "let copy = \(Self.passList).map { $0 }",
+                // The counter in the test's name is no assertion, and neither is one after the test.
+                "@Test(arguments: \(Self.passList)) func `renderPasses is held`(layout: Layout) throws {", "    render(layout.restrictions)", "}",
+                "#expect(renderer.counters.renderPasses == 1)",
+                // A function five lines below its attribute is out of the rule's reach, whatever its body names.
+                "@Test(arguments: \(Self.passList))", "@MainActor", "@available(macOS 14, *)", "nonisolated", "// and a comment",
+                "func c(layout: Layout) throws {", Self.passAssertion, "}",
+                // An attribute no function follows.
+                "@Test(arguments: \(Self.passList))",
+            ],
+        ])
+        #expect(hits == [1, 5, 8, 11, 12, 13, 14, 15, 19, 27].map { "Tests/EngineTests/T.swift:\($0): [pass-count]" })
+    }
+
     @Test func `E-PASS-5 the tree holds every loop over both pass layouts to its pass count`() throws {
         #expect(try Repo.lintTree().filter { $0.contains("[pass-count]") } == [])
         // The rule has loops to read, and the two layouts are written down once.
