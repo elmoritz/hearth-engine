@@ -148,9 +148,15 @@ public enum EngineError: Error, Sendable, Equatable, CustomStringConvertible {
     /// retained layer has none: the report of a frame with a visible layer tile is refused until the report
     /// says layer tiles (a later version).
     case layersNotDescribed
+    /// The bar at this index of `FrameDescription.bars` cannot be drawn: a value that is not finite, a grid
+    /// anchor in a frame without a projection, or a rectangle the camera takes past a `Float` (E-SHAPE-1). Bars
+    /// are checked as they are drawn, after every world sprite and before the screen sprites.
+    case invalidBar(index: Int, BarFault)
 
     public var description: String {
         switch self {
+        case .invalidBar(let index, let fault):
+            "bar \(index): \(fault)"
         case .invalidLayerEdit(let fault):
             "layer edit refused: \(fault)"
         case .invalidLayerTile(let layer, let at, let fault):

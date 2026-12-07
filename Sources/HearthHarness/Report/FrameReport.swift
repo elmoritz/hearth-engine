@@ -201,8 +201,8 @@ public struct IntendedReport: Sendable, Equatable {
     }
 
     public struct Drawable: Sendable, Equatable {
-        /// `tile:<index>`, `quad:<index>` or `sprite:<index>`: its place in the description, stable under a
-        /// change of draw order.
+        /// `tile:<index>`, `quad:<index>`, `sprite:<index>` or `bar:<index>` (HE-15): its place in the
+        /// description, stable under a change of draw order.
         public var id: String
         /// Its id in the id map: its place in draw order plus 1.
         public var mapId: Int
@@ -318,6 +318,7 @@ public struct IntendedReport: Sendable, Equatable {
             case .quad(let index): id = "quad:\(index)"
             case .sprite(let index): id = "sprite:\(index)"
             case .tile(let index): id = "tile:\(index)"
+            case .bar(let index): id = "bar:\(index)"
             case .layerTile, .overlayTile: throw .layersNotDescribed
             }
             let bounds = Bounds(of: layers.compactMap { $0.draw?.quad }.flatMap { $0 })

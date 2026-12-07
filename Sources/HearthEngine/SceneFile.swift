@@ -154,6 +154,10 @@ public struct SceneFile: Sendable, Hashable {
                     path: "\(path).frame.overlayLayers",
                     reason: "overlay tile layers are not written by version \(SceneFile.version)")
             }
+            // Bars (E-SHAPE-1) are a later version's: refused, never dropped.
+            guard view.frame.bars.isEmpty else {
+                throw .invalidSceneFile(path: "\(path).frame.bars", reason: "bars are not written by version \(SceneFile.version)")
+            }
             // A consumer's id and hit shape (D17) are a later version's too: refused, never dropped.
             let hit = "a hit is not written by version \(SceneFile.version)"
             if let quad = view.frame.quads.firstIndex(where: { $0.hit != nil }) {

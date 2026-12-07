@@ -11,7 +11,8 @@ using namespace metal;
 // instanced: one draw call per batch, six vertices per instance, the corner chosen by the vertex id. The four
 // corners are the positions as the CPU computed them, so a pixel is covered exactly as it was before batching.
 // `slot` selects the instance's page in the bound set (D15). `layer` (an array layer, D15), `mask` and `reserved`
-// (a mask slot and a per-instance colour, D24) are room: written 0, read by nothing.
+// (a mask slot and a per-instance colour, D24) are room: written 0, read by nothing. A bar (`instance_bar`)
+// reads `color`, `flat` and `uv.x` its own way (`flat_source`).
 struct Instance {
     float2 topLeft;
     float2 topRight;
@@ -37,6 +38,7 @@ constant uchar instance_silhouette = 4;
 constant uchar instance_glow = 8;
 constant uchar instance_textured = 16;
 constant uchar instance_boxed = 32;
+constant uchar instance_bar = 64;
 
 // The length of the bound set: FramePlan.textureSetCapacity (a test reads it from the pipeline's reflection).
 #define TEXTURE_SET_CAPACITY 16
@@ -71,6 +73,17 @@ static float4 shade(float4 color, const device Instance &instance) {
     return color * instance.multiplier;
 }
 
+// The source of an instance without a texture: its colour, as it always was. A bar (E-SHAPE-2) is the one
+// branch: `color` is its fill and `flat` its track, and uv.x counts device pixels from the fill's edge to the
+// pixel's centre (FramePlan.appendBars), so `0.5 - uv.x` is the part of the pixel the fill covers. Both colours
+// are premultiplied linear light and so is their mix. An instance that is no bar returns its colour bit for bit.
+static float4 flat_source(float2 uv, const device Instance &instance) {
+    if ((instance.flags & instance_bar) == 0) {
+        return instance.color;
+    }
+    return mix(instance.flat, instance.color, saturate(0.5 - uv.x));
+}
+
 // Two triangles per instance, in the order the quads were always drawn: top-left, top-right, bottom-left, then
 // top-right, bottom-right, bottom-left. The instance buffer is bound at the batch's first instance, so the instance
 // id counts from 0 in every draw.
@@ -102,7 +115,7 @@ vertex QuadVertexOut quad_vertex(uint vid [[vertex_id]], uint iid [[instance_id]
 
 fragment float4 quad_solid_fragment(QuadVertexOut in [[stage_in]], const device Instance *instances [[buffer(0)]]) {
     const device Instance &instance = instances[in.instance];
-    return shade(instance.color, instance);
+    return shade(flat_source(in.uv, instance), instance);
 }
 
 // The one textured path. Sampling is clamped inside the region (FramePlan.clampInset: half a texel of the coarsest
@@ -115,7 +128,7 @@ fragment float4 quad_solid_fragment(QuadVertexOut in [[stage_in]], const device 
 static float4 sample_textured(float2 uv, array<texture2d<float>, TEXTURE_SET_CAPACITY> sources, sampler nearest,
                               sampler filtered, const device Instance &instance) {
     if ((instance.flags & instance_textured) == 0) {
-        return instance.color;
+        return flat_source(uv, instance);
     }
     float2 clamped = clamp(uv, instance.clampRect.xy, instance.clampRect.zw);
     texture2d<float> source = sources[instance.slot];
@@ -145,7 +158,7 @@ struct SceneOut {
 fragment SceneOut quad_solid_scene_fragment(QuadVertexOut in [[stage_in]],
                                             const device Instance *instances [[buffer(0)]]) {
     const device Instance &instance = instances[in.instance];
-    return SceneOut{shade(instance.color, instance)};
+    return SceneOut{shade(flat_source(in.uv, instance), instance)};
 }
 
 fragment SceneOut quad_textured_scene_fragment(QuadVertexOut in [[stage_in]],
@@ -178,7 +191,7 @@ fragment float4 quad_solid_id_fragment(QuadVertexOut in [[stage_in]],
                                        const device uint *ids [[buffer(2)]],
                                        constant IDStage &stage [[buffer(3)]]) {
     const device Instance &instance = instances[in.instance];
-    if (stage.blended != 0 && shade(instance.color, instance).a < id_coverage) {
+    if (stage.blended != 0 && shade(flat_source(in.uv, instance), instance).a < id_coverage) {
         discard_fragment();
     }
     return id_color(ids[in.instance]);

@@ -17,6 +17,8 @@ package struct DrawList: Sendable, Hashable {
         /// A visible tile of an overlay layer (HE-42): the layer's place in `FrameDescription.overlayLayers`
         /// and the tile's lattice point, as `EngineError.invalidOverlayTile` names it.
         case overlayTile(layer: Int, at: LatticePoint)
+        /// A bar (HE-15): its index in `FrameDescription.bars`.
+        case bar(Int)
     }
 
     /// Why a layer left no draw.
@@ -115,7 +117,8 @@ package struct DrawList: Sendable, Hashable {
     /// The visible tiles of the retained layers, layer by layer in walk order (rows ascending, `i` ascending; a
     /// culled tile is not listed), then the loose tiles in the order given (the draws of either are far to near
     /// once one of their group is raised), then the visible tiles of the overlay layers, layer by layer in walk
-    /// order, then quads in the order given, then sprites in draw order.
+    /// order, then quads in the order given, then sprites in draw order, then bars in the order given (their
+    /// draws lie between the world sprites' and the screen sprites').
     package var drawables: [Drawable]
     package var draws: [Draw]
     package var batches: [Batch]
@@ -143,8 +146,11 @@ package struct DrawList: Sendable, Hashable {
         var draws = plan.draws.indices.map { index -> Draw in
             let place = plan.places[index]
             var color: RGBA8?
-            if case .color(let value) = plan.draws[index].source {
-                color = value
+            switch plan.draws[index].source {
+            case .color(let value): color = value
+            // A bar's draw is said by its fill; its track and its fraction are not in the list.
+            case .bar(let fill, _): color = fill
+            case .texture: break
             }
             return Draw(
                 corners: [place.topLeft, place.topRight, place.bottomLeft, place.bottomRight].map { Point(x: $0.x, y: $0.y) },
@@ -220,6 +226,18 @@ package struct DrawList: Sendable, Hashable {
                 source: .sprite(span.sprite), order: sprite.order, rect: sprite.rect, canvas: sprite.canvas,
                 mirrorAxis: sprite.mirrorAxis, tint: sprite.tint, alpha: sprite.alpha, mode: sprite.mode, layers: layers,
                 grid: sprite.grid, box: sprite.box))
+        }
+        // A bar is one surface layer of its fill colour: its rectangle as the description holds it, in points
+        // from its anchor, and its grid point when it is anchored on one.
+        for (index, (bar, traced)) in zip(frame.bars, trace.bars).enumerated() {
+            let layer = Layer(fill: .color(bar.fill), kind: .surface, intensity: 1, pose: .rest, outcome: outcome(traced))
+            var grid: GridPoint?
+            if case .grid(let point) = bar.anchor {
+                grid = point
+            }
+            drawables.append(Drawable(
+                source: .bar(index), order: nil, rect: bar.rect, canvas: nil, mirrorAxis: nil, tint: .white, alpha: 1,
+                mode: .plain, layers: [layer], grid: grid))
         }
         self.drawables = drawables
         self.draws = draws

@@ -30,7 +30,7 @@ key):
 
 | Field | Meaning |
 |---|---|
-| `id` | `tile:<index>`, `quad:<index>` or `sprite:<index>`: the place in the description, stable when the draw order changes. The consumer's own id arrives with picking (#26) |
+| `id` | `tile:<index>`, `quad:<index>`, `sprite:<index>` or `bar:<index>`: the place in the description, stable when the draw order changes. The consumer's own id arrives with picking (#26) |
 | `mapId` | Its id in the id map: its place in draw order plus 1. 0 is "nothing here". The legend is complete by construction: every drawable has one, visible or not |
 | `order` | The sort key (`band`, `depth`, `id`, `part`), or `null`. Since version 2 `depth` is `null` for a key that leaves its depth to the grid: the projection's depth of the grid point |
 | `rect`, `canvas`, `mirrorAxis`, `tint`, `alpha`, `mode` | As the description holds them. The `rect` of a sprite with a grid point is relative to that point; `bounds` and each draw's `quad` are where it is drawn |
@@ -118,6 +118,12 @@ Tiles (HE-7) added the id form `tile:<index>` and no field, so no version: a fra
 the drawables it did (`scene.sha256` follows the scene file's version, as it always has), and a tile's entry is
 read by the reader of version 2 as it stands. Elevation (HE-23) added none either: a tile's level is the `h` of
 its `grid` point and a cliff's faces are layers.
+
+Bars (HE-15) added the id form `bar:<index>` and no field, so no version either. A bar is listed after the
+sprites as one surface layer of its fill colour, with its `rect` in points from its anchor and its `grid` point
+when it is anchored on one; its draw's `color` is the fill. Its track, its fraction and a world anchor are not in
+the report, and the schema file's description of `id` still lists the three older forms. A scene file holds no
+bars, so only a report built from a frame in memory has one.
 
 Retained tile layers (HE-25) are not reported yet. A visible tile of a layer has no place in the description, so
 no `id` of this version names it, and the report would also have to say which of the layer's tiles were culled.

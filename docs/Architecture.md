@@ -33,7 +33,9 @@ screen keeps the frame before in a cache and tests only the boxes that moved (E-
 plays a converted trace under continuous motion on a frame loop and reports what the loop did against the budgets
 (D25 consequence 4), and an iOS app outside the package, `Apps/DeviceRunner`, hosts that run on a device. Since
 HE-42 a frame may name tile layers as overlays: blended over the ground in list order, a colour and an alpha per
-tile, with the ground's draws untouched.
+tile, with the ground's draws untouched. Since HE-15 a frame may hold bars: anchored in the world, sized in view
+points, filled to a fraction by a branch of the sprite shader, in a band over every world sprite and under screen
+space.
 
 ## Invariants
 
@@ -116,6 +118,19 @@ The engine imports nothing of the harness or the host view. Inside `HearthEngine
   `Sprite.eachPlacementValue` is the one list of the numbers that must be finite, as `eachUnitValue` is for the
   clamped ones. Finite values can still place a corner past the largest `Float` (a pivot or an axis far out, times
   the canvas's scale): that is refused in the plan, where the map exists (`positionNotFinite`).
+- **`Bar.swift`** (HE-15, E-SHAPE-1..3, -5): `Bar`, a health or progress bar as a value, and `BarFault`.
+  `FrameDescription.bars` is the list. A bar has an `anchor` (`.world(WorldPoint)`, or `.grid(GridPoint)`
+  through the frame's projection and so its height: a sprite's own grid point), a `rect` in view points laid
+  out from where the anchor is in the view, a `fraction` clamped to `0...1`, and two colours, `fill` and
+  `track`. `Bar.check()` holds it to finite values; a grid anchor without a projection and a rectangle the
+  camera takes past a `Float` are refused in the plan (`EngineError.invalidBar(index:_:)`). A bar has no key,
+  no hit, no texture and no time. **The placement ghost** (E-SHAPE-4) is no type: it is its sprite with `tint`
+  and `alpha` set, E-BLEND-5's multiplier, keeping its `order`, `grid` and `box`, so it is sorted in its
+  tile's band where the thing itself will stand; like any `alpha` it fades each layer, not the composited
+  stack. **Not built** (the rest of HE-15's first sketch, a later ticket's): ground and range rings, shaped
+  tile highlights, a screen-space drag rectangle; and of a bar: rounded ends, a border, a vertical fill, an
+  alpha of its own, a textured bar, antialiased outer edges (they are the rasteriser's, as a colour sprite's
+  are), culling of bars outside the view, anything that hides a bar.
 - **`Tile.swift`** (HE-7, D7, D12): `Tile`, one tile of the ground as a value: the lattice point it lies on
   (`at`), its ground `fill`, an optional `crossfade` (`to` and a `progress` the caller writes; the engine holds no
   time), an optional `overlay` and the per-tile numbers `desaturate` and `dim`. `FrameDescription.tiles` is the
@@ -386,7 +401,7 @@ The engine imports nothing of the harness or the host view. Inside `HearthEngine
   layers and hold nothing else of them; their content is D16's (#25) and comes as a later version. Until then a
   frame with `tileLayers` is refused on encode (`invalidSceneFile` at `views[n].frame.tileLayers`, HE-25), never
   written without them, and so is one with `overlayLayers` (at `views[n].frame.overlayLayers`, HE-42), empty
-  layers included. The bytes are UTF-8
+  layers included, and one with bars (at `views[n].frame.bars`, HE-15). The bytes are UTF-8
   JSON with one spelling (E-SER-3): keys sorted by UTF-8 bytes, two-space indent, a container that is empty or holds
   only scalars on one line, `Float` as Swift's shortest round-trip decimal without a trailing `.0` (and a `Double`,
   which no scene holds but a frame report does, likewise through `SceneJSON.double`, never narrowed). `SceneJSON`,
@@ -513,6 +528,26 @@ The engine imports nothing of the harness or the host view. Inside `HearthEngine
   overlay (one outline texture in several state colours is one texture per colour, or a `.color` cell under
   an outline); overlays ordered with sprites or hidden by a nearer raised ground tile (they lie over every
   ground, as the ground tiles' own blended layers do); overlay layers in a scene file or a frame report.
+  **Bars** (HE-15, E-SHAPE-1..3, -5). `appendBars` plans `FrameDescription.bars` in list order at one place
+  in the sprite walk: before the first sprite in screen space, or after the last sprite when there is none, so
+  every bar's draw follows every world sprite's whatever their keys, bands and boxes, and precedes every
+  screen sprite's. Bars are no part of the sort and add no pair test. `FramePlan.barRect` is the one place a
+  bar becomes target pixels: `(camera.viewPoint(of: anchor) + rect.origin) * pixelsPerPoint`, the size
+  `rect.size * pixelsPerPoint`, in `Double`, narrowed once; the camera's scale moves the anchor and never the
+  size, and without a camera a point is a pixel. Nothing is rounded. A bar is one `.premultipliedOver` draw
+  with the identity shading. Between its ends its source is `Source.bar(fill:track:)` and its uv are
+  `(-edge, 0, width - edge, 1)` with `edge = fraction * width` in device pixels, so the interpolated `u` is
+  the distance of a pixel's centre from the fill's edge; the instance carries the fill in `color`, the track
+  in `flat` and the flag `Instance.bar` (64), in the 128 bytes it had. At fraction 0 and at 1 the draw is a
+  plain `.color` of the track or the fill, equal to a colour sprite's draw at that rectangle: a full bar has
+  no mixed pixel wherever its edges fall. Limit: just inside either end, on a bar whose edges are not on whole
+  pixels, the last (or first) pixel is mixed as if the whole pixel were the bar's, off by at most the part
+  of that pixel the bar does not cover. A bar samples nothing, so `PipelineKey.scene` maps it to the solid
+  stage and in a batch with a page it is an instance of the textured stage like any colour: 200 bars over 200
+  sprites of one page are one draw (`draws.sprites_and_200_bars`), and the bars' draws are reserved with the
+  frame's (`plan.allocations_200_more_bars` is 0). A frame without bars takes no step of this, and a bar
+  without area leaves no draw. A recorded plan traces one outcome per bar (`Trace.bars`). `Picking` gets
+  nothing of them.
   `picking` (HE-26) is the frame's `Picking`: per quad and per sprite with a `hit` and an area, after its rectangle
   is final (grid point, camera, screen space), one entry in draw order (quads, then sprites as `sprites` lists
   them), the array reserved once and only in a frame that has a hit (`pick.plan_allocations_300_hit_sprites` is
@@ -575,7 +610,9 @@ The engine imports nothing of the harness or the host view. Inside `HearthEngine
   `Source.layerTile(layer:at:)`, HE-25; then the loose tiles in the order given, then the overlay layers' visible
   tiles in walk order, each `Source.overlayTile(layer:at:)` with its fill, crossfade target and overlay as its
   layers (HE-42); then quads in the order given, then sprites
-  in draw order, each with what the description says of it and its layers' outcomes; a tile is said in a
+  in draw order, then bars in the order given, each `Source.bar(index)` with one surface layer of its fill
+  colour, its `rect` as given and its grid anchor as `grid` (HE-15; the track, the fraction and a world anchor
+  are not in the list, and the frame report names it `bar:<index>`), each with what the description says of it and its layers' outcomes; a tile is said in a
   sprite's terms: `grid` its lattice point, `rect` the outline's box from there, `mode` its dim and
   desaturation, its layers the ground, the faces of its cliff from the top down (HE-23), the crossfade target at its progress and the overlay; `grid.h` is its level), `draws` (the four corners that are rasterised, blend,
   batch index, the page rectangle sampled or the colour) and `batches`. Textures are named by `TextureID`, never by
@@ -735,7 +772,11 @@ The engine imports nothing of the harness or the host view. Inside `HearthEngine
   of both pass layouts, in linear light: a glow's alpha becomes 0, so the premultiplied blend adds it; a
   silhouette becomes `flat * alpha`, anything else moves toward its Rec. 709 luminance by `desaturate`; the result
   is multiplied by `multiplier` on all four channels. The identity leaves the source bit for bit, so a quad draws
-  as it did before HE-4. No pipeline was added for any of it. The Metal Toolchain it needs is checked
+  as it did before HE-4. No pipeline was added for any of it. `flat_source` (HE-15, E-SHAPE-2) is the source
+  of an instance without a texture, for the solid stages, the textured stages' colour instances and the id
+  pass: the instance's colour as it is, or for an instance flagged `bar` `mix(flat, color, saturate(0.5 - u))`,
+  the track and the fill mixed by the part of the pixel left of the fill's edge, in premultiplied linear
+  light, before `shade`. It is where a later shape adds its flag. The Metal Toolchain it needs is checked
   by `scripts/metal-toolchain` before every build (B-TOOL-1).
 
 Texture rules the code holds:

@@ -210,7 +210,9 @@ public struct Sprite: Sendable, Hashable {
     /// Layers and slots, bottom first.
     public var stack: [Element]
     public var inserts: [Insert]
-    /// Multiplies every layer; `.white` is the identity (E-BLEND-5).
+    /// Multiplies every layer; `.white` is the identity (E-BLEND-5). A placement ghost, something shown where
+    /// it is not yet, is its sprite with a tint and an `alpha` and nothing else changed (E-SHAPE-4): it keeps
+    /// its `order`, `grid` and `box`, so it is sorted where the thing itself will stand.
     public var tint: RGBA8
     /// The instance's opacity, clamped to `0...1`: 0 draws nothing. A value that is not finite is refused.
     ///
@@ -542,10 +544,15 @@ public struct Sprite: Sendable, Hashable {
 /// one's layers bottom first. Tiles are the ground under all of it: every tile's ground is drawn before the first
 /// quad, and the tiles' crossfade targets and overlays after the last opaque quad, before anything else blended.
 /// Overlay layers (`overlayLayers`, E-LAYER-9) follow those, in list order, still before every blended quad.
+/// Bars (`bars`, E-SHAPE-3) are drawn after the sprites in world space and before those in screen space.
 public struct FrameDescription: Sendable, Hashable {
     public var clearColor: RGBA8
     public var quads: [Quad]
     public var sprites: [Sprite]
+    /// Bars over the world (E-SHAPE-1..3): each anchored in the world and sized in view points, drawn in the
+    /// order of this list after every sprite in world space and before every sprite in screen space. An empty
+    /// list takes no step of any of this (E-SHAPE-5).
+    public var bars: [Bar]
     /// The grid the frame's tiles lie on and its sprites may stand on (D12): what gives a tile its outline,
     /// places a sprite with a `grid` point and gives a key without a depth its depth. `nil` is a frame in world
     /// points only, which reaches no grid code (E-GRID-6).
@@ -584,10 +591,11 @@ public struct FrameDescription: Sendable, Hashable {
     public var camera: Camera?
 
     public init(
-        clearColor: RGBA8 = .clear, quads: [Quad] = [], sprites: [Sprite] = [], projection: GridProjection? = nil,
-        tiles: [Tile] = [], tileLayers: [TileLayer.Snapshot] = [], overlayLayers: [TileLayer.Snapshot] = [],
-        camera: Camera? = nil
+        clearColor: RGBA8 = .clear, quads: [Quad] = [], sprites: [Sprite] = [], bars: [Bar] = [],
+        projection: GridProjection? = nil, tiles: [Tile] = [], tileLayers: [TileLayer.Snapshot] = [],
+        overlayLayers: [TileLayer.Snapshot] = [], camera: Camera? = nil
     ) {
+        self.bars = bars
         self.overlayLayers = overlayLayers
         self.camera = camera
         self.clearColor = clearColor

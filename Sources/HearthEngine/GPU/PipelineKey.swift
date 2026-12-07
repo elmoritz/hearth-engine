@@ -35,7 +35,8 @@ struct PipelineKey: Sendable, Hashable, CustomStringConvertible {
     static func scene(_ source: FramePlan.Source, blend: Quad.Blend, layout: PassLayout, targetFormat: PixelFormat) -> PipelineKey {
         let stage: Stage
         switch source {
-        case .color: stage = .solid
+        // A bar samples nothing: the solid stage's shader mixes its two colours (E-SHAPE-2).
+        case .color, .bar: stage = .solid
         case .texture: stage = .textured
         }
         return scene(stage, blend: blend, layout: layout, targetFormat: targetFormat)

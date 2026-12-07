@@ -36,6 +36,11 @@
    "unit": "draws",
    "value": 1.0
   },
+  "draws.sprites_and_200_bars": {
+   "kind": "count",
+   "unit": "draws",
+   "value": 1.0
+  },
   "draws.terraced32": {
    "kind": "count",
    "unit": "draws",
@@ -285,6 +290,11 @@
    "kind": "count",
    "unit": "allocations",
    "value": 1.0
+  },
+  "plan.allocations_200_more_bars": {
+   "kind": "count",
+   "unit": "allocations",
+   "value": 0.0
   },
   "plan.allocations_300_boxed_sprites": {
    "kind": "count",

@@ -11,6 +11,9 @@ struct FramePlan {
     enum Source: Equatable {
         case color(RGBA8)
         case texture(slot: Int, TexturedDraw)
+        /// A bar between its ends (E-SHAPE-2): `fill` left of the edge its place's uv measure from, `track`
+        /// right of it, mixed on the pixel the edge crosses. It samples nothing, so it draws in either stage.
+        case bar(fill: RGBA8, track: RGBA8)
 
         /// A textured source, for what depends only on the kind of source (the pipeline key).
         static let anyTexture = Source.texture(
@@ -257,6 +260,18 @@ struct FramePlan {
         return shading
     }
 
+    /// Where a bar's rectangle lands in the target (E-SHAPE-1): `rect`, in view points, laid out from where the
+    /// world point `anchor` is in the view, times the display scale. Computed in `Double` and narrowed once.
+    /// The camera's scale moves the anchor and never the size. Without a camera the world is target pixels and
+    /// a point is a pixel.
+    static func barRect(_ rect: PixelRect, at anchor: WorldPoint, camera: Camera?) -> PixelRect {
+        let view = camera?.viewPoint(of: anchor) ?? ViewPoint(x: anchor.x, y: anchor.y)
+        let display = camera?.pixelsPerPoint ?? 1
+        return PixelRect(
+            x: Float((view.x + Double(rect.x)) * display), y: Float((view.y + Double(rect.y)) * display),
+            width: Float(Double(rect.width) * display), height: Float(Double(rect.height) * display))
+    }
+
     /// One instanced draw: a run of draws of one blend whose textures fit the bound set (D15).
     struct Batch: Equatable {
         var draws: Range<Int>
@@ -292,6 +307,9 @@ struct FramePlan {
         static let glow: UInt8 = 8
         static let textured: UInt8 = 16
         static let boxed: UInt8 = 32
+        /// A bar (E-SHAPE-2): `color` is its fill, `flat` its track, and `uv.x` counts device pixels from the
+        /// fill's edge.
+        static let bar: UInt8 = 64
 
         var topLeft: SIMD2<Float>
         var topRight: SIMD2<Float>
@@ -328,6 +346,10 @@ struct FramePlan {
             switch draw.source {
             case .color(let value):
                 color = ColorPipeline.sceneColor(value)
+            case .bar(let fill, let track):
+                color = ColorPipeline.sceneColor(fill)
+                flat = ColorPipeline.sceneColor(track)
+                flags |= Instance.bar
             case .texture(_, let textured):
                 self.slot = slot
                 clamp = SIMD4(textured.clampMin.x, textured.clampMin.y, textured.clampMax.x, textured.clampMax.y)
@@ -417,6 +439,8 @@ struct FramePlan {
         /// `layer` is the layer's place in `FrameDescription.overlayLayers`, and the outcomes are the fill's,
         /// then the crossfade target's and the overlay's of a tile that has them (E-LAYER-8).
         var overlayTiles: [LayerTile] = []
+        /// One per bar of the description, in its order: its draw, or absent for a bar without area.
+        var bars: [Outcome] = []
     }
 
     /// What the frame's pick queries read (D17, E-PICK-1..7): its pickable quads and sprites in draw order with
@@ -468,7 +492,7 @@ struct FramePlan {
             trace = Trace()
         }
         // Room for every quad and every layer at once: planning allocates per frame, never per quad (E-BATCH-6).
-        var capacity = frame.quads.count
+        var capacity = frame.quads.count + frame.bars.count
         for sprite in frame.sprites {
             capacity += sprite.stack.count + sprite.inserts.count
         }
@@ -629,9 +653,16 @@ struct FramePlan {
             order = given.filter { frame.sprites[$0].space == .world } + given.filter { frame.sprites[$0].space == .screen }
         }
         sprites.reserveCapacity(frame.sprites.count)
+        // Bars are a band between the two (E-SHAPE-3): after the last world sprite, before the first screen
+        // sprite. A frame without bars takes no step of this (E-SHAPE-5).
+        var barsPending = !frame.bars.isEmpty
         for position in frame.sprites.indices {
             let index = order?[position] ?? position
             var sprite = frame.sprites[index]
+            if barsPending && sprite.space == .screen {
+                barsPending = false
+                try appendBars(frame)
+            }
             do throws(SpriteFault) {
                 try sprite.check()
             } catch {
@@ -724,6 +755,9 @@ struct FramePlan {
                 try append(layer.fill, sprite.rect, style, options)
             }
             sprites.append(SpriteSpan(sprite: index, draws: first..<draws.count))
+        }
+        if barsPending {
+            try appendBars(frame)
         }
         // The tile query reads the walk's own places and order, held as they are (E-PICK-3).
         picking.scale = frame.camera?.pixelsPerPoint ?? 1
@@ -1059,6 +1093,53 @@ struct FramePlan {
                 mark(cliff)
             }
             try appendBlended(of: tile, on: corners, at: place, options)
+        }
+    }
+
+    /// The frame's bars, in list order (E-SHAPE-1..3): each one blended instance on the rectangle `barRect`
+    /// gives it. Between its ends a bar is a `Source.bar` whose uv count device pixels from the fill's edge,
+    /// `fraction * width`, which is all the shader needs to mix the pixel the edge crosses. At fraction 0 and
+    /// at 1 it is its track or its fill as a colour is drawn: no pixel of a full bar is mixed, wherever its
+    /// edges fall between pixels. A bar without area draws nothing.
+    private mutating func appendBars(_ frame: FrameDescription) throws(EngineError) {
+        for (index, bar) in frame.bars.enumerated() {
+            do throws(BarFault) {
+                try bar.check()
+            } catch {
+                throw .invalidBar(index: index, error)
+            }
+            let anchor: WorldPoint
+            switch bar.anchor {
+            case .world(let point):
+                anchor = point
+            case .grid(let point):
+                guard let projection = frame.projection else { throw .invalidBar(index: index, .gridWithoutProjection) }
+                anchor = projection.worldPoint(of: point)
+            }
+            // Finite numbers can still land past the largest Float.
+            let rect = FramePlan.barRect(bar.rect, at: anchor, camera: frame.camera)
+            guard rect.isFinite else { throw .invalidBar(index: index, .rectNotFinite) }
+            guard rect.width > 0, rect.height > 0 else {
+                trace?.bars.append(.absent(.noArea))
+                continue
+            }
+            let fraction = Sprite.unit(bar.fraction)
+            var source = Source.bar(fill: bar.fill, track: bar.track)
+            var uv = SIMD4<Float>(0, 0, 1, 1)
+            if fraction <= 0 {
+                source = .color(bar.track)
+            } else if fraction >= 1 {
+                source = .color(bar.fill)
+            } else {
+                let edge = fraction * rect.width
+                uv = SIMD4(-edge, 0, rect.width - edge, 1)
+            }
+            trace?.bars.append(.drawn(draw: draws.count, shown: nil, substitute: nil))
+            draws.append(Draw(source: source, blend: .premultipliedOver))
+            let (right, bottom) = (rect.x + rect.width, rect.y + rect.height)
+            places.append(Placement(
+                topLeft: SIMD2(rect.x, rect.y), topRight: SIMD2(right, rect.y), bottomLeft: SIMD2(rect.x, bottom),
+                bottomRight: SIMD2(right, bottom), uv: uv))
         }
     }
 
