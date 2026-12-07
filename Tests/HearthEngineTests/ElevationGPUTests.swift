@@ -505,6 +505,8 @@ import Testing
                 #expect(seams.shown > 4000)
             }
         }
+        // The hundred offsets ran on the single pass: a renderer that fell back would prove the fallback twice.
+        #expect(renderer.counters.renderPasses == 1 && renderer.capabilities.passLayout == .singlePass)
         let floor = try await Self.cliffRenderer(.floor)
         for kind in CorpusProjection.allCases {
             for (index, zoom) in TileGPUTests.zooms.enumerated() where index % 8 == 0 {
