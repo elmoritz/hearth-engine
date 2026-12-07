@@ -413,6 +413,39 @@ import Testing
         }
     }
 
+    @Test(.requiresGPU) func `E-SHAPE-5 a capture's id map gives a bar the pixels its fill and its track cover`() async throws {
+        let target = RenderTarget(width: 14, height: 12)
+        for layout in bothPassLayouts {
+            let renderer = try await HarnessGPU.makeCapturingRenderer(restrictions: layout.restrictions)
+            try renderer.setTexture("ramp", image: try SpriteGPUTests.ramp())
+            // In a solid batch, and in a textured one behind a sprite of a page.
+            for textured in [false, true] {
+                var sprites = [Sprite(rect: PixelRect(x: 0, y: 0, width: 12, height: 4), layers: [SpriteLayer(fill: .color(.red))])]
+                if textured {
+                    sprites.insert(Sprite(rect: PixelRect(x: 0, y: 4, width: 8, height: 8), layers: [SpriteLayer(fill: .color(.blue)), SpriteLayer(fill: .texture("ramp"))]), at: 0)
+                }
+                // Ten pixels, the left five the fill; the track is clear and owns nothing.
+                let bar = Bar(anchor: .world(WorldPoint(x: 1, y: 1)), rect: PixelRect(x: 0, y: 0, width: 10, height: 2), fraction: 0.5, fill: Self.fill)
+                var frame = FrameDescription(clearColor: Self.ground, sprites: sprites, bars: [bar])
+                let capture = try renderer.capture(frame, target: target)
+                let ids = IDMapGPUTests.ids(capture.idImage)
+                let (red, own) = (textured ? 2 : 1, textured ? 3 : 2)
+                #expect(capture.drawList.drawables.last?.source == .bar(0) && capture.drawList.mapIDs.last == UInt32(own))
+                for y in 0..<4 {
+                    for x in 0..<14 {
+                        let filled = (1..<6).contains(x) && (1..<3).contains(y)
+                        #expect(ids[y * 14 + x] == (filled ? own : x < 12 ? red : 0), "(\(x), \(y)) textured \(textured) in \(layout.passes)")
+                    }
+                }
+                #expect(capture.image[3, 1] == Self.fill && capture.image[8, 1] == .red)
+                // With a track that covers, the bar owns its whole rectangle.
+                frame.bars[0].track = Self.track
+                let whole = IDMapGPUTests.ids(try renderer.capture(frame, target: target).idImage)
+                #expect((1..<11).allSatisfy { whole[14 + $0] == own && whole[28 + $0] == own } && whole[14] == red && whole[14 + 11] == red)
+            }
+        }
+    }
+
     @Test(.requiresGPU) func `E-SHAPE-5 control a visible bar changes the bytes`() async throws {
         let renderer = try await HarnessGPU.makeRenderer()
         var frame = try Self.crowd()
