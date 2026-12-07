@@ -29,7 +29,9 @@ consumer's opaque id and a hit shape (D17), and every plan leaves a `Picking`: w
 radius, front to back; the tile under a point with its height; what is inside a rectangle; answered on the CPU for
 the frame the loop last presented. Since HE-51 the harness reads a consumer's mover trace and converts it to one
 scene file per frame (D25 consequence 3); the engine reads no trace. Since HE-132 the box sort of the frames on
-screen keeps the frame before in a cache and tests only the boxes that moved (E-SORT-9).
+screen keeps the frame before in a cache and tests only the boxes that moved (E-SORT-9). Since HE-133 the harness
+plays a converted trace under continuous motion on a frame loop and reports what the loop did against the budgets
+(D25 consequence 4).
 
 ## Invariants
 
@@ -74,7 +76,7 @@ One package (`Package.swift`: Swift 6 language mode and warnings as errors on ev
 |---|---|---|---|
 | `HearthEngine` | `Sources/HearthEngine` | The engine: values, errors, the frame plan, the GPU boundary, shaders, the frame loop | Metal, QuartzCore, Foundation, os (and Dispatch, which Foundation re-exports); lint `engine-imports` (E-HOST-1) |
 | `HearthHost` | `Sources/HearthHost` | The AppKit host view of a macOS shell (D19 amendment, HE-131): `HostView`, which hosts the loop's `CAMetalLayer` and tells the loop its layout, scale and lifecycle. Optional, beside the engine; macOS only (on iOS the module is empty) | AppKit, `HearthEngine`; lint `host-imports` (E-HOST-1) |
-| `HearthHarness` | `Sources/HearthHarness` | What tests, the D22 harness tool and later the viewer and the benchmark app are built on: device probe, receipts, golden comparison, synthetic corpus, scene catalogue, the frame report and the tool's commands | `HearthEngine`, Metal, Foundation, CryptoKit |
+| `HearthHarness` | `Sources/HearthHarness` | What tests, the D22 harness tool, the device runner and later the viewer and the benchmark app are built on: device probe, receipts, golden comparison, synthetic corpus, scene catalogue, the frame report, the tool's commands and the device run (HE-133) | `HearthEngine`, Metal, QuartzCore, Foundation, CryptoKit, Darwin |
 | `hearth-harness` | `Sources/hearth-harness` | The D22 harness as a command: `HarnessCommand` hands the process's arguments to `HarnessTool.run`, prints what it returns and exits with its code. No logic of its own; the test target depends on it so that the entry is compiled and reached by a test | `HearthHarness`, Foundation |
 | `HearthEngineTests` | `Tests/HearthEngineTests` | The E and B suites that run on the Mac; `Fixtures/` holds a scene file of every version the engine reads (E-SER-2) and the version-1 file whose rendering is pinned (E-SER-4); `Oracle/` is the vendored oracle tier of the art corpus (HE-35, E-CORPUS-3), the one folder with binary assets; `References/<family>/` holds the engine's own stored references, one folder per GPU family (HE-106, E-GOLD-10): renders of synthetic scenes, PNGs `ReferenceStore` wrote, excluded from the target and read in the checkout; `Traces/` holds the pinned mover trace, a consumer's export copied byte for byte, and the README that states its format, its source commit and its SHA-256 (HE-51, E-TRACE-3), likewise excluded from the target and read in the checkout | the three libraries, `hearth-harness`, AppKit for the host view's tests |
 
@@ -187,7 +189,9 @@ The engine imports nothing of the harness or the host view. Inside `HearthEngine
   ascending, the greater on top (E-SORT-1). `Sprite.order` is optional: sprites without a key are drawn first, in
   the order given, and a frame with no key sorts nothing; the keyed ones follow, by the key, each sprite's layers
   together. `SpriteOrder.sorted(of:projection:tieBreak:boxSort:)` is that order as indices with what the box sort
-  found (`BoxSort.Result`), and `drawOrder(of:)` its order alone: pure and internal. The key compares (band,
+  found (`BoxSort.Result`), and `drawOrder(of:)` its order alone: pure and internal. `sortCost(of:)` (HE-133,
+  `package`, with `SortCost`: sprites ordered, pair tests, cycles) is that sort of a frame's sprites alone and
+  without a cache, for the harness's device run to time off the frame path. The key compares (band,
   depth, id, part) and nothing else: a box is the sprite's, not the key's (HE-24). The file also holds `SortBox`
   and `SortCycle` (below). Two sprites with one key are refused whatever their boxes (`duplicateOrder`, the
   later naming the earlier), and so is a depth that is not finite: the
@@ -917,6 +921,46 @@ Inside `HearthHarness`:
   function of the trace. **Not built:** a `hearth-harness` command for the conversion (a projection and a look
   table have no command-line spelling and nothing calls for one yet), a camera or ground tiles in the scenes,
   and any use of `ticksPerSecond`, `seed` and `wave` beyond reading them.
+- **`Device/`** (HE-133, D25 consequence 4, E-BENCH-1..4): a measured run of a converted trace on a frame loop,
+  what the device runner hosts and #13's suite grows from. Everything that decides a number is here and runs
+  on the Mac under the tests; the device rows it measures are D-WAVE-1..3.
+  `PeakWavePlayback` (pure) is a trace as a function of time: the converted frames (`MoverScenes.frames(of:)`)
+  walked back and forth at the trace's `ticksPerSecond`, turning at both ends (`position(at:)`: even in time, a
+  time that is not finite is 0), and between two ticks the earlier frame with the grid point of every mover that
+  is also in the later one on the line between its two points (`frame(at:view:)`), so each display frame differs
+  from the one before and the box sort gets new input every frame; at a whole tick it is the converted frame bit
+  for bit. `bounds` is the world rectangle of every mover's rectangle of every frame, and with a `PlaybackView`
+  a frame carries `camera(fitting:)`: the bounds whole in the view, centred, `nil` without area. A trace
+  without frames is `DeviceRunFault.noFrames`, a refused conversion `conversion`. `MoverLooks.sheets(for:)`
+  gives each kind of a trace, by its place in the list and never by its name (invariant 3), a look and a
+  placeholder sheet: one column of 8 facing rows of 32 by 48 texels, opaque body in a clear margin, as a
+  `KTX2File` container, so the movers are textured, blended draws with a sort box and the run holds texture
+  memory. `SampleSummary` is a list of samples as count, p50, p99 and maximum by nearest rank (integer ranks;
+  no summary without samples or with one that is not finite). `BudgetCheck` is one number against one limit:
+  `within` at the limit and below, `over` above, `notMeasured` without a finite value, never `within`.
+  `DeviceBudgets` holds the limits, each quoted from the device row it names (D-PACE-1, D-HITCH-1, D-GPU-1,
+  D-SORT-1, D-MEM-1, and D3's 60), and `checks(for:)`, the seven checks of a run in a fixed order.
+  `RunMeasurements` is what a run measured, as plain numbers. `DeviceRun` (`@MainActor`) is the run: the loop's
+  `FrameSource`, which answers each frame with the playback at the time since its first frame, fitted to the
+  view the host laid out, and after the warm-up records the interval to the frame before (differences of
+  `FrameContext.time`, the link's targets), the stopwatch from the end of `frame(for:)` to `onPresented` (the
+  engine's CPU time of a presented frame), a described frame that was never presented (refused), and a frame
+  presented while `contentRate` prefers under 60. The first frame at or past warm-up plus duration ends it:
+  texture bytes from `FrameLoop.textures.usage`, the footprint, `interacting` taken back, `onFinished` once.
+  **The run reads no clock** (invariant 1): `DeviceRun.Stopwatch` is injected by the host and only measures; a
+  reading below the one before gives no sample. `sortPass()` times `SpriteOrder.sortCost` once per playback
+  frame at 60 per second, off the frame path. `attach(to:)` sets the loop's `onPresented` and the host's flag
+  `interacting` for the run: `ContentMotion` has no case for content that always moves, so that is how D3's
+  policy is told to run at 60 without a touch (the run's `motion` is `.still`); the missing case is a
+  follow-up of HE-133, not built. `DeviceRun.start(layer:device:trace:stopwatch:configuration:loop:)` is the
+  one entry point a host calls: placeholder sheets, the 2:1 diamond, the sort pass, a `FrameLoop` on the
+  layer, every sheet loaded into the loop's library, attached; what the engine refuses is
+  `DeviceRunFault.engine`. `DeviceRunReport` is the result: `encoded()` is `hearth.device-run` version 1
+  (`docs/schema/device-run.md`) through the engine's `SceneJSON`, canonical, with no date; `lines` the same for
+  a person. `DeviceIdentity` is `hw.machine`, the GPU's name and the system's version; `isFloor` is true for
+  `iPad12,1` and `iPad12,2` only, and `evidence` only for a finished run on the floor, so a report from a Mac,
+  the Simulator or another iPad is never the measurement. **Not built:** GPU time per frame (the loop hands out
+  no command-buffer times; #13), a reader of the report, any scene but a mover trace, and a run on the Mac.
 - **`Footprint`**: the process's `phys_footprint`.
 - **`HarnessScene`**: a named scene, its textures and its frame as a function of `EngineTime`. `catalogue()` is the
   scene catalogue of D19; `postcard` is its smoke-test scene and stays opaque; `overlay` holds what is blended
@@ -1146,6 +1190,11 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   and for the grid scenes `grid(_:)`, `GridBox`, `gridBoxes`, `gridMarker(at:)`, `gridMarkerID`,
   `gridMarkerColor`, `gridGround`, `gridLine`, `gridGroundBand`), `SplitMix64`, `PixelImage.sha256`.
 - `KTX2File`, `ASTCBlock`, `MipChain`, `TextureFixtures`, `Footprint`.
+- The device run (HE-133): `DeviceRun` (`start(layer:device:trace:stopwatch:configuration:loop:)`, `Configuration`,
+  `Stopwatch`, `playback`, `measurements`, `onFinished`, `loop`, `sortPass()`, `attach(to:)`,
+  `layoutChanged(size:scale:)`, `stop()`, `report(name:device:)`), `PeakWavePlayback` with `Position` and
+  `PlaybackView`, `MoverLooks` and `MoverSheet`, `SampleSummary`, `BudgetCheck`, `DeviceBudgets`,
+  `RunMeasurements`, `DeviceRunReport` with `Scene`, `DeviceIdentity`, `DeviceRunFault`.
 - The oracle tier (HE-35): `OracleTier` (`vendor(export:tier:views:)`, `container(_:)`, `reference(_:pages:)`,
   `stampFile`, `listingFile`, `indexFile`) with `Vendored`; `OracleSources` (`init(data:)`) with `Container`,
   `Part` and `Reference`; `OracleFault`, carried by `HarnessError.oracle`; `ForeignPNG.decode`.
@@ -1269,6 +1318,11 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   differently, of `SpriteLayer.Pose`; a calm variant (E-ANIM-7) or a gust is `scaled(amplitude:)`. Tweens
   and particles (#10) reset cosmetic state on `FrameClock.discontinuity`.
 - **Frame-rate policy**: `FramePolicy.rate(for:)` is the whole table; a new input is a `FrameConditions` field.
+  Content that always moves without a touch has no row: the device run (HE-133) states `interacting` to get 60.
+- **Device measurements** (HE-133): another scene on the device is another `FrameSource` that records into
+  `RunMeasurements`, or `DeviceRun` over another playback; a new measure is a field there, a check in
+  `DeviceBudgets.checks(for:)` and a key of the report, which is then a new `DeviceRunReport.version`. The shell
+  stays a shell: what a test can hold belongs in `HearthHarness/Device`.
 - **Scenes**: a new subsystem adds a `HarnessScene` to `catalogue()` and its parts to `postcard`, or to `overlay`
   when they are blended (blended quads come last, and tests add opaque quads to the postcard). `overlay` holds
   three sprites since HE-4. Moving parts are a scene of their own, `parts` (HE-5), and not in `overlay`: that

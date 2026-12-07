@@ -1,0 +1,213 @@
+import Foundation
+import HearthEngine
+import Metal
+import QuartzCore
+
+/// One measured run of a playback on a frame loop (E-BENCH-3; D25 consequence 4): the loop's `FrameSource`, which
+/// records what the loop did while it drew, and the sort pass before it. What #13's suite grows from: another
+/// scene is another source behind the same measurements, checks and report.
+///
+/// The run reads no clock (invariant 1). Frame intervals are differences of the frames' engine times, which
+/// the loop takes from the display link's targets. CPU and sort time need a stopwatch, and the host injects
+/// it: it measures, and nothing it returns reaches a frame.
+@MainActor
+public final class DeviceRun: FrameSource {
+    /// Nanoseconds on a clock that only goes forward, read by the host.
+    public typealias Stopwatch = @MainActor () -> UInt64
+
+    public struct Configuration: Sendable, Hashable {
+        /// Seconds of frames drawn and not measured, from the first frame. Not finite or negative reads 0.
+        public var warmupSeconds: Double
+        /// Seconds measured after the warm-up. Not finite or negative reads 0.
+        public var displaySeconds: Double
+        /// Frames of the playback the sort pass times, at `DeviceBudgets.framesPerSecond`. Negative reads 0.
+        public var sortFrames: Int
+
+        public init(warmupSeconds: Double = 2, displaySeconds: Double = 60, sortFrames: Int = 600) {
+            self.warmupSeconds = warmupSeconds
+            self.displaySeconds = displaySeconds
+            self.sortFrames = sortFrames
+        }
+
+        /// A duration as the run reads it.
+        static func seconds(_ value: Double) -> Double {
+            value.isFinite && value > 0 ? value : 0
+        }
+    }
+
+    public let playback: PeakWavePlayback
+    public let configuration: Configuration
+    /// What the run has measured so far; complete once `finished`.
+    public private(set) var measurements = RunMeasurements()
+    /// Called once, when the run reaches its duration, after the measurements are complete.
+    public var onFinished: (() -> Void)?
+    /// The loop the run is attached to, until `stop()`.
+    public private(set) var loop: FrameLoop?
+
+    private let stopwatch: Stopwatch
+    /// The view's size in points, once the host has said it.
+    private var size: (width: Double, height: Double)?
+    /// The engine time of the first frame and of the one before this.
+    private var first: Double?
+    private var previous: Double?
+    /// The stopwatch at the end of a measured frame's description, until that frame is presented.
+    private var described: UInt64?
+
+    public init(playback: PeakWavePlayback, configuration: Configuration = Configuration(), stopwatch: @escaping Stopwatch) {
+        self.playback = playback
+        self.configuration = configuration
+        self.stopwatch = stopwatch
+    }
+
+    /// Nothing is ambient: the run states `interacting` while it measures (`attach`), which is how D3's policy
+    /// is told that the content moves.
+    public var motion: ContentMotion { .still }
+
+    /// The playback's frame at the time since the run's first frame, fitted to the view the host laid out.
+    /// After the warm-up each frame is counted, its interval to the frame before recorded and the stopwatch
+    /// started; a measured frame that was never presented before the next one was refused. The first frame at
+    /// or past warm-up plus duration ends the run and is not measured.
+    public func frame(for context: FrameContext) -> FrameDescription {
+        let now = context.time.seconds
+        let start = first ?? now
+        first = start
+        let elapsed = now - start
+        let view = size.map { PlaybackView(width: $0.width, height: $0.height, pixelsPerPoint: context.pixelsPerPoint) }
+        let frame = playback.frame(at: elapsed, view: view)
+        guard !measurements.finished else { return frame }
+        if described != nil {
+            measurements.refusedFrames += 1
+            described = nil
+        }
+        let warmup = Configuration.seconds(configuration.warmupSeconds)
+        if elapsed >= warmup + Configuration.seconds(configuration.displaySeconds) {
+            finish()
+        } else if elapsed >= warmup {
+            measurements.frames += 1
+            if let previous {
+                measurements.intervals.append((now - previous) * 1000)
+            }
+            described = stopwatch()
+        }
+        previous = now
+        return frame
+    }
+
+    /// The loop handed a frame to the display: the CPU time of a measured frame ends here.
+    func presented() {
+        guard let start = described else { return }
+        described = nil
+        let end = stopwatch()
+        if end >= start {
+            measurements.cpu.append(Double(end - start) / 1_000_000)
+        }
+        if let loop, Self.preferred(loop.contentRate) < Float(DeviceBudgets.framesPerSecond) {
+            measurements.framesUnderRate += 1
+        }
+    }
+
+    /// The rate a content rate prefers, 0 when paused.
+    static func preferred(_ rate: FrameRate) -> Float {
+        switch rate {
+        case .paused: 0
+        case .running(let range, _): range.preferred
+        }
+    }
+
+    private func finish() {
+        measurements.finished = true
+        measurements.textureBytes = loop?.textures.usage.bytes
+        measurements.footprintBytes = Footprint.current()
+        loop?.interacting = false
+        onFinished?()
+    }
+
+    /// Times the engine's sprite sort alone, once per frame of the playback at `DeviceBudgets.framesPerSecond`,
+    /// off the frame path, and keeps the largest pair-test count. A reading below the one before it gives no
+    /// sample. Throws `engine` with the sort's error for a frame the sort refuses.
+    public func sortPass() throws(DeviceRunFault) {
+        var samples = [Double]()
+        var pairTests = 0
+        for index in 0..<Swift.max(configuration.sortFrames, 0) {
+            let frame = playback.frame(at: Double(index) / DeviceBudgets.framesPerSecond)
+            let start = stopwatch()
+            let cost: SortCost
+            do {
+                cost = try SpriteOrder.sortCost(of: frame)
+            } catch {
+                throw .engine(error)
+            }
+            let end = stopwatch()
+            if end >= start {
+                samples.append(Double(end - start) / 1_000_000)
+            }
+            pairTests = Swift.max(pairTests, cost.pairTests)
+        }
+        measurements.sort = samples
+        measurements.sortPairTests = pairTests
+    }
+
+    /// Makes the run the one `loop` reports its presented frames to and states `interacting` until the run
+    /// has finished, so the policy runs the display at its interaction rate without a touch (D3).
+    public func attach(to loop: FrameLoop) {
+        self.loop = loop
+        loop.onPresented = { [weak self] _ in self?.presented() }
+        loop.interacting = !measurements.finished
+    }
+
+    /// The host's view changed size or scale: the frames are fitted to it and the loop is told.
+    public func layoutChanged(size: CGSize, scale: CGFloat) {
+        self.size = (Double(size.width), Double(size.height))
+        loop?.layoutChanged(size: size, scale: scale)
+    }
+
+    /// Ends the run's hold on its loop: the loop stops for good and is let go.
+    public func stop() {
+        loop?.interacting = false
+        loop?.onPresented = nil
+        loop?.invalidate()
+        loop = nil
+    }
+
+    /// The run's report for `device`.
+    public func report(name: String, device: DeviceIdentity) -> DeviceRunReport {
+        DeviceRunReport(
+            device: device, scene: DeviceRunReport.Scene(name: name, playback: playback), measurements: measurements)
+    }
+
+    /// The whole run on a layer: the trace converted with placeholder sheets on the 2:1 diamond, a frame loop
+    /// on `layer`, every sheet loaded into the loop's library, the sort pass, and the run attached. The host
+    /// then forwards its layout (`layoutChanged`) and lifecycle (`loop?.lifecycle`) and waits for `onFinished`.
+    ///
+    /// Throws `noFrames` and `conversion` as the playback does, and `engine` for what the engine refuses:
+    /// `noDevice` without a device, a sheet that does not load (the texture budget).
+    public static func start(
+        layer: CAMetalLayer, device: MTLDevice?, trace: MoverTrace, stopwatch: @escaping Stopwatch,
+        configuration: Configuration = Configuration(), loop loopConfiguration: FrameLoopConfiguration = FrameLoopConfiguration()
+    ) async throws(DeviceRunFault) -> DeviceRun {
+        let (looks, sheets) = MoverLooks.sheets(for: trace)
+        let projection: GridProjection
+        do throws(EngineError) {
+            projection = try CorpusProjection.diamond2to1.grid()
+        } catch {
+            throw .engine(error)  // cov:allow - the corpus's projection is a grid the engine takes
+        }
+        let scenes = MoverScenes(projection: projection, target: RenderTarget(width: 1, height: 1), looks: looks)
+        let run = DeviceRun(
+            playback: try PeakWavePlayback(trace: trace, scenes: scenes), configuration: configuration, stopwatch: stopwatch)
+        // Before the loop exists: the sort pass needs none, and a run that fails here holds nothing to let go.
+        try run.sortPass()
+        do throws(EngineError) {
+            let loop = try await FrameLoop(layer: layer, device: device, configuration: loopConfiguration, source: run)
+            run.loop = loop
+            for sheet in sheets {
+                _ = try await loop.textures.load(sheet.texture, from: .bytes(sheet.container))
+            }
+            run.attach(to: loop)
+        } catch {
+            run.stop()
+            throw .engine(error)
+        }
+        return run
+    }
+}
