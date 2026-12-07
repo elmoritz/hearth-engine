@@ -187,7 +187,8 @@ public struct Picking: Sendable, Hashable {
     /// are exactly the prism's silhouette. Without faces only the top, `t = L`, counts. Exact, in `Double`, with
     /// no sampling. Tiles are tried from the last drawn to the first, in the plan's own order, and a tile the
     /// plan culled is not tried: no pixel shows it. Nil without tiles, without a projection or for a point
-    /// that is not finite.
+    /// that is not finite. The tiles are the ground's: a tile of an overlay layer
+    /// (`FrameDescription.overlayLayers`) is never the answer, over ground or beside it.
     public func tile(at point: ViewPoint) -> PickedTile? {
         let walked = layerTiles.count + loose.count
         guard let projection, walked > 0, point.x.isFinite, point.y.isFinite else { return nil }

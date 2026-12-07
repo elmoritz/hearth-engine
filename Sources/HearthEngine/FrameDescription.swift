@@ -541,6 +541,7 @@ public struct Sprite: Sendable, Hashable {
 /// (E-PASS-3); a later opaque quad overwrites an earlier one. Sprites are drawn after every quad, in order, each
 /// one's layers bottom first. Tiles are the ground under all of it: every tile's ground is drawn before the first
 /// quad, and the tiles' crossfade targets and overlays after the last opaque quad, before anything else blended.
+/// Overlay layers (`overlayLayers`, E-LAYER-9) follow those, in list order, still before every blended quad.
 public struct FrameDescription: Sendable, Hashable {
     public var clearColor: RGBA8
     public var quads: [Quad]
@@ -564,6 +565,17 @@ public struct FrameDescription: Sendable, Hashable {
     /// order (E-PASS-3). A raised tile of one group and a tile of a later group are not ordered by depth. An
     /// empty list, or empty layers, take no step of any of this.
     public var tileLayers: [TileLayer.Snapshot]
+    /// Tile layers drawn over the ground instead of as it (E-LAYER-8..10): a placement grid, a highlight, a dim.
+    /// Each is a pinned version of a `TileLayer` like those of `tileLayers`, culled the same way. A tile of an
+    /// overlay layer has no ground: its `fill` is blended over what the frame drew before, premultiplied source
+    /// over, on the tile's own outline at its level, so a `.color` fill is a colour and an alpha per tile. Its
+    /// crossfade target and its `overlay` follow it, `dim` and `desaturate` shade all three, and its `cliff` art
+    /// is not drawn. The layers are drawn in the order of this list, each one's tiles as walked (far to near
+    /// once the layer holds a raised tile), after every ground, every opaque quad and what the ground's tiles
+    /// blend, and before every blended quad and every sprite (E-PASS-3). The ground pass is the one a frame
+    /// without overlays has, draw for draw. `Picking.tile(at:)` answers for the ground and knows no overlay. An
+    /// empty list, or empty layers, take no step of any of this.
+    public var overlayLayers: [TileLayer.Snapshot]
     /// Where the world is on screen (E-CAM-1). `nil` is a frame in target pixels: nothing of it goes through a
     /// camera. With one, the frame's tiles, quads and sprites are in world units and are drawn at
     /// `(translation + world * scale) * pixelsPerPoint`; a sprite in `Sprite.Space.screen` is in view points.
@@ -573,8 +585,10 @@ public struct FrameDescription: Sendable, Hashable {
 
     public init(
         clearColor: RGBA8 = .clear, quads: [Quad] = [], sprites: [Sprite] = [], projection: GridProjection? = nil,
-        tiles: [Tile] = [], tileLayers: [TileLayer.Snapshot] = [], camera: Camera? = nil
+        tiles: [Tile] = [], tileLayers: [TileLayer.Snapshot] = [], overlayLayers: [TileLayer.Snapshot] = [],
+        camera: Camera? = nil
     ) {
+        self.overlayLayers = overlayLayers
         self.camera = camera
         self.clearColor = clearColor
         self.quads = quads

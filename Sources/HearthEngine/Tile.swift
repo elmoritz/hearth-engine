@@ -36,6 +36,11 @@
 /// The crossfade target and the overlay lie on the lifted top and are still blended after every ground: on a
 /// tile that a nearer raised tile hides they show through that tile.
 ///
+/// A tile of a layer the frame names in `FrameDescription.overlayLayers` is the same value drawn another way
+/// (E-LAYER-8): it has no ground. Its `fill` is blended, premultiplied source over, on the outline at its level,
+/// after every ground of the frame; the crossfade target and the overlay follow it as they follow a ground, `dim`
+/// and `desaturate` shade all three, and `cliff` draws nothing.
+///
 /// Raised tiles hide one another and nothing else. Every quad and every sprite of the frame is drawn after
 /// every tile, so one that stands behind a nearer raised tile is drawn over that tile's cliff and top instead
 /// of being hidden by them: a sprite's `GridPoint.h` places it, and its order is among sprites only. Until the

@@ -284,8 +284,9 @@ public struct IntendedReport: Sendable, Equatable {
     }
 
     /// The intended half of a frame drawn into a target of this size. Throws `layersNotDescribed` for a list with
-    /// a visible tile of a retained layer: a drawable is named by its place in the description, which such a tile
-    /// has none of, until a later version of the report says layer tiles (HE-25).
+    /// a visible tile of a retained layer, the ground's or an overlay's (HE-42): a drawable is named by its place
+    /// in the description, which such a tile has none of, until a later version of the report says layer tiles
+    /// (HE-25).
     package init(_ list: DrawList, target: RenderTarget) throws(EngineError) {
         var drawables = [Drawable]()
         for (place, drawable) in list.drawables.enumerated() {
@@ -317,7 +318,7 @@ public struct IntendedReport: Sendable, Equatable {
             case .quad(let index): id = "quad:\(index)"
             case .sprite(let index): id = "sprite:\(index)"
             case .tile(let index): id = "tile:\(index)"
-            case .layerTile: throw .layersNotDescribed
+            case .layerTile, .overlayTile: throw .layersNotDescribed
             }
             let bounds = Bounds(of: layers.compactMap { $0.draw?.quad }.flatMap { $0 })
             drawables.append(Drawable(

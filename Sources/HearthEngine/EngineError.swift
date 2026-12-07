@@ -138,6 +138,12 @@ public enum EngineError: Error, Sendable, Equatable, CustomStringConvertible {
     /// faulty tiles the first drawn is named, as for loose tiles; a layer on a frame without a usable projection
     /// names its first tile row by row.
     case invalidLayerTile(layer: Int, at: LatticePoint, TileFault)
+    /// A tile of the layer at this place in `FrameDescription.overlayLayers`, at this lattice point, cannot be
+    /// drawn: the faults of `invalidLayerTile`, for a tile of an overlay layer (E-LAYER-8). The ground is drawn
+    /// first, so a faulty ground tile is named before any overlay tile; of several faulty overlay tiles the
+    /// first drawn is named, and overlay layers on a frame without a usable projection name the first tile, row
+    /// by row, of the first of them that holds one.
+    case invalidOverlayTile(layer: Int, at: LatticePoint, TileFault)
     /// A frame report names a drawable by its place in the description (`tile:<index>`), and a tile of a
     /// retained layer has none: the report of a frame with a visible layer tile is refused until the report
     /// says layer tiles (a later version).
@@ -149,6 +155,8 @@ public enum EngineError: Error, Sendable, Equatable, CustomStringConvertible {
             "layer edit refused: \(fault)"
         case .invalidLayerTile(let layer, let at, let fault):
             "tile (\(at.i), \(at.j)) of layer \(layer): \(fault)"
+        case .invalidOverlayTile(let layer, let at, let fault):
+            "tile (\(at.i), \(at.j)) of overlay layer \(layer): \(fault)"
         case .layersNotDescribed:
             "the frame draws tiles of a retained layer, which this format does not describe"
         case .invalidCamera(let fault):

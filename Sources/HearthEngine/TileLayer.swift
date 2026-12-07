@@ -84,6 +84,11 @@ struct TileLook: Sendable, Hashable {
 /// to a `Double` world point to the camera, narrowed once (E-LAYER-6). Storage is sparse: a chunk with no tile is
 /// not kept, so an empty layer of any size costs a few hundred bytes (E-LAYER-5).
 ///
+/// The same resource is an overlay when a frame names its snapshot in `FrameDescription.overlayLayers` instead
+/// (E-LAYER-8..10): its tiles are then blended over the ground, each tile's `fill` a colour and an alpha or a
+/// texture on the tile's outline, and a highlight that follows a pointer edits this layer and never the ground's.
+/// What a layer is drawn as is the frame's choice, not the layer's.
+///
 /// A layer made with a `TextureLibrary` adds its bytes to the library's account on every edit and takes them out
 /// when it is released: they count against the texture budget and are never evicted (E-MEM-1).
 public final class TileLayer: Sendable {

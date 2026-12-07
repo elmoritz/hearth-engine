@@ -14,6 +14,9 @@ package struct DrawList: Sendable, Hashable {
         case sprite(Int)
         case tile(Int)
         case layerTile(layer: Int, at: LatticePoint)
+        /// A visible tile of an overlay layer (HE-42): the layer's place in `FrameDescription.overlayLayers`
+        /// and the tile's lattice point, as `EngineError.invalidOverlayTile` names it.
+        case overlayTile(layer: Int, at: LatticePoint)
     }
 
     /// Why a layer left no draw.
@@ -111,7 +114,8 @@ package struct DrawList: Sendable, Hashable {
 
     /// The visible tiles of the retained layers, layer by layer in walk order (rows ascending, `i` ascending; a
     /// culled tile is not listed), then the loose tiles in the order given (the draws of either are far to near
-    /// once one of their group is raised), then quads in the order given, then sprites in draw order.
+    /// once one of their group is raised), then the visible tiles of the overlay layers, layer by layer in walk
+    /// order, then quads in the order given, then sprites in draw order.
     package var drawables: [Drawable]
     package var draws: [Draw]
     package var batches: [Batch]
@@ -190,6 +194,10 @@ package struct DrawList: Sendable, Hashable {
             }
             for (index, (tile, outcomes)) in zip(frame.tiles, trace.tiles).enumerated() {
                 drawables.append(drawable(.tile(index), tile, outcomes))
+            }
+            // An overlay tile is its fill, its crossfade target and its overlay, all blended; it has no faces.
+            for traced in trace.overlayTiles {
+                drawables.append(drawable(.overlayTile(layer: traced.layer, at: traced.tile.at), traced.tile, traced.outcomes))
             }
         }
         for (index, (quad, traced)) in zip(frame.quads, trace.quads).enumerated() {

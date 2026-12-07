@@ -413,6 +413,10 @@ struct FramePlan {
         /// The visible tiles of the frame's layers in walk order (layer by layer, rows ascending, `i` ascending),
         /// whatever order they are drawn in; a culled tile has none (E-LAYER-4).
         var layerTiles: [LayerTile] = []
+        /// The visible tiles of the frame's overlay layers in walk order, as `layerTiles` holds the ground's:
+        /// `layer` is the layer's place in `FrameDescription.overlayLayers`, and the outcomes are the fill's,
+        /// then the crossfade target's and the overlay's of a tile that has them (E-LAYER-8).
+        var overlayTiles: [LayerTile] = []
     }
 
     /// What the frame's pick queries read (D17, E-PICK-1..7): its pickable quads and sprites in draw order with
@@ -427,6 +431,14 @@ struct FramePlan {
     private var layerTiles: [Tile] = []
     /// Where each layer's tiles end in `layerTiles`, one per entry of `FrameDescription.tileLayers`.
     private var layerEnds: [Int] = []
+    /// How many places the ground's tile walk has: the layers' visible tiles and the loose tiles. A place from
+    /// here on is a tile of `overlayTiles`.
+    private var groundPlaces = 0
+    /// The visible tiles of the frame's overlay layers, layer by layer in walk order, and where each layer's
+    /// end (E-LAYER-8, -9). Empty for a frame without an overlay tile. They are no part of the ground's walk:
+    /// the tile query (`Picking`) does not see them.
+    private var overlayTiles: [Tile] = []
+    private var overlayEnds: [Int] = []
     /// What the fill being planned turned into. Plain values, written whether or not a trace is kept: no branch
     /// and no allocation on the frame path.
     private var outcome = Trace.Outcome.absent(.noArea)
@@ -464,9 +476,28 @@ struct FramePlan {
         // pinned snapshot here, once, and from then on walked as loose tiles are. A frame without a layer tile
         // takes no step of this.
         if let first = frame.tileLayers.firstIndex(where: { $0.tileCount > 0 }) {
-            try gatherLayerTiles(frame, target: target, first: first, options)
+            (layerTiles, layerEnds) = try FramePlan.gather(
+                frame.tileLayers, overlay: false, frame, target: target, first: first, options)
         }
         let walked = layerTiles.count + frame.tiles.count
+        groundPlaces = walked
+        if walked > 0 {
+            // A layer tile is here only once its layer passed these (`gather`): what fails is loose.
+            guard let projection = frame.projection else { throw .invalidTile(index: 0, .withoutProjection) }
+            guard projection.outline.count == 4 else {
+                throw .invalidTile(index: 0, .outlineNotQuadrilateral(vertices: projection.outline.count))
+            }
+            // Two triangles along one diagonal are the outline only when it is convex and in perimeter order:
+            // around a reflex vertex or a crossing they would draw outside it, twice over, and leave holes.
+            guard projection.outlineTurnsOneWay else { throw .invalidTile(index: 0, .outlineNotConvex) }
+        }
+        // The visible tiles of the overlay layers, read the same way and kept apart (E-LAYER-8): they are drawn
+        // after the ground, so what the ground refuses about the projection is refused first. A frame without
+        // an overlay tile takes no step of this (E-LAYER-10).
+        if let first = frame.overlayLayers.firstIndex(where: { $0.tileCount > 0 }) {
+            (overlayTiles, overlayEnds) = try FramePlan.gather(
+                frame.overlayLayers, overlay: true, frame, target: target, first: first, options)
+        }
         // Which sides of a raised tile face the viewer is the projection's, found once (E-ELEV-2). A frame
         // without a cliff to draw asks nothing.
         var cliffEdges = [Int]()
@@ -481,6 +512,10 @@ struct FramePlan {
         for tile in frame.tiles {
             capacity += FramePlan.drawCount(of: tile, cliffEdges: cliffEdges.count)
         }
+        // An overlay tile draws its fill and what it blends, and no cliff.
+        for tile in overlayTiles {
+            capacity += FramePlan.drawCount(of: tile, cliffEdges: 0)
+        }
         draws.reserveCapacity(capacity)
         places.reserveCapacity(capacity)
         // Room for every pickable drawable at once, and only in a frame that has one.
@@ -492,15 +527,7 @@ struct FramePlan {
         // takes no step of this.
         var tileCorners = [Corners]()
         var tileOrder: [Int]?
-        if walked > 0 {
-            // A layer tile is here only once its layer passed these (`gatherLayerTiles`): what fails is loose.
-            guard let projection = frame.projection else { throw .invalidTile(index: 0, .withoutProjection) }
-            guard projection.outline.count == 4 else {
-                throw .invalidTile(index: 0, .outlineNotQuadrilateral(vertices: projection.outline.count))
-            }
-            // Two triangles along one diagonal are the outline only when it is convex and in perimeter order:
-            // around a reflex vertex or a crossing they would draw outside it, twice over, and leave holes.
-            guard projection.outlineTurnsOneWay else { throw .invalidTile(index: 0, .outlineNotConvex) }
+        if walked > 0, let projection = frame.projection {
             // Once a tile is raised the tiles are drawn far to near, each one's top and cliff together, so that
             // a nearer tile covers the cliff of the one behind it (E-ELEV-2). Tiles all on the ground keep
             // the order given and take no step of this (E-ELEV-3). Each layer and the loose tiles are ordered
@@ -514,7 +541,7 @@ struct FramePlan {
             tileCorners = [Corners](repeating: .zero, count: walked)
             trace?.tiles = [[Trace.Outcome]](repeating: [], count: frame.tiles.count)
             if trace != nil {
-                let traced = layerTiles.indices.map { Trace.LayerTile(layer: layer(of: $0), tile: layerTiles[$0]) }
+                let traced = layerTiles.indices.map { Trace.LayerTile(layer: FramePlan.layer(of: $0, in: layerEnds), tile: layerTiles[$0]) }
                 trace?.layerTiles = traced
             }
             for position in 0..<walked {
@@ -541,7 +568,7 @@ struct FramePlan {
         }
         // What the tiles blend over their ground follows the last opaque quad, so that every opaque draw of the
         // frame still comes before every blended one (E-PASS-3).
-        var tileLayersPending = walked > 0
+        var tileLayersPending = walked > 0 || !overlayTiles.isEmpty
         var blended = false
         for (index, quad) in frame.quads.enumerated() {
             // A quad is in the world: under a camera its rectangle is mapped once, here (E-CAM-3). What is not
@@ -560,7 +587,7 @@ struct FramePlan {
             blended = blended || quad.blend != .opaque
             if blended && tileLayersPending {
                 tileLayersPending = false
-                try appendTileLayers(frame.tiles, walked, tileCorners, tileOrder, options)
+                try appendTileLayers(frame, tileCorners, tileOrder, options)
             }
             guard rect.width > 0, rect.height > 0 else {
                 mark(quad.fill)
@@ -579,7 +606,7 @@ struct FramePlan {
             trace?.quads.append(outcome)
         }
         if tileLayersPending {
-            try appendTileLayers(frame.tiles, walked, tileCorners, tileOrder, options)
+            try appendTileLayers(frame, tileCorners, tileOrder, options)
         }
         // Sprites after every quad, each one's layers bottom first, all through the one blend state: a glow is
         // the same pipeline writing alpha 0 (E-BLEND-2).
@@ -841,24 +868,28 @@ struct FramePlan {
         }
     }
 
-    /// The visible tiles of the frame's layers, read into `layerTiles` layer by layer, with where each layer's
-    /// end in `layerEnds` (E-LAYER-1, -4). `first` is the first layer that holds a tile: a frame without a usable
-    /// projection is refused naming its first tile row by row. A layer's tiles are walked row by row over the
+    /// The visible tiles of `snapshots`, the frame's ground layers or with `overlay` its overlay layers, layer
+    /// by layer, with where each layer's end (E-LAYER-1, -4, -8). `first` is the first layer that holds a tile:
+    /// a frame without a usable projection is refused naming its first tile row by row
+    /// (`invalidLayerTile`, or `invalidOverlayTile` for an overlay layer). A layer's tiles are walked row by
+    /// row over the
     /// runs `GridProjection.eachVisibleRow` gives for the target's rectangle in the world (`Camera.visibleWorld`,
     /// or the target itself without a camera), every tile's box raised by the layer's highest level along `k`,
     /// within the rows and columns the layer's chunks span; a chunk no run reaches is never looked up. The
     /// tiles are counted first, so the array is made once at its size: per frame, never per tile.
-    private mutating func gatherLayerTiles(
-        _ frame: FrameDescription, target: RenderTarget, first: Int, _ options: RenderOptions
-    ) throws(EngineError) {
-        let firstTile = frame.tileLayers[first].storage.first ?? LatticePoint(i: 0, j: 0)  // cov:allow - a layer with a tile has a first one
-        guard let projection = frame.projection else {
-            throw .invalidLayerTile(layer: first, at: firstTile, .withoutProjection)
+    private static func gather(
+        _ snapshots: [TileLayer.Snapshot], overlay: Bool, _ frame: FrameDescription, target: RenderTarget, first: Int,
+        _ options: RenderOptions
+    ) throws(EngineError) -> (tiles: [Tile], ends: [Int]) {
+        let firstTile = snapshots[first].storage.first ?? LatticePoint(i: 0, j: 0)  // cov:allow - a layer with a tile has a first one
+        func refused(_ fault: TileFault) -> EngineError {
+            overlay ? .invalidOverlayTile(layer: first, at: firstTile, fault) : .invalidLayerTile(layer: first, at: firstTile, fault)
         }
+        guard let projection = frame.projection else { throw refused(.withoutProjection) }
         guard projection.outline.count == 4 else {
-            throw .invalidLayerTile(layer: first, at: firstTile, .outlineNotQuadrilateral(vertices: projection.outline.count))
+            throw refused(.outlineNotQuadrilateral(vertices: projection.outline.count))
         }
-        guard projection.outlineTurnsOneWay else { throw .invalidLayerTile(layer: first, at: firstTile, .outlineNotConvex) }
+        guard projection.outlineTurnsOneWay else { throw refused(.outlineNotConvex) }
         var rect: WorldRect?
         if options.controls.layerCulling {
             if let camera = frame.camera {
@@ -869,15 +900,18 @@ struct FramePlan {
             }
         }
         var count = 0
-        for snapshot in frame.tileLayers {
+        for snapshot in snapshots {
             try FramePlan.walk(snapshot, on: projection, in: rect, options) { _ in count += 1 }
         }
-        layerTiles.reserveCapacity(count)
-        layerEnds.reserveCapacity(frame.tileLayers.count)
-        for snapshot in frame.tileLayers {
-            try FramePlan.walk(snapshot, on: projection, in: rect, options) { layerTiles.append($0) }
-            layerEnds.append(layerTiles.count)
+        var tiles = [Tile]()
+        var ends = [Int]()
+        tiles.reserveCapacity(count)
+        ends.reserveCapacity(snapshots.count)
+        for snapshot in snapshots {
+            try FramePlan.walk(snapshot, on: projection, in: rect, options) { tiles.append($0) }
+            ends.append(tiles.count)
         }
+        return (tiles, ends)
     }
 
     /// Calls `body` with every tile of `snapshot` whose box, raised by the snapshot's highest level, meets
@@ -919,22 +953,29 @@ struct FramePlan {
         try projection.eachVisibleRow(in: rect, padding: padding, within: span, run)
     }
 
-    /// The layer whose tiles hold place `place` of `layerTiles`.
-    private func layer(of place: Int) -> Int {
-        layerEnds.firstIndex { $0 > place } ?? layerEnds.count - 1  // cov:allow - every place lies before the last end
+    /// The layer whose tiles hold place `place` of a list of layers' tiles that end at `ends`.
+    private static func layer(of place: Int, in ends: [Int]) -> Int {
+        ends.firstIndex { $0 > place } ?? ends.count - 1  // cov:allow - every place lies before the last end
     }
 
     /// The refusal of the tile at place `place` of the walk: a layer tile by its layer and lattice point, a
-    /// loose one by its index in `FrameDescription.tiles`.
+    /// loose one by its index in `FrameDescription.tiles`, and past the ground's places an overlay tile by its
+    /// overlay layer and lattice point.
     private func refusal(_ place: Int, _ fault: TileFault) -> EngineError {
+        guard place < groundPlaces else {
+            let index = place - groundPlaces
+            return .invalidOverlayTile(layer: FramePlan.layer(of: index, in: overlayEnds), at: overlayTiles[index].at, fault)
+        }
         guard place < layerTiles.count else { return .invalidTile(index: place - layerTiles.count, fault) }
-        return .invalidLayerTile(layer: layer(of: place), at: layerTiles[place].at, fault)
+        return .invalidLayerTile(layer: FramePlan.layer(of: place, in: layerEnds), at: layerTiles[place].at, fault)
     }
 
     /// Records the outcome just decided as the next of the tile at place `place` of the walk, in a plan that
     /// keeps a trace.
     private mutating func record(tile place: Int) {
-        if place < layerTiles.count {
+        if place >= groundPlaces {
+            trace?.overlayTiles[place - groundPlaces].outcomes.append(outcome)
+        } else if place < layerTiles.count {
             trace?.layerTiles[place].outcomes.append(outcome)
         } else {
             trace?.tiles[place - layerTiles.count].append(outcome)
@@ -943,32 +984,81 @@ struct FramePlan {
 
     /// What the tiles blend over their ground, tile by tile in the order their grounds were drawn in: the
     /// crossfade target at its progress (E-TILE-5), then the overlay (E-TILE-4), each on the corners its ground
-    /// was drawn on. A target at progress 0 is absent: no draw, its texture still in use. `walked` places: the
-    /// layers' tiles, then `tiles`.
+    /// was drawn on. Then the frame's overlay layers (E-LAYER-9). The ground's places: the layers' tiles, then
+    /// the frame's loose ones.
     private mutating func appendTileLayers(
-        _ tiles: [Tile], _ walked: Int, _ corners: [Corners], _ order: [Int]?, _ options: RenderOptions
+        _ frame: FrameDescription, _ corners: [Corners], _ order: [Int]?, _ options: RenderOptions
     ) throws(EngineError) {
-        for position in 0..<walked {
+        for position in 0..<groundPlaces {
             let index = order?[position] ?? position
-            let tile = index < layerTiles.count ? layerTiles[index] : tiles[index - layerTiles.count]
+            let tile = index < layerTiles.count ? layerTiles[index] : frame.tiles[index - layerTiles.count]
+            try appendBlended(of: tile, on: corners[index], at: index, options)
+        }
+        // Overlay tiles exist only on a projection `gather` accepted.
+        if !overlayTiles.isEmpty, let projection = frame.projection {
+            try appendOverlays(frame, on: projection, options)
+        }
+    }
+
+    /// What one tile blends over its fill, on `corners`: the crossfade target at its progress, then the overlay.
+    /// A target at progress 0 is absent: no draw, its texture still in use. `place` is the tile's in the walk.
+    private mutating func appendBlended(
+        of tile: Tile, on corners: Corners, at place: Int, _ options: RenderOptions
+    ) throws(EngineError) {
+        let style = Style(blend: .premultipliedOver, shading: FramePlan.shading(of: tile), corners: corners, tile: place)
+        if let crossfade = tile.crossfade {
+            let progress = tile.progress
+            if progress > 0 {
+                var fading = style
+                fading.shading.multiplier *= progress
+                try append(crossfade.to, corners.box, fading, options)
+            } else {
+                mark(crossfade.to)
+                outcome = .absent(.faded)
+            }
+            record(tile: place)
+        }
+        if let overlay = tile.overlay {
+            try append(overlay, corners.box, style, options)
+            record(tile: place)
+        }
+    }
+
+    /// The frame's overlay layers (E-LAYER-8, -9): layer by layer in list order, each layer's visible tiles as
+    /// walked, or far to near once the layer holds a raised tile anywhere (`tileOrder`, a layer a group). A
+    /// tile is its fill, blended premultiplied source over on the corners a ground tile at that lattice point
+    /// and level has, through the one corner function, so an overlay's edge is the ground tile's edge bit for
+    /// bit; then what the tile blends. Its cliff art is not drawn and stays in use. A layer's tiles passed
+    /// `Tile.check()` when they were set (`TileLayer.edit`), so what is refused here is where a tile lands and
+    /// what its fills name.
+    private mutating func appendOverlays(
+        _ frame: FrameDescription, on projection: GridProjection, _ options: RenderOptions
+    ) throws(EngineError) {
+        let order = FramePlan.tileOrder(
+            layers: overlayTiles, ends: overlayEnds, raised: frame.overlayLayers.map { $0.maxLevel > 0 }, loose: [],
+            on: projection)
+        if trace != nil {
+            let traced = overlayTiles.indices.map {
+                Trace.LayerTile(layer: FramePlan.layer(of: $0, in: overlayEnds), tile: overlayTiles[$0])
+            }
+            trace?.overlayTiles = traced
+        }
+        for position in overlayTiles.indices {
+            let index = order?[position] ?? position
+            let tile = overlayTiles[index]
+            let place = groundPlaces + index
+            let corners = FramePlan.corners(
+                of: tile.at, on: projection, level: tile.level, shared: options.controls.sharedTileVertices,
+                camera: frame.camera, precise: options.controls.cameraInDouble)
+            guard corners.isFinite else { throw refusal(place, .positionNotFinite) }
             let style = Style(
-                blend: .premultipliedOver, shading: FramePlan.shading(of: tile), corners: corners[index], tile: index)
-            if let crossfade = tile.crossfade {
-                let progress = tile.progress
-                if progress > 0 {
-                    var fading = style
-                    fading.shading.multiplier *= progress
-                    try append(crossfade.to, corners[index].box, fading, options)
-                } else {
-                    mark(crossfade.to)
-                    outcome = .absent(.faded)
-                }
-                record(tile: index)
+                blend: .premultipliedOver, shading: FramePlan.shading(of: tile), corners: corners, tile: place)
+            try append(tile.fill, corners.box, style, options)
+            record(tile: place)
+            if let cliff = tile.cliff {
+                mark(cliff)
             }
-            if let overlay = tile.overlay {
-                try append(overlay, corners[index].box, style, options)
-                record(tile: index)
-            }
+            try appendBlended(of: tile, on: corners, at: place, options)
         }
     }
 

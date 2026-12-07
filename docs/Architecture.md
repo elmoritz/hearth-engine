@@ -31,7 +31,9 @@ the frame the loop last presented. Since HE-51 the harness reads a consumer's mo
 scene file per frame (D25 consequence 3); the engine reads no trace. Since HE-132 the box sort of the frames on
 screen keeps the frame before in a cache and tests only the boxes that moved (E-SORT-9). Since HE-133 the harness
 plays a converted trace under continuous motion on a frame loop and reports what the loop did against the budgets
-(D25 consequence 4), and an iOS app outside the package, `Apps/DeviceRunner`, hosts that run on a device.
+(D25 consequence 4), and an iOS app outside the package, `Apps/DeviceRunner`, hosts that run on a device. Since
+HE-42 a frame may name tile layers as overlays: blended over the ground in list order, a colour and an alpha per
+tile, with the ground's draws untouched.
 
 ## Invariants
 
@@ -197,7 +199,10 @@ The engine imports nothing of the harness or the host view. Inside `HearthEngine
   chunk its arrays' capacities times their strides plus `chunkOverhead`, per layer the table's capacity times
   its entry plus `layerOverhead`; a layer cleared whole costs `layerOverhead` (E-LAYER-5). Made with a
   `TextureLibrary` (`accountedIn:`), a layer posts its bytes to that library's registry when it is made and on
-  every edit, under its own lock, and takes them out in `deinit` (below, *Accounting*).
+  every edit, under its own lock, and takes them out in `deinit` (below, *Accounting*). A layer does not know
+  what it is drawn as: the frame names its snapshot in `tileLayers` (ground) or in `overlayLayers` (HE-42,
+  *Overlay layers* under `FramePlan`), so a highlight that follows a pointer is edits of a layer of its own and
+  rebuilds no chunk of the ground's (E-LAYER-10).
 - **`SpriteOrder.swift`** (HE-6): `SpriteOrder`, the total order key of a sprite, (band, depth, id, part),
   ascending, the greater on top (E-SORT-1). `Sprite.order` is optional: sprites without a key are drawn first, in
   the order given, and a frame with no key sorts nothing; the keyed ones follow, by the key, each sprite's layers
@@ -380,7 +385,8 @@ The engine imports nothing of the harness or the host view. Inside `HearthEngine
   and a list of views (D24); a view is a name, a `RenderTarget` and a `FrameDescription`. Versions 1 to 10 name their
   layers and hold nothing else of them; their content is D16's (#25) and comes as a later version. Until then a
   frame with `tileLayers` is refused on encode (`invalidSceneFile` at `views[n].frame.tileLayers`, HE-25), never
-  written without them. The bytes are UTF-8
+  written without them, and so is one with `overlayLayers` (at `views[n].frame.overlayLayers`, HE-42), empty
+  layers included. The bytes are UTF-8
   JSON with one spelling (E-SER-3): keys sorted by UTF-8 bytes, two-space indent, a container that is empty or holds
   only scalars on one line, `Float` as Swift's shortest round-trip decimal without a trailing `.0` (and a `Double`,
   which no scene holds but a frame report does, likewise through `SceneJSON.double`, never narrowed). `SceneJSON`,
@@ -457,7 +463,7 @@ The engine imports nothing of the harness or the host view. Inside `HearthEngine
   terraced map still allocates per frame; the outcomes of a tile's faces lie between its ground's and its
   blended layers' in the trace, by the tile's index whatever the draw order.
   **Retained layers** (HE-25, D16, E-LAYER-1, -4, -6). `FrameDescription.tileLayers` names pinned
-  `TileLayer.Snapshot`s; the plan reads them once, in `gatherLayerTiles`, and from then on a layer's visible tiles
+  `TileLayer.Snapshot`s; the plan reads them once, in `gather`, and from then on a layer's visible tiles
   are tiles of the one tile walk: `layerTiles` (layer by layer, `layerEnds` where each ends) are the walk's first
   places and the loose tiles follow them, each place through the same check, `corners`, `appendCliff` and
   `appendTileLayers`, so a layer's pixels are those of the same tiles loose by construction. A refusal of a
@@ -481,6 +487,32 @@ The engine imports nothing of the harness or the host view. Inside `HearthEngine
   off culls against the ground's box (its control), `chunkOrigin` off places every chunk's tiles at the first
   chunk (E-LAYER-1's), `cameraInDouble` off maps a vertex in `Float` from a world point narrowed first
   (E-LAYER-6's, through `corners(...precise:)`).
+  **Overlay layers** (HE-42, E-LAYER-8..10). `FrameDescription.overlayLayers` names pinned snapshots too, and
+  `gather` reads their visible tiles by the same walk and culling (each layer padded by its own highest level)
+  into `overlayTiles` and `overlayEnds`, apart from the ground's walk. An overlay tile has no ground: in
+  `appendOverlays` its `fill` is one `.premultipliedOver` draw on `FramePlan.corners` of its lattice point and
+  level, the function a ground tile's vertices come from, so an overlay's edge is the ground tile's edge bit for
+  bit; `appendBlended` then plans its crossfade target and its overlay as it does a ground tile's, and
+  `shading(of:)` shades all three. Its cliff art draws nothing and is marked in use. A `.color` fill is the
+  per-tile colour and alpha (a premultiplied `RGBA8`): there is no colour field, no multiply in the ground's
+  shader, no new instance field and no new pipeline. The layers are planned in list order, each a group of
+  `tileOrder` (as walked, or far to near once the layer holds a raised tile anywhere), directly after what the
+  ground's tiles blend (`appendTileLayers`), so they follow every ground and every opaque quad and precede
+  every blended quad and every sprite (E-LAYER-9, E-PASS-3). The ground's draws are the values a frame without
+  overlays plans: the overlay draws are one run that can be taken out (E-LAYER-10), a frame of grounds and
+  overlay layers is two instanced draws (`draws.ground_and_two_overlay_layers`), and the overlay tiles and
+  their draws are reserved per frame (`plan.allocations_overlay_frame_more_visible_tiles` is 0). The
+  projection is asked for the ground first (the three guards on a frame with ground tiles precede the overlay
+  `gather`), so `invalidTile` and `invalidLayerTile` are named before `invalidOverlayTile(layer:at:)`, which is
+  what `refusal` gives a place past the ground's (`groundPlaces`): where the tile lands, or a trimmed fill. A
+  layer's tiles passed `Tile.check()` when they were set, so the overlay path does not check again. A recorded
+  plan traces each visible overlay tile (`Trace.overlayTiles`). `Picking` gets nothing of them: the tile query
+  answers for the ground. Budget (E-LAYER-7): nothing is counted or refused; a layer no higher than the padding
+  the zoom was computed with shows at most the view's visible tiles, so at the minimum zoom of a 4,000-tile budget two overlay layers at full coverage are at most
+  8,000 instances (`layer.overlay_instances_min_zoom_ipad`). **Not built:** a colour that multiplies a textured
+  overlay (one outline texture in several state colours is one texture per colour, or a `.color` cell under
+  an outline); overlays ordered with sprites or hidden by a nearer raised ground tile (they lie over every
+  ground, as the ground tiles' own blended layers do); overlay layers in a scene file or a frame report.
   `picking` (HE-26) is the frame's `Picking`: per quad and per sprite with a `hit` and an area, after its rectangle
   is final (grid point, camera, screen space), one entry in draw order (quads, then sprites as `sprites` lists
   them), the array reserved once and only in a frame that has a hit (`pick.plan_allocations_300_hit_sprites` is
@@ -540,7 +572,9 @@ The engine imports nothing of the harness or the host view. Inside `HearthEngine
   only when asked for, so E-BATCH-6's allocation and lookup probes did not move.
 - **`DrawList.swift`** (HE-27, `package`): D17's draw list as a `Sendable`, `Hashable` value, read from a recorded
   plan beside its description: `drawables` (the retained layers' visible tiles in walk order, each
-  `Source.layerTile(layer:at:)`, HE-25; then the loose tiles in the order given, then quads in the order given, then sprites
+  `Source.layerTile(layer:at:)`, HE-25; then the loose tiles in the order given, then the overlay layers' visible
+  tiles in walk order, each `Source.overlayTile(layer:at:)` with its fill, crossfade target and overlay as its
+  layers (HE-42); then quads in the order given, then sprites
   in draw order, each with what the description says of it and its layers' outcomes; a tile is said in a
   sprite's terms: `grid` its lattice point, `rect` the outline's box from there, `mode` its dim and
   desaturation, its layers the ground, the faces of its cliff from the top down (HE-23), the crossfade target at its progress and the overlay; `grid.h` is its level), `draws` (the four corners that are rasterised, blend,
@@ -1010,7 +1044,7 @@ Inside `HearthHarness`:
   in draw order plus 1, so the legend is complete by construction), bounded and marked culled (no area, nothing
   drawn, off the target: the engine culls no loose content). A visible tile of a retained layer has no place in
   the description to be named by, so `IntendedReport(_:target:)` throws `layersNotDescribed` for a draw list
-  that holds one (HE-25), until a report version says layer tiles and the layers' culling. `grid` is the sprite's grid point as the description
+  that holds one (HE-25), the ground's or an overlay layer's (HE-42), until a report version says layer tiles and the layers' culling. `grid` is the sprite's grid point as the description
   holds it (`DrawList.Drawable.grid`), `null` for a quad and a sprite in world points; `rect` is the
   description's too, relative to that point, while `bounds` and each draw's quad are where it lands. `sortBox`
   is the sprite's box as the description holds it (`DrawList.Drawable.box`, relative to `grid`), `null` without
@@ -1086,6 +1120,8 @@ Inside `HearthHarness`:
   `FrameDescription.tiles`: the ground, a list of `Tile`, drawn under every quad and sprite.
   `FrameDescription.tileLayers` (`[TileLayer.Snapshot]`, HE-25): retained layers, culled and drawn as their tiles
   loose would be, layer by layer before the loose tiles.
+  `FrameDescription.overlayLayers` (`[TileLayer.Snapshot]`, HE-42): tile layers blended over the ground in list
+  order, each tile's fill a colour and an alpha or a texture on its outline; under every blended quad and sprite.
 - `Tile` (`at`, `fill`, `crossfade` of `Tile.Crossfade` (`to`, `progress`), `overlay`, `desaturate`, `dim`,
   `level`, `cliff`; `Tile.maximumLevel`): one tile of the frame's projection, drawn as its outline, lifted by
   its level, with the facing sides of its prism in its cliff's art. `progress`, `desaturate` and `dim` clamp to
@@ -1161,7 +1197,8 @@ Inside `HearthHarness`:
   `textureOverBudget`, `missingRegion`, `textureDescriptorRefused`, `unreadableAsset`, `unsupportedTextureEncoding`,
   `invalidSceneFile(path:reason:)`, `unsupportedSceneVersion`, `invalidSprite(index:_:)`,
   `idMapOverflow(drawables:limit:)`, `invalidGrid(_:)`, `framesInFlight(limit:)`, `invalidTile(index:_:)`,
-  `invalidCamera(_:)`, `invalidLayerEdit(_:)`, `invalidLayerTile(layer:at:_:)`, `layersNotDescribed`. Every
+  `invalidCamera(_:)`, `invalidLayerEdit(_:)`, `invalidLayerTile(layer:at:_:)`, `invalidOverlayTile(layer:at:_:)`,
+  `layersNotDescribed`. Every
   throwing function is `throws(EngineError)`.
 
 At `package` access, for the harness and not for a consumer (HE-27): `DrawList`, `IDColor`, `FrameCapture` and
@@ -1277,8 +1314,9 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   the same or a greater level hides (the pixels are the same: they are painted over) is open: per chunk it
   would tie an edit to the next chunk (E-LAYER-2), per frame it would read the snapshot's neighbours. A chunk
   provider (streaming) fills chunks by `ChunkAddress` behind the same `Snapshot`; a level of detail takes over
-  below `GridProjection.minimumScale`; a per-tile colour (#42) is a field of `Tile` and of `TileLook`, and a
-  highlight layer a second entry of `tileLayers`. Picking (HE-26, E-PICK-3, D17) reads the plan's own tile walk
+  below `GridProjection.minimumScale`; a highlight is a layer of its own in `FrameDescription.overlayLayers`
+  (HE-42), its colour the tile's fill; a colour that multiplies a textured overlay would be a field of `Tile`,
+  of `TileLook` and of the scene file, and a factor of `shading(of:)`. Picking (HE-26, E-PICK-3, D17) reads the plan's own tile walk
   (`layerTiles`, `tileOrder`) and answers with the last tile drawn whose top or faces hold the point; its test
   holds it to the draw list's own quads, which lists a frame's visible layer tiles as `.layerTile(layer:at:)`. A
   blended tile layer drawn under a nearer raised tile (above) would show where the query answers the nearer one. Blended tile layers under a nearer raised tile are the open end (*Not built*, above):
@@ -1291,8 +1329,7 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   stands anything behind a raised tile. Of several faulty tiles a raised frame names the first drawn, not
   the lowest index (`EngineError.invalidTile`). Per-corner heights (D13's slopes) are further fields of `Tile`
   and a level per vertex in the corner function, which then no longer shares one level across the outline.
-  A per-tile colour (#42) is a field beside `dim` and of `Shading`, and a highlight layer a second list of tiles drawn with
-  the blended ones. An outline that is not four vertices needs a draw of its own (a fan per tile), not this
+  An outline that is not four vertices needs a draw of its own (a fan per tile), not this
   instance. Under a camera (HE-8) the corner function maps each vertex; the shared vertices are held bit for
   bit across seeded cameras on the plan (E-CAM-3), and E-TILE-2's sweep of rendered offsets and zooms through
   a camera is still to run. No scene of the scene catalogue holds tiles yet: the postcard still draws its numbered tiles
@@ -1399,7 +1436,7 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   `IntentStatement` with its sentence and its rule, read from the report alone; statements in a scene file are a
   later scene-file version that spells those cases, and until then only catalogue scenes carry them. A receipt
   field is a `Receipt.version`. Retained layers (HE-25) are the open case: their visible tiles are in the
-  `DrawList` (`.layerTile(layer:at:)`) and the report refuses a list with one (`layersNotDescribed`) until a
+  `DrawList` (`.layerTile(layer:at:)`, and `.overlayTile(layer:at:)` for an overlay layer's, HE-42) and the report refuses a list with one (`layersNotDescribed`) until a
   version names them (`layer:<n>:<i>,<j>` or a field) and says the layers' culling. Picking (HE-26) is the plan's
   `Picking`, held to the id image as its oracle (E-PICK-1); the harness's `pick` command still answers from the
   report's draws; the Simulator's draw-list comparison (E-SIM-1) compares `intendedBytes()`. A
@@ -1416,6 +1453,6 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   written and mean what an `RGBA8` means today (D18 amendment), and `Fixtures/scene-v1-blend.json` pins that
   rendering (E-SER-4). The harness tool, the viewer and hot reload (D19, D20, D22) open scenes with
   `SceneFile(data:)`. `FrameDescription.tileLayers` (HE-25) is such a field not yet written: version 10 refuses a
-  frame that has it. So is `Quad.hit` and `Sprite.hit` (HE-26): refused on encode at `...quads[n].hit` and
+  frame that has it, and `overlayLayers` (HE-42) likewise. So is `Quad.hit` and `Sprite.hit` (HE-26): refused on encode at `...quads[n].hit` and
   `...sprites[n].hit`, never dropped, until a version spells `Hit`. Its version would write each `SceneTileLayer`'s tiles (by chunk, or as the tile list) and a
   frame's layers by name, and read them into a `TileLayer` per name.

@@ -26,6 +26,11 @@
    "unit": "bytes",
    "value": 245760.0
   },
+  "draws.ground_and_two_overlay_layers": {
+   "kind": "count",
+   "unit": "draws",
+   "value": 2.0
+  },
   "draws.layer_terraced_256_min_zoom": {
    "kind": "count",
    "unit": "draws",
@@ -246,6 +251,11 @@
    "unit": "chunks",
    "value": 1.0
   },
+  "layer.overlay_instances_min_zoom_ipad": {
+   "kind": "count",
+   "unit": "instances",
+   "value": 7730.0
+  },
   "layer.plan_time_256_terraced_min_zoom": {
    "kind": "time",
    "unit": "ms",
@@ -282,6 +292,11 @@
    "value": 0.0
   },
   "plan.allocations_layer_frame_more_visible_tiles": {
+   "kind": "count",
+   "unit": "allocations",
+   "value": 0.0
+  },
+  "plan.allocations_overlay_frame_more_visible_tiles": {
    "kind": "count",
    "unit": "allocations",
    "value": 0.0
