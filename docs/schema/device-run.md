@@ -1,0 +1,41 @@
+# The device run report
+
+`hearth.device-run`, version 1 (HE-133, E-BENCH-4). What one run of the device runner measured and how it compares
+with the budgets: written by `DeviceRunReport.encoded()`, which `Apps/DeviceRunner` saves as `device-run.json` in
+its Documents folder and prints to the console. Nothing reads it back yet; the owner reads it, and the numbers of
+the device rows (D-WAVE-1..3) are taken from it.
+
+The bytes are the scene file's JSON spelling: keys sorted by their UTF-8 bytes, two-space indent, a container that
+is empty or holds only scalars on one line. One run is one sequence of bytes. It holds no date. Times are
+milliseconds.
+
+| Key | Type | Meaning |
+|---|---|---|
+| `format` | string | `hearth.device-run` |
+| `version` | integer | `1` |
+| `evidence` | boolean | Derived: `device.floor` and `display.finished`. Only a report with `true` is a measurement of the device rows; any other is a rehearsal, whatever its numbers |
+| `device` | object | `model` (the model identifier, `hw.machine`), `gpu` (the Metal device's name), `system` (the system's version as it words it), `floor` (the model is `iPad12,1` or `iPad12,2`, the iPad (9th gen) of D2) |
+| `scene` | object | `name`, `frames` (frames of the trace), `ticksPerSecond`, `fullestSortables` (the most movers one frame holds) |
+| `display` | object | The run on the display. `finished` (it reached its duration), `frames` (frames described after the warm-up), `framesRefused`, `framesUnderRate` (frames presented while the loop's content rate preferred under 60), `targetIntervalMs` (1000 / 60), `intervalMs` and `cpuMs`: a summary or `null` |
+| `sort` | object | The sort pass. `timeMs`: a summary or `null`; `pairTestsMax`: the most box pairs one frame's sort tested |
+| `memory` | object | `textureBytes` (resident bytes of the loop's texture library at the end, or `null`), `footprintBytes` (`phys_footprint` at the end, or `null`) |
+| `checks` | array | One per budget, in a fixed order: `id` (the device row), `measure`, `value` (or `null`), `limit` (the most the value may be), `unit`, `source` (the catalogue row or decision the limit is quoted from), `verdict` |
+
+A summary is `count`, `p50`, `p99` and `max` of the samples, by nearest rank: the sample of rank ceil(count / 2),
+of rank ceil(99 x count / 100), and the largest. A measure without samples is `null`.
+
+`intervalMs` summarises the differences of consecutive frames' engine times (the display link's targets);
+`cpuMs` the time from the end of a frame's description to its commit, on the stopwatch the host injects.
+
+A `verdict` is `within` (the value is at most the limit), `over`, or `notMeasured` (no value; never read as
+within). The checks:
+
+| `id` | `measure` | `limit` | `source` |
+|---|---|---|---|
+| D-WAVE-1 | interval deviation from target, p99 | 1 ms | D-PACE-1 |
+| D-WAVE-1 | intervals over 1.5x target | 0 frames | D-HITCH-1 |
+| D-WAVE-1 | CPU per frame, p99 | 2 ms | D-GPU-1 |
+| D-WAVE-1 | frames refused | 0 frames | D-WAVE-1 |
+| D-WAVE-1 | frames presented under 60 | 0 frames | D3 |
+| D-WAVE-2 | sort per frame, p99 | 1 ms | D-SORT-1 |
+| D-WAVE-3 | resident texture bytes | 64000000 bytes | D-MEM-1 |

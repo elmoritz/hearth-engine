@@ -1,0 +1,156 @@
+import Darwin
+import Foundation
+import HearthEngine
+
+/// The device a run ran on, as far as its report needs it (E-BENCH-4).
+public struct DeviceIdentity: Sendable, Hashable {
+    /// The model identifiers of the floor device, the iPad (9th gen) of D2: Wi-Fi and cellular.
+    public static let floorModels: Set<String> = ["iPad12,1", "iPad12,2"]
+
+    /// The model identifier, `hw.machine`: `iPad12,1` on a device, the architecture on a Mac and in the
+    /// Simulator, so neither is ever the floor.
+    public let model: String
+    /// The Metal device's name.
+    public let gpu: String
+    /// The system's version, as the system words it.
+    public let system: String
+
+    public init(model: String, gpu: String, system: String) {
+        self.model = model
+        self.gpu = gpu
+        self.system = system
+    }
+
+    /// Whether this is the floor device: one of `floorModels`, exactly.
+    public var isFloor: Bool { Self.floorModels.contains(model) }
+
+    /// This process's device, with the name of the GPU it draws on.
+    public static func current(gpu: String) -> DeviceIdentity {
+        DeviceIdentity(model: machine(), gpu: gpu, system: ProcessInfo.processInfo.operatingSystemVersionString)
+    }
+
+    /// `hw.machine`, or the empty name when the kernel gives none.
+    static func machine() -> String {
+        var size = 0
+        sysctlbyname("hw.machine", nil, &size, nil, 0)
+        var bytes = [CChar](repeating: 0, count: Swift.max(size, 1))
+        sysctlbyname("hw.machine", &bytes, &size, nil, 0)
+        return String(decoding: bytes.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+    }
+}
+
+/// What a device run measured and how it compares with the budgets (E-BENCH-4): the value the runner shows and
+/// the file it writes, `hearth.device-run` version 1 (`docs/schema/device-run.md`).
+public struct DeviceRunReport: Sendable, Hashable {
+    public static let format = "hearth.device-run"
+    public static let version = 1
+
+    /// What was played.
+    public struct Scene: Sendable, Hashable {
+        public let name: String
+        public let frames: Int
+        public let ticksPerSecond: Int
+        /// The most movers one frame holds.
+        public let fullestSortables: Int
+
+        public init(name: String, frames: Int, ticksPerSecond: Int, fullestSortables: Int) {
+            self.name = name
+            self.frames = frames
+            self.ticksPerSecond = ticksPerSecond
+            self.fullestSortables = fullestSortables
+        }
+
+        /// The scene of a playback.
+        public init(name: String, playback: PeakWavePlayback) {
+            self.init(
+                name: name, frames: playback.frames.count, ticksPerSecond: playback.ticksPerSecond,
+                fullestSortables: playback.frames.map(\.sprites.count).max() ?? 0)
+        }
+    }
+
+    public let device: DeviceIdentity
+    public let scene: Scene
+    public let measurements: RunMeasurements
+
+    public init(device: DeviceIdentity, scene: Scene, measurements: RunMeasurements) {
+        self.device = device
+        self.scene = scene
+        self.measurements = measurements
+    }
+
+    /// Whether the report is the measurement the device rows ask for: a run that reached its duration, on the
+    /// floor device. A run anywhere else is a rehearsal, whatever its numbers.
+    public var evidence: Bool { device.isFloor && measurements.finished }
+
+    /// The run's numbers against the budgets.
+    public var checks: [BudgetCheck] { DeviceBudgets.checks(for: measurements) }
+
+    /// The report as its file: canonical JSON in the scene file's spelling, so one run is one sequence of bytes.
+    public func encoded() -> Data {
+        func summary(_ samples: [Double]) -> SceneJSON {
+            guard let summary = SampleSummary(samples) else { return .null }
+            return .object([
+                "count": .int(summary.count), "max": .double(summary.maximum), "p50": .double(summary.p50),
+                "p99": .double(summary.p99),
+            ])
+        }
+        let json = SceneJSON.object([
+            "format": .string(Self.format),
+            "version": .int(Self.version),
+            "evidence": .bool(evidence),
+            "device": .object([
+                "floor": .bool(device.isFloor), "gpu": .string(device.gpu), "model": .string(device.model),
+                "system": .string(device.system),
+            ]),
+            "scene": .object([
+                "frames": .int(scene.frames), "fullestSortables": .int(scene.fullestSortables), "name": .string(scene.name),
+                "ticksPerSecond": .int(scene.ticksPerSecond),
+            ]),
+            "display": .object([
+                "cpuMs": summary(measurements.cpu),
+                "finished": .bool(measurements.finished),
+                "frames": .int(measurements.frames),
+                "framesRefused": .int(measurements.refusedFrames),
+                "framesUnderRate": .int(measurements.framesUnderRate),
+                "intervalMs": summary(measurements.intervals),
+                "targetIntervalMs": .double(DeviceBudgets.targetInterval),
+            ]),
+            "sort": .object(["pairTestsMax": .int(measurements.sortPairTests), "timeMs": summary(measurements.sort)]),
+            "memory": .object([
+                "footprintBytes": measurements.footprintBytes.map { .number(String($0)) } ?? .null,
+                "textureBytes": measurements.textureBytes.map { .int($0) } ?? .null,
+            ]),
+            "checks": .array(checks.map { check in
+                .object([
+                    "id": .string(check.id), "limit": .double(check.limit), "measure": .string(check.measure),
+                    "source": .string(check.source), "unit": .string(check.unit),
+                    "value": check.value.map { .double($0) } ?? .null, "verdict": .string(check.verdict.rawValue),
+                ])
+            }),
+        ])
+        return Data(json.written())
+    }
+
+    /// The report for a person, a line per fact: what ran where, whether it is evidence, and every check.
+    public var lines: [String] {
+        var lines = [
+            "\(scene.name): \(scene.frames) frames, \(scene.fullestSortables) movers at the fullest",
+            "\(device.model), \(device.gpu), \(device.system)",
+            evidence
+                ? "evidence: a finished run on the floor device"
+                : "not evidence: \(device.isFloor ? "the run did not finish" : "not the floor device")",
+        ]
+        for check in checks {
+            let value = check.value.map { Self.text($0) } ?? "-"
+            lines.append(
+                "\(check.id) \(check.measure): \(value) \(check.unit), limit \(Self.text(check.limit)) (\(check.source)): \(check.verdict.rawValue)")
+        }
+        return lines
+    }
+
+    /// A number as the scene file spells it.
+    static func text(_ value: Double) -> String {
+        let text = value.description
+        return text.hasSuffix(".0") ? String(text.dropLast(2)) : text
+    }
+}
