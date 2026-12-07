@@ -1163,6 +1163,14 @@ Inside `HearthHarness`:
   loose would be, layer by layer before the loose tiles.
   `FrameDescription.overlayLayers` (`[TileLayer.Snapshot]`, HE-42): tile layers blended over the ground in list
   order, each tile's fill a colour and an alpha or a texture on its outline; under every blended quad and sprite.
+  `FrameDescription.bars` (`[Bar]`, HE-15): bars over the world, drawn in list order after every sprite in world
+  space and before every sprite in screen space.
+- `Bar` (`anchor`, `rect`, `fraction`, `fill`, `track`; `init(anchor:rect:fraction:fill:track:)`, `track`
+  `.clear` by default): a health or progress bar. `Bar.Anchor` is `.world(WorldPoint)` or `.grid(GridPoint)`, the
+  second through the frame's projection; `rect` is a `PixelRect` in view points from where the anchor is in the
+  view; `fraction` clamps to `0...1`; `fill` and `track` are `RGBA8`.
+  `BarFault` (`rectNotFinite`, `valueNotFinite`, `gridWithoutProjection`) says what `EngineError.invalidBar`
+  refused.
 - `Tile` (`at`, `fill`, `crossfade` of `Tile.Crossfade` (`to`, `progress`), `overlay`, `desaturate`, `dim`,
   `level`, `cliff`; `Tile.maximumLevel`): one tile of the frame's projection, drawn as its outline, lifted by
   its level, with the facing sides of its prism in its cliff's art. `progress`, `desaturate` and `dim` clamp to
@@ -1239,7 +1247,7 @@ Inside `HearthHarness`:
   `invalidSceneFile(path:reason:)`, `unsupportedSceneVersion`, `invalidSprite(index:_:)`,
   `idMapOverflow(drawables:limit:)`, `invalidGrid(_:)`, `framesInFlight(limit:)`, `invalidTile(index:_:)`,
   `invalidCamera(_:)`, `invalidLayerEdit(_:)`, `invalidLayerTile(layer:at:_:)`, `invalidOverlayTile(layer:at:_:)`,
-  `layersNotDescribed`. Every
+  `layersNotDescribed`, `invalidBar(index:_:)`. Every
   throwing function is `throws(EngineError)`.
 
 At `package` access, for the harness and not for a consumer (HE-27): `DrawList`, `IDColor`, `FrameCapture` and
@@ -1494,6 +1502,6 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   written and mean what an `RGBA8` means today (D18 amendment), and `Fixtures/scene-v1-blend.json` pins that
   rendering (E-SER-4). The harness tool, the viewer and hot reload (D19, D20, D22) open scenes with
   `SceneFile(data:)`. `FrameDescription.tileLayers` (HE-25) is such a field not yet written: version 10 refuses a
-  frame that has it, and `overlayLayers` (HE-42) likewise. So is `Quad.hit` and `Sprite.hit` (HE-26): refused on encode at `...quads[n].hit` and
+  frame that has it, and `overlayLayers` (HE-42) and `bars` (HE-15, at `...frame.bars`, until a version spells `Bar`) likewise. So is `Quad.hit` and `Sprite.hit` (HE-26): refused on encode at `...quads[n].hit` and
   `...sprites[n].hit`, never dropped, until a version spells `Hit`. Its version would write each `SceneTileLayer`'s tiles (by chunk, or as the tile list) and a
   frame's layers by name, and read them into a `TileLayer` per name.
