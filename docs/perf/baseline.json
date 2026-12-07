@@ -404,12 +404,12 @@
   "sort.peak_trace_frames_with_cycle": {
    "kind": "count",
    "unit": "frames",
-   "value": 54.0
+   "value": 0.0
   },
   "sort.peak_trace_movers_in_cycles_most": {
    "kind": "count",
    "unit": "movers",
-   "value": 12.0
+   "value": 0.0
   },
   "sort.peak_trace_pair_tests": {
    "kind": "count",
