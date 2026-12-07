@@ -81,9 +81,11 @@ on a machine whose baseline was taken idle. The footprint tests read a process-w
 `.claude/commands/ticket/auto.md` tells a loaded host from a slow branch until two runs have failed (line 91, exit
 `3` only), and `scripts/loop-doctor` does not look at the host's load.
 
-**Change.** Three tickets, in this order ahead of engine-04's feature tickets: HE-140 (time probes print the least
-of N passes), HE-99 (E-MEM-2 gets E-TEX-11's step rule), and a new ticket for the E-MEM-3 purge tests (no ticket
-found by search). This loosens nothing: the limits stay. For the load itself the cheaper rule is the supervisor's,
+**Change.** Three existing tickets, ahead of engine-04's feature tickets: HE-140 (time probes print the least of N
+passes; backlog, no milestone), HE-99 (E-MEM-2; in engine-04 at P2) and HE-141 (the E-MEM-3 loop tests build a
+`MemoryWarnings` without the host's memory-pressure source; backlog, no milestone). The grooming of HE-99 on the
+night of this report read both red E-MEM-2 series as whole cycles of pages released late, not a driver step, and
+proposes the median rule of HE-137 plus a settle before the reading. This loosens nothing: the limits stay. For the load itself the cheaper rule is the supervisor's,
 outside this repository: one loop on the Mac at a time, as on the night of this report.
 
 **Metric.** Red full runs whose failure is a time probe or a footprint test on a head that later passes unchanged:
@@ -102,7 +104,8 @@ tickets the reviewer notes that the mutation step ran about 4 of 24 to 62 mutant
 budget binds after a handful of mutants and its `ok` does not say how many ran (engine-02 F3). The implementer's
 step 6 asks for a test beside each path, not whether that test's inputs reach the path.
 
-**Change.** HE-38 at the front of engine-04, with the pass naming mutants run against planned. Third retro to ask.
+**Change.** HE-38 (backlog, P3, no milestone) at the front of engine-04, with the pass naming mutants run against
+planned. Third retro to ask.
 No edit of the implementer is proposed: engine-02 F2 added a sentence to step 6 and the share did not move.
 
 **Metric.** Round-1 majors of the class "test cannot fail": 6 of 12. Share of tickets with a second round: 47%,
@@ -118,7 +121,8 @@ review round each; the reviewers' notes name the same on HE-6 and HE-27 before.
 **Cause.** `.claude/agents/ticket-implementer.md` line 41 gives `python3 -I scripts/perf.py update` as the whole
 answer, and the perf step runs only in the full tier, after tsan and mutation.
 
-**Change.** HE-98 (update adds or ratchets only the keys asked for) into engine-04. Until it lands, line 41 (the
+**Change.** HE-98 (update adds or ratchets only the keys asked for; backlog, P3, no milestone) into engine-04.
+Until it lands, line 41 (the
 owner's session; drafted, not applied), replacing its first clause:
 
 ```diff
@@ -149,7 +153,8 @@ a refusal of a check it chose itself as blocking.
 and in `.claude/agents/ticket-implementer.md`, the sentence on refusals becomes: "A refused command that only
 checks something (a lint, a listing, a search) is not a blocker: do the check another way (Read, Grep, the gate)
 or note it in Evidence, and carry on; `BLOCKED: permission-denied` is for a command a step of this file names."
-The line it replaces was not read for this report; the session that applies it reads the file first.
+The line it replaces was not read for this report; the session that applies it reads the file first. HE-93
+(backlog, no milestone) asks for the same rule and the grep forms that pass; this finding is its third sighting.
 
 **Metric.** Parks whose reason is `permission-denied`: 1, 0 wanted.
 
@@ -188,6 +193,8 @@ code diffs. Separately, one hour of someone reading why validation doubled.
   HE-106 as `landed` after its approval, and reads `implement_s` as 0 where `claim` and `implement-done` are logged
   in the same second (every ticket of 2026-12-07).
 - The retro command's reading agents are told to use `sed -n ... | cut`, a pipe that is refused (repeat).
+- HE-64 (findings written per round) is still open in the backlog though 72bf190 did what it asks; HE-142 (the
+  tsan step and a stale resource bundle) may be what failed HE-51's first full run and was not checked against it.
 - The one design-challenger pair (HE-24, HE-25, both OBJECT) sat on the two costliest tickets, each with one major
   in round 1; no unchallenged ticket of the same size exists to compare with.
 
