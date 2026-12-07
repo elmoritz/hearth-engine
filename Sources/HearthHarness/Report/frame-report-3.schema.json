@@ -146,7 +146,7 @@
         "culledReason", "layers"
       ],
       "properties": {
-        "id": {"description": "tile:<index>, quad:<index> or sprite:<index>: the place in the description.", "type": "string"},
+        "id": {"description": "tile:<index>, quad:<index>, sprite:<index> or bar:<index>: the place in the description.", "type": "string"},
         "mapId": {"description": "The id in the id map: the place in draw order plus 1.", "type": "integer", "minimum": 1},
         "order": {
           "type": ["object", "null"], "additionalProperties": false, "required": ["band", "depth", "id", "part"],

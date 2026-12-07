@@ -122,7 +122,8 @@ its `grid` point and a cliff's faces are layers.
 Bars (HE-15) added the id form `bar:<index>` and no field, so no version either. A bar is listed after the
 sprites as one surface layer of its fill colour, with its `rect` in points from its anchor and its `grid` point
 when it is anchored on one; its draw's `color` is the fill. Its track, its fraction and a world anchor are not in
-the report, and the schema file's description of `id` still lists the three older forms. A scene file holds no
+the report; the schema file's description of `id` names the form, as it did `tile:<index>` (a description is no
+rule, so the file's version stands). A scene file holds no
 bars, so only a report built from a frame in memory has one.
 
 Retained tile layers (HE-25) are not reported yet. A visible tile of a layer has no place in the description, so
