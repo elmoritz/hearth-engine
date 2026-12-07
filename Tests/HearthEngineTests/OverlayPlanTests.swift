@@ -103,6 +103,50 @@ import Testing
             == "tile (3, -4) of overlay layer 2: a tile's fill cannot be a trimmed region")
     }
 
+    @Test func `E-LAYER-8 over a sound ground a faulty overlay tile is named by its own layer and lattice point`() throws {
+        let projection = try CorpusProjection.diamond48x28.grid(origin: WorldPoint(x: 128, y: 60))
+        let cut = Quad.Fill.region("atlas", "cut", .linear)
+        // A sound ground of three places: a layer of two visible tiles and one loose tile.
+        let ground = try Layers.snapshot([TilePlanTests.tile(0, 0, 1), TilePlanTests.tile(1, 0, 2)])
+        let loose = TilePlanTests.tile(2, 0, 3)
+        // Two overlay layers; the second holds six tiles, the faulty one its second as walked.
+        let first = try Layers.snapshot([Self.tile(0, 0, Self.valid), Self.tile(1, 0, Self.blocked)])
+        let at = LatticePoint(i: 1, j: 1)
+        let others = [(0, 0), (2, 1), (3, 1), (0, 2), (1, 2)].map { Self.tile($0.0, $0.1, Self.outOfRange) }
+        func frame(_ tile: Tile, ground: [TileLayer.Snapshot], loose: [Tile]) throws -> FrameDescription {
+            FrameDescription(
+                projection: projection, tiles: loose, tileLayers: ground, overlayLayers: [first, try Layers.snapshot(others + [tile])])
+        }
+        // With a sound tile there every tile is in view and drawn: three grounds, two and six overlay tiles.
+        let sound = try Layers.plan(try frame(Self.tile(1, 1, Self.valid), ground: [ground], loose: [loose]), table: TilePlanTests.atlas, recording: true)
+        #expect(sound.draws.count == 3 + 2 + 6 && sound.trace?.layerTiles.count == 2 && sound.trace?.tiles.count == 1)
+        #expect(sound.trace?.overlayTiles.map(\.layer) == [0, 0, 1, 1, 1, 1, 1, 1] && sound.trace?.overlayTiles[3].tile.at == at)
+        // A trimmed region as the fill, as the crossfade target and as the overlay of that overlay tile.
+        let faulty: [Tile] = [
+            Tile(at: at, fill: cut),
+            Tile(at: at, fill: .color(Self.valid), crossfade: Tile.Crossfade(to: cut, progress: 0.5)),
+            Tile(at: at, fill: .color(Self.valid), overlay: cut),
+        ]
+        for tile in faulty {
+            // The overlay tile's place in the walk lies past the ground's three: it is named by its overlay
+            // layer and its own lattice point, whatever ground lies under it.
+            let grounds: [([TileLayer.Snapshot], [Tile])] = [([ground], [loose]), ([ground], []), ([], [loose])]
+            for (layers, tiles) in grounds {
+                #expect(Layers.failure(try frame(tile, ground: layers, loose: tiles), table: TilePlanTests.atlas)
+                    == .invalidOverlayTile(layer: 1, at: at, .regionTrimmed), "\(layers.count) layers, \(tiles.count) loose")
+            }
+            // A ground tile whose own overlay is the trimmed region is drawn before any overlay layer: it is
+            // the one named, loose by its index and of a layer by its layer and lattice point.
+            var carrying = TilePlanTests.tile(3, 0, 4)
+            carrying.overlay = cut
+            #expect(Layers.failure(try frame(tile, ground: [ground], loose: [loose, carrying]), table: TilePlanTests.atlas)
+                == .invalidTile(index: 1, .regionTrimmed))
+            let carried = try Layers.snapshot([TilePlanTests.tile(0, 1, 5), carrying])
+            #expect(Layers.failure(try frame(tile, ground: [ground, carried], loose: [loose]), table: TilePlanTests.atlas)
+                == .invalidLayerTile(layer: 1, at: LatticePoint(i: 3, j: 0), .regionTrimmed))
+        }
+    }
+
     @Test func `E-LAYER-8 overlay layers on a frame without a usable projection are refused`() throws {
         let tiles = [Self.tile(5, 3, Self.valid), Self.tile(2, 3, Self.blocked), Self.tile(9, 7, Self.valid)]
         let layer = try Layers.snapshot(tiles), empty = try Layers.snapshot([])
@@ -310,6 +354,13 @@ import Testing
         // A sound layer first: the faulty tile of the last layer is named by that layer.
         let sound = try Layers.snapshot([Self.tile(0, 0, Self.valid), Self.tile(1, 0, Self.valid)])
         #expect(failure([sound, sound, first]) == .invalidOverlayTile(layer: 2, at: LatticePoint(i: 1, j: 1), .regionTrimmed))
+        // A ground tile's fault wins over both: the ground is drawn before any overlay layer.
+        let bad = Tile(at: LatticePoint(i: 3, j: 0), fill: cut)
+        let grounded = FrameDescription(projection: projection, tiles: [TilePlanTests.tile(0, 0), bad], overlayLayers: [first, second])
+        #expect(Layers.failure(grounded, table: TilePlanTests.atlas) == .invalidTile(index: 1, .regionTrimmed))
+        // Under a sound ground the first faulty overlay tile is still the one named.
+        let under = FrameDescription(projection: projection, tiles: [TilePlanTests.tile(0, 0)], tileLayers: [sound], overlayLayers: [sound, second, first])
+        #expect(Layers.failure(under, table: TilePlanTests.atlas) == .invalidOverlayTile(layer: 1, at: LatticePoint(i: 0, j: 0), .regionTrimmed))
     }
 
     @Test func `E-LAYER-9 one layer, the same snapshot twice, an empty layer between two`() throws {
