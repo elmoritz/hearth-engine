@@ -78,7 +78,10 @@ The catalogue says what must be true. These rules say what a test has to look li
 9. **Every changed line is reached and noticed.** Diff coverage under 90% fails the gate. Every surviving mutant is
    answered: a new test, or one line in the ticket's Evidence saying why the change is equivalent.
 10. **Numbers the catalogue states get a probe.** A row that names a count (draws per frame, pipelines, bytes)
-    gets a `PERF` count probe (`scripts/perf.py`), so the next ticket cannot raise it unnoticed.
+    gets a `PERF` count probe (`scripts/perf.py`), so the next ticket cannot raise it unnoticed. A `time` probe
+    of one number prints the least of several separately timed passes through `TimeProbe.milliseconds`
+    (`Tests/HearthEngineTests/Support/TimeProbe.swift`; E-GATE-6, HE-140), never the mean of one timed region,
+    which carries whatever ran beside it. The perf log holds each run's value of every time probe (`samples:`).
 11. **A bug found in review gets a regression test** named for the id it violated.
 12. **Both pass layouts through the one list** (E-PASS-5, HE-104). A GPU test that runs on the single pass and on
     the two-pass fallback iterates `bothPassLayouts` (`Tests/HearthEngineTests/Support/GPU.swift`) and asserts
