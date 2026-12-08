@@ -15,44 +15,8 @@ public struct WorldPoint: Sendable, Hashable {
 /// A vector of the world: what one step along a grid axis moves a point by.
 public typealias WorldVector = WorldPoint
 
-/// A position on a grid: `i` and `j` along its two axes, in tiles, and `h` in height units above the ground.
-public struct GridPoint: Sendable, Hashable {
-    public var i: Double
-    public var j: Double
-    public var h: Double
-
-    public init(i: Double, j: Double, h: Double = 0) {
-        self.i = i
-        self.j = j
-        self.h = h
-    }
-}
-
-/// A point of the integer lattice: a tile, named by the lattice point its outline starts from, or a vertex.
-public struct LatticePoint: Sendable, Hashable {
-    public var i: Int
-    public var j: Int
-
-    public init(i: Int, j: Int) {
-        self.i = i
-        self.j = j
-    }
-
-    /// The tile at `column` and `row` of a staggered map: rows half a tile height apart, every odd row half a
-    /// tile to the right. A staggered map is the diamond lattice under another addressing, so it needs no
-    /// projection of its own. Exact for every `Int`: the arithmetic wraps and never traps.
-    public init(staggeredColumn column: Int, row: Int) {
-        // i + j is the row, i - j twice the column plus the row's parity.
-        i = column &+ (row >> 1) &+ (row & 1)
-        j = row &- i
-    }
-
-    /// The staggered address of this tile: the inverse of `init(staggeredColumn:row:)`.
-    public var staggered: (column: Int, row: Int) {
-        let row = i &+ j
-        return (i &- (row >> 1) &- (row & 1), row)
-    }
-}
+// `GridPoint` and `LatticePoint`, the grid's positions, are `HearthGrid`'s (D26, HE-138): `HearthGrid.swift`
+// re-exports them.
 
 /// What is wrong with a grid value (`EngineError.invalidGrid`).
 public enum GridFault: Error, Sendable, Equatable, CustomStringConvertible {

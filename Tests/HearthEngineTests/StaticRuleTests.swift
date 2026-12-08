@@ -23,7 +23,7 @@ import Testing
             + manifest.components(separatedBy: ".testTarget(").count - 1
             + manifest.components(separatedBy: ".executableTarget(").count - 1
         let settings = manifest.components(separatedBy: "swiftSettings: strict)").count - 1
-        #expect(targets == 5)
+        #expect(targets == 6)
         #expect(settings == targets)
     }
 
@@ -44,13 +44,13 @@ import Testing
     @Test func `E-HOST-1 the import lints fail on AppKit in the engine and on Metal in the host`() throws {
         let hits = try Repo.lint(fixture: "imports", [
             "Sources/HearthEngine/A.swift": ["import AppKit", "  import UIKit", "@testable import HearthHarness", "import class AppKit.NSView"],
-            "Sources/HearthHost/B.swift": ["import Metal", "import HearthHarness", "@_exported import Foundation"],
+            "Sources/HearthHost/B.swift": ["import Metal", "import HearthHarness", "@_exported import Foundation", "import HearthGrid"],
         ])
         #expect(hits == [
             "Sources/HearthEngine/A.swift:1: [engine-imports]", "Sources/HearthEngine/A.swift:2: [engine-imports]",
             "Sources/HearthEngine/A.swift:3: [engine-imports]", "Sources/HearthEngine/A.swift:4: [engine-imports]",
             "Sources/HearthHost/B.swift:1: [host-imports]", "Sources/HearthHost/B.swift:2: [host-imports]",
-            "Sources/HearthHost/B.swift:3: [host-imports]",
+            "Sources/HearthHost/B.swift:3: [host-imports]", "Sources/HearthHost/B.swift:4: [host-imports]",
         ])
     }
 
@@ -58,7 +58,8 @@ import Testing
         let hits = try Repo.lint(fixture: "imports-edge", [
             "Sources/HearthEngine/A.swift": [
                 "import Foundation", "import Metal", "import QuartzCore", "import os.log", "import Dispatch",
-                "import struct Foundation.URL", "// import AppKit", "let importer = 1",
+                "import struct Foundation.URL", "// import AppKit", "let importer = 1", "import HearthGrid",
+                "@_exported import HearthGrid",
             ],
             "Sources/HearthHost/B.swift": ["#if os(macOS)", "import AppKit", "import HearthEngine", "#endif"],
             "Sources/HearthHarness/C.swift": ["import CryptoKit", "import AppKit"],
@@ -72,6 +73,76 @@ import Testing
         // The lints read the two libraries the module map draws a line around, and the host library exists.
         #expect(Repo.sourceFiles().contains { $0.hasPrefix("Sources/HearthEngine/") && $0.hasSuffix(".swift") })
         #expect(Repo.sourceFiles().contains { $0.hasPrefix("Sources/HearthHost/") && $0.hasSuffix(".swift") })
+    }
+
+    // MARK: E-API-5: HearthGrid is a library of its own that imports nothing
+
+    /// Whether `manifest` vends the `HearthGrid` library product and declares its target without a dependency:
+    /// the target's own text, from its name to the end of its line, names none.
+    static func vendsGridAlone(_ manifest: String) -> Bool {
+        guard manifest.contains(".library(name: \"HearthGrid\", targets: [\"HearthGrid\"])"),
+            let start = manifest.range(of: ".target(name: \"HearthGrid\"")
+        else {
+            return false
+        }
+        let declaration = manifest[start.lowerBound...].prefix { $0 != "\n" }
+        return declaration.hasSuffix("swiftSettings: strict),") && !declaration.contains("dependencies")
+    }
+
+    @Test func `E-API-5 Package.swift vends HearthGrid as a library product and a target without dependencies`() throws {
+        let manifest = try Repo.read("Package.swift")
+        #expect(Self.vendsGridAlone(manifest))
+        #expect(manifest.contains(".target(name: \"HearthGrid\", swiftSettings: strict),"))
+        // The engine is built on it, and the tests reach its internals.
+        #expect(manifest.contains("name: \"HearthEngine\", dependencies: [\"HearthGrid\"],"))
+        #expect(manifest.contains("dependencies: [\"HearthEngine\", \"HearthGrid\", \"HearthHarness\", \"HearthHost\", \"hearth-harness\"],"))
+    }
+
+    @Test func `E-API-5 control a HearthGrid target with a dependency fails the manifest check`() {
+        let product = ".library(name: \"HearthGrid\", targets: [\"HearthGrid\"]),\n"
+        let alone = "        .target(name: \"HearthGrid\", swiftSettings: strict),\n"
+        #expect(Self.vendsGridAlone(product + alone))
+        #expect(!Self.vendsGridAlone(product + "        .target(name: \"HearthGrid\", dependencies: [\"HearthEngine\"], swiftSettings: strict),\n"))
+        // A declaration that goes on past its line is not the one the check knows.
+        #expect(!Self.vendsGridAlone(product + "        .target(name: \"HearthGrid\",\n            dependencies: [\"HearthEngine\"], swiftSettings: strict),\n"))
+        #expect(!Self.vendsGridAlone(alone))
+        #expect(!Self.vendsGridAlone(product))
+        #expect(!Self.vendsGridAlone(""))
+    }
+
+    @Test func `E-API-5 the grid-imports lint passes the tree and HearthGrid has sources`() throws {
+        #expect(try Repo.lintTree().filter { $0.contains("[grid-imports]") } == [])
+        #expect(Repo.sourceFiles().contains { $0.hasPrefix("Sources/HearthGrid/") && $0.hasSuffix(".swift") })
+    }
+
+    @Test func `E-API-5 the engine re-exports HearthGrid from one file`() throws {
+        var imports = [String]()
+        for path in Repo.sourceFiles() where path.hasPrefix("Sources/HearthEngine/") && path.hasSuffix(".swift") {
+            for line in try Repo.read(path).split(separator: "\n") where line.contains("import HearthGrid") && !line.hasPrefix("//") {
+                imports.append("\(path): \(line)")
+            }
+        }
+        #expect(imports == ["Sources/HearthEngine/HearthGrid.swift: @_exported import HearthGrid"])
+    }
+
+    @Test func `E-API-5 control an import under Sources/HearthGrid fails the grid-imports lint`() throws {
+        let hits = try Repo.lint(fixture: "grid-imports", [
+            "Sources/HearthGrid/A.swift": [
+                "import Foundation", "import Metal", "@_exported import HearthEngine", "import struct Foundation.URL", "  import Swift",
+            ],
+        ])
+        #expect(hits == (1...5).map { "Sources/HearthGrid/A.swift:\($0): [grid-imports]" })
+    }
+
+    @Test func `E-API-5 a comment a name and the same imports in another target are no hits`() throws {
+        let hits = try Repo.lint(fixture: "grid-imports-edge", [
+            "Sources/HearthGrid/A.swift": ["// import Metal", "let importer = 1", "public struct A: Sendable {}"],
+            "Sources/HearthGrid/Empty.swift": [],
+            "Sources/HearthEngine/B.swift": ["import Metal", "import Foundation"],
+            "Sources/HearthGridTools/C.swift": ["import Foundation"],
+            "Tests/EngineTests/T.swift": ["@testable import HearthGrid", "import Foundation"],
+        ])
+        #expect(hits == [])
     }
 
     // MARK: E-HAR-2, the lint half

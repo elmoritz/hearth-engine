@@ -9,12 +9,16 @@ let package = Package(
     platforms: [.iOS("26.4"), .macOS(.v14)],
     products: [
         .library(name: "HearthEngine", targets: ["HearthEngine"]),
+        .library(name: "HearthGrid", targets: ["HearthGrid"]),
         .library(name: "HearthHarness", targets: ["HearthHarness"]),
         .library(name: "HearthHost", targets: ["HearthHost"]),
     ],
     dependencies: [],
     targets: [
-        .target(name: "HearthEngine", resources: [.process("Shaders")], swiftSettings: strict),
+        // D26, E-API-5: grid logic a simulation imports without the renderer. No dependency and no import.
+        .target(name: "HearthGrid", swiftSettings: strict),
+        .target(
+            name: "HearthEngine", dependencies: ["HearthGrid"], resources: [.process("Shaders")], swiftSettings: strict),
         // D19 amendment, E-HOST-1: the AppKit host view of a macOS shell, beside the engine. macOS only: on iOS the
         // module is empty.
         .target(name: "HearthHost", dependencies: ["HearthEngine"], swiftSettings: strict),
@@ -29,7 +33,8 @@ let package = Package(
         // D22: the headless harness as a command; `HarnessTool.run` in HearthHarness holds everything it does.
         .executableTarget(name: "hearth-harness", dependencies: ["HearthHarness"], swiftSettings: strict),
         .testTarget(
-            name: "HearthEngineTests", dependencies: ["HearthEngine", "HearthHarness", "HearthHost", "hearth-harness"],
+            name: "HearthEngineTests",
+            dependencies: ["HearthEngine", "HearthGrid", "HearthHarness", "HearthHost", "hearth-harness"],
             // E-GOLD-10: the engine's stored references, per GPU family, are read and recorded in the checkout
             // (`ReferenceStore`), not from the bundle.
             // E-TRACE-3: the pinned mover trace and the README that names its source and hash are read in the

@@ -81,11 +81,12 @@ One package (`Package.swift`: Swift 6 language mode and warnings as errors on ev
 
 | Target | Path | Owns | May import |
 |---|---|---|---|
-| `HearthEngine` | `Sources/HearthEngine` | The engine: values, errors, the frame plan, the GPU boundary, shaders, the frame loop | Metal, QuartzCore, Foundation, os (and Dispatch, which Foundation re-exports); lint `engine-imports` (E-HOST-1) |
+| `HearthGrid` | `Sources/HearthGrid` | Grid logic a simulation imports without the renderer (D26, HE-138): the grid's positions, `GridPoint` and `LatticePoint`. A library product of its own, without a dependency | nothing: the standard library only; lint `grid-imports` (E-API-5) |
+| `HearthEngine` | `Sources/HearthEngine` | The engine: values, errors, the frame plan, the GPU boundary, shaders, the frame loop. It re-exports `HearthGrid` from one file, `HearthGrid.swift` (`@_exported import`), so `import HearthEngine` finds the grid's positions too | Metal, QuartzCore, Foundation, os (and Dispatch, which Foundation re-exports), `HearthGrid`; lint `engine-imports` (E-HOST-1) |
 | `HearthHost` | `Sources/HearthHost` | The AppKit host view of a macOS shell (D19 amendment, HE-131): `HostView`, which hosts the loop's `CAMetalLayer` and tells the loop its layout, scale and lifecycle. Optional, beside the engine; macOS only (on iOS the module is empty) | AppKit, `HearthEngine`; lint `host-imports` (E-HOST-1) |
 | `HearthHarness` | `Sources/HearthHarness` | What tests, the D22 harness tool, the device runner and later the viewer and the benchmark app are built on: device probe, receipts, golden comparison, synthetic corpus, scene catalogue, the frame report, the tool's commands and the device run (HE-133) | `HearthEngine`, Metal, QuartzCore, Foundation, CryptoKit, Darwin |
 | `hearth-harness` | `Sources/hearth-harness` | The D22 harness as a command: `HarnessCommand` hands the process's arguments to `HarnessTool.run`, prints what it returns and exits with its code. No logic of its own; the test target depends on it so that the entry is compiled and reached by a test | `HearthHarness`, Foundation |
-| `HearthEngineTests` | `Tests/HearthEngineTests` | The E and B suites that run on the Mac; `Fixtures/` holds a scene file of every version the engine reads (E-SER-2) and the version-1 file whose rendering is pinned (E-SER-4); `Oracle/` is the vendored oracle tier of the art corpus (HE-35, E-CORPUS-3), the one folder with binary assets; `References/<family>/` holds the engine's own stored references, one folder per GPU family (HE-106, E-GOLD-10): renders of synthetic scenes, PNGs `ReferenceStore` wrote, excluded from the target and read in the checkout; `Traces/` holds the pinned mover trace, a consumer's export copied byte for byte, and the README that states its format, its source commit and its SHA-256 (HE-51, E-TRACE-3), likewise excluded from the target and read in the checkout | the three libraries, `hearth-harness`, AppKit for the host view's tests |
+| `HearthEngineTests` | `Tests/HearthEngineTests` | The E and B suites that run on the Mac; `Fixtures/` holds a scene file of every version the engine reads (E-SER-2) and the version-1 file whose rendering is pinned (E-SER-4); `Oracle/` is the vendored oracle tier of the art corpus (HE-35, E-CORPUS-3), the one folder with binary assets; `References/<family>/` holds the engine's own stored references, one folder per GPU family (HE-106, E-GOLD-10): renders of synthetic scenes, PNGs `ReferenceStore` wrote, excluded from the target and read in the checkout; `Traces/` holds the pinned mover trace, a consumer's export copied byte for byte, and the README that states its format, its source commit and its SHA-256 (HE-51, E-TRACE-3), likewise excluded from the target and read in the checkout | the four libraries, `hearth-harness`, AppKit for the host view's tests |
 
 Outside the package, `Apps/DeviceRunner` (HE-133, B-HOST-1) is the device runner: an Xcode project of one iOS app
 target with one source, `App/RunnerApp.swift`, that names the package by a local reference (`../..`), links
@@ -97,7 +98,8 @@ Its shared scheme runs the Release configuration. The gate's `ios` step lists th
 for generic iOS, unsigned, after the package; the Mac never runs it, and the clock lint does not read it (its
 scope is `Sources/` and `Tests/`): its one clock read is held by B-HOST-1's test.
 
-The engine imports nothing of the harness or the host view. Inside `HearthEngine`:
+The engine imports nothing of the harness or the host view, and `HearthGrid` nothing of the engine. Inside
+`HearthEngine`:
 
 - **Values** (`EngineTime.swift`, `PixelImage.swift`, `FrameDescription.swift`, `EngineError.swift`): plain `Sendable`
   values with no GPU object and no closure. A `Sprite` (HE-4) is one of them: a rectangle, a stack of
@@ -327,7 +329,8 @@ The engine imports nothing of the harness or the host view. Inside `HearthEngine
   `gridPoint(at:height:)` are the map and its exact inverse on a height plane (E-GRID-1). `tileOutline` adds a
   tile's lattice point and the outline's as integers and puts the sum through the one transform, so the vertices
   two tiles share have the same bits (E-GRID-2, D7 for any parallelogram). A staggered map is the diamond lattice
-  under another addressing (`LatticePoint(staggeredColumn:row:)`). `depth(of:)` is the coordinate along the view
+  under another addressing (`LatticePoint(staggeredColumn:row:)`; `GridPoint` and `LatticePoint` are declared in
+  `HearthGrid` since HE-138 and re-exported). `depth(of:)` is the coordinate along the view
   direction, the grid direction that projects to nothing, with the viewer on the +h side: `h - a*i - b*j` for
   `k = a*i + b*j` (E-GRID-5). `cliffEdges` (internal, HE-23) is the same view direction asked of the outline:
   the edges the lift moves a raised tile's top inward across, whose sides face the viewer, exact in the
