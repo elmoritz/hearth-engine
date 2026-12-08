@@ -283,6 +283,22 @@ The three test projections are a (48, 28)-pt diamond, a 2:1 diamond and an ortho
 
 Sorting with height is E-SORT-3, culling padding E-GRID-4 and E-LAYER-4, picking E-PICK-3.
 
+### E-CELL and E-SIGHT: HearthGrid (D26)
+
+`HearthGrid` is the library a game's simulation imports without the renderer (D26, HE-138): the grid's vocabulary
+(`GridPoint`, `LatticePoint`), the level model of D13 as a value (`LevelMap`) and exact line of sight over
+flat-topped terraces. It has no GPU, so every row is pure; that it imports nothing is E-API-5. The tests run in
+`HearthEngineTests`. Heights are integers in `subdivisions` per level; the eye and the target point are each given
+above their own cell's ground; a line is blocked when the ground at a cell edge it crosses is strictly higher than
+the line, the ground at a corner being the highest of the cells touching it; the two ends never block.
+
+| Id | Requirement | Kind | Pass |
+|---|---|---|---|
+| E-CELL-1 | A level map is a validated value, and a cell's four neighbours come in one stated order | P | `LevelMap` refuses a side outside 1...4096, a level count that is not width x height and a level outside 0...255, each with its `LevelMapFault`; `level(at:)` is exactly the level it was built from for every cell (1,000 seeded maps) and nil off the map; `LatticePoint.neighbours` is (i, j-1), (i+1, j), (i, j+1), (i-1, j) in that order. Negative control: the order reversed fails |
+| E-SIGHT-1 | Line of sight is exact | P | `SightRule.isClear` equals an independent rational oracle in the test (the segment between the two centres clipped against every cell of the map in fractions: a cell blocks when it is strictly higher than the line where the line enters or leaves it, the two centres aside), on every source and target pair of 200 seeded 12x12 maps with levels 0...3 and subdivisions 1, 2 and 4; the consumer's worked cases hold as examples. A rule out of range and a cell off the map are a typed `SightFault`. Negative control: ground level with the line blocking it (`>=` for `>`), and corners that ignore the diagonal cells, each disagree with the oracle |
+| E-SIGHT-2 | Line of sight is symmetric where the rule is, and monotone in height | P | Over 1,000 seeded cases each: with equal eye and target heights the answer is the same from either end; the transposed map with both cells transposed gives the same answer; raising a cell that is not an end never clears a blocked line; raising the eye's or the target point's height never blocks a clear line; a flat map sees every pair. Negative control: walking one axis only fails the transposed map; with unequal heights some pair is seen from one end only |
+| E-SIGHT-3 | A sight table has one row per source cell, whatever order the sources are visited in, and a stable digest | P | `SightTable` rows come in the order of the sources, each holding its source, its level and per clear target the index, the squared distance and the level difference, ascending by index; the table is equal for any visiting order (100 seeded shuffles); the digest is FNV-1a 64 of the table's integers, pinned for one fixture map, so equal in every test process of a gate run, and changes when one level changes. Negative control: rows kept in visiting order fail the shuffle |
+
 ### E-TILE: ground
 
 | Id | Requirement | Kind | Pass |
@@ -447,7 +463,7 @@ sets, against a loop that records what it is told and against `FrameLoop` over t
 
 | Id | Requirement | Kind | Pass |
 |---|---|---|---|
-| E-HOST-1 | A view resize calls `layoutChanged(size:scale:)` exactly once per settled size, with the size in points; `HearthHost` imports AppKit and the engine only, and `HearthEngine` only Foundation, Metal, QuartzCore, os and Dispatch | P+S | Resizing an off-screen window through three sizes: one call per size, in points, and none for a resize to the size the view has, a move or a backing notification that changed nothing; no call without a window or a loop. The lints `engine-imports` and `host-imports` fail on any other import and the tree passes them |
+| E-HOST-1 | A view resize calls `layoutChanged(size:scale:)` exactly once per settled size, with the size in points; `HearthHost` imports AppKit and the engine only, and `HearthEngine` only Foundation, Metal, QuartzCore, os, Dispatch and `HearthGrid` (HE-138, E-API-5) | P+S | Resizing an off-screen window through three sizes: one call per size, in points, and none for a resize to the size the view has, a move or a backing notification that changed nothing; no call without a window or a loop. The lints `engine-imports` and `host-imports` fail on any other import and the tree passes them |
 | E-HOST-2 | A backing-scale change (1x to 2x) calls `layoutChanged` with the new scale and the drawable size follows; the scale is stated once, by the view | P | With the window's backing scale injected: one call with scale 2 and the same points, the drawable at points x 2, the layer's `contentsScale` 2, and the next frame's `FrameContext.pixelsPerPoint` 2. A scale change at an unchanged pixel size requests a frame and writes no drawable size |
 | E-HOST-3 | Occlusion and window close map to the engine lifecycle | P | Driving the window's notifications: occluded pauses the loop (`.background`, no frame), visible resumes it (`.active`), close stops it (link invalidated); after close, and for another window's notifications, nothing reaches the loop |
 | E-HOST-4 | The host gets one `presented` callback per presented frame (the `FrameLoop.presented` signal HE-8 asked for) | P | Counting callbacks over N frames: N, each the frame's `presented` value; none for a refused frame or a tick that draws nothing, none from a loop the view no longer hosts |
@@ -542,6 +558,7 @@ prints, so the form of a `time` probe is the gate's.
 | E-API-2 | The render thread reads only an immutable `Sendable` frame description | P | Mutating the source mid-frame has no effect on the frame |
 | E-API-3 | Apple5 feature floor: no Metal 4, no HDR ASTC, no argument buffers tier 2, max texture 16384; capabilities are probed by feature, never by family name | P+G | A capability probe; the corpus renders with every optional feature forced off |
 | E-API-4 | A frame in flight keeps its instances while later frames are submitted | P+G | Four or more frames of different quad counts submitted back to back through the on-screen submitter, each read back, equal their analytic images; a negative control that reuses one slot for two frames in flight fails the same comparison; a submit while every slot is held by a frame in flight is refused with a typed error |
+| E-API-5 | `HearthGrid` is a library of its own that needs nothing but the standard library (D26, HE-138) | S | `Package.swift` vends the `HearthGrid` library product and its target, which lists no dependency; the lint `grid-imports` fails any `import` under `Sources/HearthGrid/` and the tree passes it; `HearthEngine` re-exports the module from one file. Negative control: `import Foundation`, `import Metal` and `@_exported import HearthEngine` under `Sources/HearthGrid/` are each a hit, and a manifest whose `HearthGrid` target lists a dependency fails the check |
 | E-PLIST-1 | Host integration check: a ProMotion iPhone host declares `CADisableMinimumFrameDurationOnPhone` when it wants above 60 Hz | S | The engine logs a warning at startup when 120 Hz is requested without the key |
 
 ---

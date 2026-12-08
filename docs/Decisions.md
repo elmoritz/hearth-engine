@@ -196,8 +196,10 @@ the camera, padded for elevation. A frame description refers to a layer by handl
 immutable snapshot, so an edit during a frame cannot change it. Loose per-frame tiles and sprites stay allowed.
 IdleVillage uses the layer, so the path is exercised by the first consumer. Baked chunk textures are out (memory,
 magnified art, elevation, permanent crossfades), except possibly later for far zoom. Target: 256x256 tiles tested,
-with a visible-tile budget (proposed: about 4,000 tiles plus overlays at 60 Hz on the iPad (9th gen); confirm
-under D10). To keep 4096x4096 possible: chunk-relative coordinates with `Double` camera maths; a chunk-addressed
+with a visible-tile budget (proposed: about 4,000 visible ground tiles at 60 Hz on the iPad (9th gen), with
+overlay layers counted beside them and not in them: at most 2 overlay layers at full coverage, 8,000 overlay
+instances; wording of 2026-12-08 for "plus overlays", from HE-42's Decision point 2 of 2026-12-06, as E-LAYER-7
+states it; the engine refuses neither number; confirm under D10). To keep 4096x4096 possible: chunk-relative coordinates with `Double` camera maths; a chunk-addressed
 layer API with sparse storage, so a chunk provider can be added without breaking it; a declared minimum zoom that
 enforces the visible-tile budget, so level of detail is an addition. Streaming, level of detail and retained
 object layers are not v1. Catalogue: only dirty chunks are rebuilt; snapshot isolation; culling equals a
@@ -356,6 +358,38 @@ Consequences:
    the game first renders, and a budget that only fits the idle case becomes a decision here.
 5. The game starts without a renderer: rules, content data and a deterministic fixed-step simulation, which need
    nothing from the engine. The engine's milestones are not reordered for it.
+
+### D26: HearthGrid, grid logic a simulation imports without the renderer
+
+**D26. `HearthGrid` is a second library product of this package (owner, 2026-12-05; HE-138).** The owner decided
+three points: there is a `HearthGrid`; it is a target in hearth-engine, not a repository of its own; and the tower
+defence's simulation may import it. It holds game-agnostic, deterministic grid logic: no Metal, no UI, no time, no
+randomness of its own. Why: the second consumer's simulation and the renderer need one vocabulary for cells,
+levels and height (D12, D13), and a simulation must not link a renderer to get it; grid logic that decides a
+game's outcomes (what sees what) is the same for any tile game and is proven once, here. Consequences:
+
+1. **What may enter** is D24's rule: a feature only with a consumer that needs it, with that consumer as the
+   evidence on the ticket. v1 is what the tower defence's simulation had built: cells and the four-neighbourhood,
+   the level model of D13 as a value (`LevelMap`: integer levels per cell, 0...255 as a tile's, sides 1...4096 as
+   D16's), exact line of sight over flat-topped terraces, and a sight table per source cell with a stable digest.
+   Eight neighbours, path finding, ranges and anything else wait for the consumer that needs them. A game's
+   rules stay in the game: its reach and range bonuses, what is buildable, what a target is.
+2. **Determinism rules**, for everything in it: integer or otherwise exact arithmetic wherever a result decides
+   an outcome (a square root, where a game wants one, is the game's to take); stable iteration (results in the
+   order of the input, never in the order of a `Set`, a `Dictionary` or of visiting); digests that are the same
+   in every process (FNV-1a, never `Hasher`); `Sendable` values only; no globals, no clock, no generator of its
+   own. Refusals are typed errors, as in the engine.
+3. **It imports nothing**, not Foundation either, and has no dependency (E-API-5, lint `grid-imports`). On a Mac
+   a build without Metal cannot be shown by building, since Metal is always there; the lint and the manifest
+   check are the proof.
+4. **The engine re-exports it**: `HearthEngine` depends on `HearthGrid` and one file holds
+   `@_exported import HearthGrid`, so `import HearthEngine` finds `GridPoint` and `LatticePoint` as before and no
+   consumer source changed when they moved. Public typealiases were the alternative; they give one type two
+   names, and a file that imports both modules then risks an ambiguous lookup. This changes when Swift ships a
+   re-export that is not underscored. `GridProjection` (grid to screen), `Tile` and everything drawn stay in the
+   engine. A conformance of a moved type is added in `HearthGrid`, never retroactively in the engine.
+
+Catalogue: E-API-5, E-CELL-1, E-SIGHT-1..3; E-HOST-1's import list gains `HearthGrid`.
 
 ## Open
 
