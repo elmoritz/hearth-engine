@@ -427,6 +427,7 @@ Tested size 256x256 tiles; 4096x4096 must stay possible (E-LAYER-5, -6).
 | E-MEM-1 | Texture memory accounted from `allocatedSize` and bounded by a budget | P | Registry total equals the sum; loads beyond budget evict least-recently-used |
 | E-MEM-2 | No leaks across load/unload | P+M | 20 load/unload/reload cycles: `phys_footprint` within 2% or 2 MiB of cycle 1, whichever is larger; live textures back to baseline |
 | E-MEM-3 | Memory warning: purge regenerable caches, keep rendering | P+M | Footprint drops; the next frame renders (placeholders allowed) |
+| E-MEM-4 | A host memory-pressure event cannot reach a loop test that injects its own (HE-141) | P | A `MemoryWarnings` made without the system source (`init(observingSystem: false)`) reports `isObserving == false`, delivers only what `deliver` feeds it (over 1,000 seeded sequences of pressure masks exactly their purge levels, in order), and `invalidate()` on it is safe, twice and at release, and ends delivery. Negative control: the adapter as it was always made, with the system source (`observingSystem: true`, what the public loop passes), reports `isObserving == true` until invalidated, by its own `invalidate()`, the loop's or the loop's release; it is made by one test, which asserts install and cancel only |
 
 ### E-LIFE: lifecycle
 

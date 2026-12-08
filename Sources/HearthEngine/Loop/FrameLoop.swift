@@ -274,8 +274,8 @@ public final class FrameLoop {
         let link = makeDisplayLink(configuration.link, layer: layer)
         self.init(
             link: link, layer: surface, submitter: submitter, source: source, configuration: configuration,
-            info: Bundle.main.infoDictionary, systemConditions: SystemConditions(), memoryWarnings: MemoryWarnings(),
-            events: events)
+            info: Bundle.main.infoDictionary, systemConditions: SystemConditions(),
+            memoryWarnings: MemoryWarnings(observingSystem: true), events: events)
     }
 
     init(

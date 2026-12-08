@@ -734,7 +734,13 @@ The engine imports nothing of the harness or the host view. Inside `HearthEngine
   engine does not watch for a host changing the layer afterwards. `SystemConditions` watches Low Power Mode and
   thermal state. `MemoryWarnings` is the memory-warning adapter: a dispatch memory-pressure source on the main queue,
   one mechanism on iOS and macOS (UIKit's warning comes from the same events; the engine imports no UIKit);
-  critical pressure purges `.all`, a warning `.unused`, a return to normal nothing. The loop purges in any lifecycle
+  critical pressure purges `.all`, a warning `.unused`, a return to normal nothing. It is made with the system
+  source or without (`init(observingSystem:)`, no default; HE-141, E-MEM-4): the public loop makes it with, and
+  without there is no source, `isObserving` is `false` and only `deliver` reaches the loop. That is the adapter
+  of a test that feeds its own events and asserts what the loop reported, so a pressure event of the machine
+  the suite runs on cannot add a purge to it; one test makes the adapter with the source and asserts that it
+  installs and is cancelled. A test of the public loop initialiser still has the source. The loop purges in any
+  lifecycle
   state, reports `texturesPurged(level, bytes:)` and requests no frame. `FrameLoop.presented` (HE-8, E-CAM-6)
   is the frame the loop last handed to the display, as a `PresentedFrame`: its time and its camera. It is
   written when a submit succeeds and at no other time, so a refused frame, a completion and a host that has

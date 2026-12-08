@@ -31,7 +31,8 @@ struct ScreenRig {
             backend: MetalBackend(device: device, warmup: warmup), options: options, textureBudget: budget,
             controls: controls)
         pages = try #require(submitter.textures.backend as? MetalPageBackend)
-        warnings = MemoryWarnings()
+        // Without the system source: the tests on this rig assert what the loop reported (E-MEM-4).
+        warnings = MemoryWarnings(observingSystem: false)
         let recorder = self.recorder
         loop = FrameLoop(
             link: link, layer: MetalLayerSurface(layer: CAMetalLayer(), device: device), submitter: submitter,
@@ -315,7 +316,7 @@ struct ScreenRig {
 
     @Test func `E-MEM-3 a warning in the background still purges`() async throws {
         let rig = LoopRig(layout: false)
-        let warnings = MemoryWarnings()
+        let warnings = MemoryWarnings(observingSystem: false)
         let recorder = EventRecorder()
         let loop = Self.fakeLoop(rig, warnings, recorder)
         loop.layoutChanged(size: CGSize(width: 10, height: 10), scale: 1)
@@ -342,7 +343,7 @@ struct ScreenRig {
         #expect(MemoryWarnings.level(for: [.warning, .critical]) == .all)
         // A return to normal reaches no handler and purges nothing.
         let rig = LoopRig(layout: false)
-        let warnings = MemoryWarnings()
+        let warnings = MemoryWarnings(observingSystem: false)
         let recorder = EventRecorder()
         let loop = Self.fakeLoop(rig, warnings, recorder)
         warnings.deliver(.normal)
@@ -352,7 +353,7 @@ struct ScreenRig {
 
     @Test func `E-MEM-3 a warning on an empty library and twice`() async throws {
         let rig = LoopRig(layout: false)
-        let warnings = MemoryWarnings()
+        let warnings = MemoryWarnings(observingSystem: false)
         let recorder = EventRecorder()
         let loop = Self.fakeLoop(rig, warnings, recorder)
         warnings.deliver(.critical)
@@ -366,33 +367,19 @@ struct ScreenRig {
         loop.invalidate()
     }
 
+    /// What is delivered, on an adapter without the system source. That the source installs and is cancelled,
+    /// by `invalidate()`, the loop's `invalidate()` and the loop's release, is E-MEM-4's control.
     @Test func `E-MEM-3 the adapter delivers until invalidated`() async throws {
-        let warnings = MemoryWarnings()
-        #expect(warnings.isObserving)
+        let warnings = MemoryWarnings(observingSystem: false)
         var seen: [PurgeLevel] = []
         warnings.onWarning = { seen.append($0) }
         warnings.deliver(.warning)
         warnings.deliver(.critical)
         #expect(seen == [.unused, .all])
         warnings.invalidate()
-        #expect(!warnings.isObserving)
         warnings.deliver(.critical)
         #expect(seen == [.unused, .all])
         warnings.invalidate()
-
-        // The loop's invalidate, and its release, invalidate the adapter.
-        let rig = LoopRig(layout: false)
-        let held = MemoryWarnings()
-        let loop = Self.fakeLoop(rig, held, EventRecorder())
-        loop.invalidate()
-        #expect(!held.isObserving)
-        let released = MemoryWarnings()
-        func run() {
-            let loop = Self.fakeLoop(LoopRig(layout: false), released, EventRecorder())
-            #expect(released.isObserving && loop.memoryWarnings === released)
-        }
-        run()
-        #expect(!released.isObserving)
     }
 
     @Test(.requiresGPU) func `E-MEM-3 the public loop installs the memory-warning adapter`() async throws {
@@ -401,6 +388,126 @@ struct ScreenRig {
         #expect(warnings.isObserving)
         loop.invalidate()
         #expect(!warnings.isObserving)
+    }
+
+    // MARK: E-MEM-4
+
+    @Test func `E-MEM-4 an adapter without the system source observes nothing and delivers what it is fed`() {
+        let warnings = MemoryWarnings(observingSystem: false)
+        #expect(!warnings.isObserving)
+        var seen: [PurgeLevel] = []
+        warnings.onWarning = { seen.append($0) }
+        #expect(seen.isEmpty)
+        warnings.deliver(.warning)
+        warnings.deliver(.critical)
+        #expect(seen == [.unused, .all])
+        #expect(!warnings.isObserving)
+        warnings.invalidate()
+        #expect(!warnings.isObserving)
+    }
+
+    @Test func `E-MEM-4 a loop given an adapter without the system source purges on what it is fed`() {
+        let rig = LoopRig(layout: false)
+        let warnings = MemoryWarnings(observingSystem: false)
+        let recorder = EventRecorder()
+        let loop = Self.fakeLoop(rig, warnings, recorder)
+        #expect(!warnings.isObserving && warnings.onWarning != nil)
+        #expect(recorder.events.isEmpty && rig.submitter.pages.cachePurges == 0)
+        warnings.deliver(.critical)
+        #expect(recorder.events == [.texturesPurged(.all, bytes: 0)])
+        #expect(rig.submitter.pages.cachePurges == 1)
+        // The loop's invalidate drops the handler: what is fed afterwards reaches nothing.
+        loop.invalidate()
+        #expect(warnings.onWarning == nil)
+        warnings.deliver(.critical)
+        #expect(recorder.events == [.texturesPurged(.all, bytes: 0)])
+        #expect(rig.submitter.pages.cachePurges == 1)
+
+        // A loop released without `invalidate()` drops it too.
+        let released = MemoryWarnings(observingSystem: false)
+        func run() {
+            let loop = Self.fakeLoop(LoopRig(layout: false), released, EventRecorder())
+            #expect(released.onWarning != nil && loop.memoryWarnings === released)
+        }
+        run()
+        #expect(released.onWarning == nil && !released.isObserving)
+    }
+
+    @Test func `E-MEM-4 invalidate without the system source is safe and ends delivery`() {
+        // Never given a handler, never fed: invalidate, and again.
+        let untouched = MemoryWarnings(observingSystem: false)
+        untouched.invalidate()
+        untouched.invalidate()
+        #expect(!untouched.isObserving && untouched.onWarning == nil)
+
+        let warnings = MemoryWarnings(observingSystem: false)
+        var seen: [PurgeLevel] = []
+        warnings.onWarning = { seen.append($0) }
+        warnings.deliver(.warning)
+        warnings.invalidate()
+        #expect(warnings.onWarning == nil)
+        warnings.deliver(.critical)
+        warnings.invalidate()
+        #expect(seen == [.unused])
+
+        // Released without `invalidate()`: its deinit takes the same path.
+        var dropped = 0
+        func run() {
+            let warnings = MemoryWarnings(observingSystem: false)
+            warnings.onWarning = { _ in dropped += 1 }
+            warnings.deliver(.critical)
+        }
+        run()
+        #expect(dropped == 1)
+    }
+
+    @Test func `E-MEM-4 without the system source exactly the fed events arrive over 1000 seeded sequences`() {
+        // No handler: a fed event does nothing.
+        MemoryWarnings(observingSystem: false).deliver(.critical)
+        var lengths: Set<Int> = []
+        for seed in 0..<1000 {
+            var generator = SplitMix64(seed: UInt64(seed))
+            // The first seed is the empty sequence; the rest are 0 to 16 masks of the three pressure bits.
+            let count = seed == 0 ? 0 : Int.random(in: 0...16, using: &generator)
+            lengths.insert(count)
+            let masks = (0..<count).map { _ in UInt.random(in: 0..<8, using: &generator) }
+            let events = masks.map { DispatchSource.MemoryPressureEvent(rawValue: $0) }
+            let warnings = MemoryWarnings(observingSystem: false)
+            var seen: [PurgeLevel] = []
+            warnings.onWarning = { seen.append($0) }
+            for event in events {
+                warnings.deliver(event)
+            }
+            #expect(seen == events.compactMap { MemoryWarnings.level(for: $0) }, "seed \(seed), masks \(masks)")
+            #expect(!warnings.isObserving, "seed \(seed)")
+        }
+        #expect(lengths.contains(0) && lengths.contains(16))
+    }
+
+    @Test func `E-MEM-4 control the adapter with the system source observes until invalidated`() {
+        // The one place the tests make the adapter with the system's source. A real pressure event can reach
+        // these three, so the test asserts install and cancel and nothing an event could change.
+        let observing = { MemoryWarnings(observingSystem: true) }
+        let warnings = observing()
+        #expect(warnings.isObserving)
+        warnings.invalidate()
+        #expect(!warnings.isObserving)
+        warnings.invalidate()
+        #expect(!warnings.isObserving)
+
+        // The loop's invalidate, and its release, cancel the source.
+        let held = observing()
+        let loop = Self.fakeLoop(LoopRig(layout: false), held, EventRecorder())
+        #expect(held.isObserving)
+        loop.invalidate()
+        #expect(!held.isObserving)
+        let released = observing()
+        func run() {
+            let loop = Self.fakeLoop(LoopRig(layout: false), released, EventRecorder())
+            #expect(released.isObserving && loop.memoryWarnings === released)
+        }
+        run()
+        #expect(!released.isObserving)
     }
 
     /// Four 2048 x 2048 pages through the loop's library, critical pressure, then the next frame: the drop in

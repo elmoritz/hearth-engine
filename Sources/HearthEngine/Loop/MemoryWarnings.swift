@@ -10,10 +10,15 @@ final class MemoryWarnings {
 
     private var source: (any DispatchSourceMemoryPressure)?
 
-    /// Whether the system source is still installed.
+    /// Whether the system source is installed: never without one, and with one until `invalidate()`.
     var isObserving: Bool { source != nil }
 
-    init() {
+    /// With `observingSystem` the system's pressure events are delivered, which is what the public loop makes.
+    /// Without, no source exists and only `deliver` reaches `onWarning`: the adapter of a test that feeds its
+    /// own events, which a pressure event of the machine it runs on must not join (E-MEM-4). There is no
+    /// default, so every caller says which it makes.
+    init(observingSystem: Bool) {
+        guard observingSystem else { return }
         let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
         source.setEventHandler { [weak self, weak source] in
             // cov:allow - fires only under real memory pressure, which a test cannot raise
@@ -42,7 +47,7 @@ final class MemoryWarnings {
         invalidate()
     }
 
-    /// Cancels the source and drops the handler for good.
+    /// Cancels the source, when there is one, and drops the handler for good.
     func invalidate() {
         source?.cancel()
         source = nil
