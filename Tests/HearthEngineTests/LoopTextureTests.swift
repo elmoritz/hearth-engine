@@ -2,6 +2,7 @@ import Dispatch
 import Foundation
 import HearthHarness
 import Metal
+import os
 import QuartzCore
 import Testing
 
@@ -252,6 +253,9 @@ struct ScreenRig {
         let textures = rig.loop.textures
         _ = try await textures.load("used", from: try Self.flat(.green))
         let unused = try await textures.load("unused", from: try Self.flat(.red, 8)).bytes
+        // A frame drew both; the last frame draws one. (A page no frame has named is kept: E-MEM-6.)
+        rig.source.quads = [Self.textured("used"), Self.textured("unused")]
+        #expect(await rig.draw() == .completed)
         rig.source.quads = [Self.textured("used")]
         #expect(await rig.draw() == .completed)
         let before = textures.usage.bytes
@@ -314,6 +318,13 @@ struct ScreenRig {
             events: { recorder.events.append($0) })
     }
 
+    /// One frame of a fake loop: asked for, drawn and completed.
+    static func tick(_ loop: FrameLoop, _ rig: LoopRig) {
+        loop.setNeedsFrame()
+        rig.link.fire()
+        rig.submitter.completeAll()
+    }
+
     @Test func `E-MEM-3 a warning in the background still purges`() async throws {
         let rig = LoopRig(layout: false)
         let warnings = MemoryWarnings(observingSystem: false)
@@ -321,13 +332,163 @@ struct ScreenRig {
         let loop = Self.fakeLoop(rig, warnings, recorder)
         loop.layoutChanged(size: CGSize(width: 10, height: 10), scale: 1)
         _ = try await loop.textures.load("a", from: try Self.flat(.red))
+        // A frame drew "a" and the last frame did not: what a warning releases (E-MEM-6 holds the rest).
+        rig.source.quads = [Self.textured("a")]
+        Self.tick(loop, rig)
+        rig.source.quads = [Self.blue]
+        Self.tick(loop, rig)
+        #expect(rig.frames == 2 && loop.textures.registry.lastUsed.isEmpty)
         loop.lifecycle = .background
         warnings.deliver(.warning)
         #expect(recorder.events == [.texturesPurged(.unused, bytes: 64)])
         #expect(loop.textures.usage.bytes == 0)
+        loop.setNeedsFrame()
         rig.link.fire()
-        #expect(rig.frames == 0)
+        #expect(rig.frames == 2)
         loop.invalidate()
+    }
+
+    // MARK: E-MEM-6
+
+    @Test func `E-MEM-6 through the loop a warning during a preload reports 0 bytes and the preload finishes`() async throws {
+        let rig = LoopRig(layout: false)
+        let warnings = MemoryWarnings(observingSystem: false)
+        let recorder = EventRecorder()
+        let loop = Self.fakeLoop(rig, warnings, recorder)
+        loop.layoutChanged(size: CGSize(width: 10, height: 10), scale: 1)
+        let textures = loop.textures
+        let gate = Gate()
+        let preload = try await TextureWarningTests.startPreload(textures, rig.submitter.pages, gate: gate)
+        #expect(textures.usage.residentCount == 2 && textures.usage.pendingCount == 1)
+        // The loading screen: frames of solid quads while the preload runs. They name no texture and take
+        // no page's protection.
+        rig.source.quads = [Self.blue]
+        for _ in 0..<3 {
+            Self.tick(loop, rig)
+        }
+        #expect(rig.frames == 3)
+        warnings.deliver(.warning)
+        #expect(recorder.events == [.texturesPurged(.unused, bytes: 0)])
+        #expect(textures.info("m1") != nil && textures.info("m2") != nil && textures.usage.residentCount == 2)
+        #expect(rig.submitter.pages.cachePurges == 1)
+        gate.open()
+        let result = await preload.value
+        #expect(result == PreloadResult(resident: ["m1", "m2", "m3"], failures: [:]))
+        rig.source.quads = [Self.textured("m1"), Self.textured("m2")]
+        Self.tick(loop, rig)
+        rig.source.quads = [Self.textured("m1")]
+        Self.tick(loop, rig)
+        #expect(rig.frames == 5 && textures.registry.lastUsed == ["m1"])
+        warnings.deliver(.warning)
+        #expect(textures.info("m1") != nil && textures.info("m2") == nil && textures.info("m3") != nil)
+        // A frame that names nothing follows: the page no frame has named is still kept, the named one goes.
+        rig.source.quads = [Self.blue]
+        Self.tick(loop, rig)
+        warnings.deliver(.warning)
+        #expect(textures.info("m1") == nil && textures.info("m3") != nil)
+        warnings.deliver(.critical)
+        #expect(recorder.events == [
+            .texturesPurged(.unused, bytes: 0), .texturesPurged(.unused, bytes: 256), .texturesPurged(.unused, bytes: 64),
+            .texturesPurged(.all, bytes: 64),
+        ])
+        #expect(textures.usage.bytes == 0 && rig.submitter.pages.cachePurges == 4)
+        loop.invalidate()
+    }
+
+    @Test func `E-MEM-6 through the loop a refused frame does not shrink the kept set`() async throws {
+        let rig = LoopRig(layout: false)
+        let warnings = MemoryWarnings(observingSystem: false)
+        let recorder = EventRecorder()
+        let loop = Self.fakeLoop(rig, warnings, recorder)
+        loop.layoutChanged(size: CGSize(width: 10, height: 10), scale: 1)
+        _ = try await loop.textures.load("a", from: try Self.flat(.red))
+        _ = try await loop.textures.load("b", from: try Self.flat(.green, 8))
+        rig.source.quads = [Self.textured("a"), Self.textured("b")]
+        Self.tick(loop, rig)
+        rig.source.quads = [Self.textured("a")]
+        Self.tick(loop, rig)
+        // The submitter refuses the next frame, which names only "b": the last frame's set is still "a".
+        rig.submitter.refusal = .missingTexture("absent")
+        rig.source.quads = [Self.textured("b")]
+        Self.tick(loop, rig)
+        #expect(rig.frames == 2 && recorder.events == [.frameRefused(.missingTexture("absent"))])
+        #expect(loop.textures.registry.lastUsed == ["a"])
+        warnings.deliver(.warning)
+        #expect(recorder.events.last == .texturesPurged(.unused, bytes: 256))
+        #expect(loop.textures.info("a") != nil && loop.textures.info("b") == nil)
+        loop.invalidate()
+    }
+
+    /// A rig whose page uploads wait at `gate` once `hold` is set.
+    static func heldRig(_ gate: Gate, _ hold: OSAllocatedUnfairLock<Bool>) async throws -> ScreenRig {
+        try await ScreenRig(controls: MetalPageBackend.Controls(beforeCommit: {
+            if hold.withLock({ $0 }) { await gate.pass() }
+        }))
+    }
+
+    @Test(.requiresGPU) func `E-MEM-6 on screen a warning during a preload keeps the landed pages`() async throws {
+        let gate = Gate()
+        let hold = OSAllocatedUnfairLock(initialState: false)
+        let rig = try await Self.heldRig(gate, hold)
+        let textures = rig.loop.textures
+        let preload = try await TextureWarningTests.startPreload(textures, gate: gate) { hold.withLock { $0 = true } }
+        #expect(textures.usage.residentCount == 2 && textures.usage.pendingCount == 1)
+        let first = try #require(textures.info("m1")?.bytes)
+        let second = try #require(textures.info("m2")?.bytes)
+        // The loading screen draws while the third member uploads.
+        rig.source.quads = [Self.blue]
+        #expect(await rig.draw() == .completed)
+        let before = textures.usage.bytes
+        rig.warnings.deliver(.warning)
+        #expect(rig.events == [.texturesPurged(.unused, bytes: 0)])
+        #expect(textures.usage.bytes == before && textures.usage.residentCount == 2)
+        #expect(textures.info("m1") != nil && textures.info("m2") != nil)
+        gate.open()
+        let result = await preload.value
+        #expect(result == PreloadResult(resident: ["m1", "m2", "m3"], failures: [:]))
+        let third = try #require(textures.info("m3")?.bytes)
+        #expect(rig.pages.census.live == 3)
+        rig.source.quads = [Self.textured("m1"), Self.textured("m2")]
+        #expect(await rig.draw() == .completed)
+        #expect(rig.instances == 2)
+        rig.source.quads = [Self.textured("m1")]
+        #expect(await rig.draw() == .completed)
+        rig.warnings.deliver(.warning)
+        #expect(textures.info("m1") != nil && textures.info("m2") == nil && textures.info("m3") != nil)
+        #expect(textures.usage.bytes == first + third && rig.pages.census.live == 2)
+        // The next frame renders with what was kept.
+        rig.source.quads = [Self.textured("m1"), Self.textured("m3")]
+        #expect(await rig.draw() == .completed)
+        #expect(rig.instances == 2)
+        rig.warnings.deliver(.critical)
+        #expect(rig.events == [
+            .texturesPurged(.unused, bytes: 0), .texturesPurged(.unused, bytes: second),
+            .texturesPurged(.all, bytes: first + third),
+        ])
+        #expect(textures.usage.bytes == 0 && rig.pages.census.live == 0)
+    }
+
+    @Test(.requiresGPU) func `E-MEM-6 on screen a refused frame does not shrink the kept set`() async throws {
+        let rig = try await ScreenRig()
+        let textures = rig.loop.textures
+        _ = try await textures.load("used", from: try Self.flat(.green))
+        let other = try await textures.load("other", from: try Self.flat(.red, 8)).bytes
+        _ = try await textures.load("fresh", from: try Self.flat(.blue))
+        rig.source.quads = [Self.textured("used"), Self.textured("other")]
+        #expect(await rig.draw() == .completed)
+        rig.source.quads = [Self.textured("used")]
+        #expect(await rig.draw() == .completed)
+        // A frame naming the other two and an id nobody knows is refused in planning and records nothing.
+        rig.source.quads = [Self.textured("other"), Self.textured("fresh"), Self.textured("absent")]
+        #expect(await rig.draw() == nil)
+        #expect(rig.events == [.frameRefused(.missingTexture("absent"))])
+        #expect(textures.registry.lastUsed == ["used"] && textures.registry.entries["fresh"]?.named == false)
+        rig.warnings.deliver(.warning)
+        #expect(rig.events.last == .texturesPurged(.unused, bytes: other))
+        #expect(textures.info("used") != nil && textures.info("other") == nil && textures.info("fresh") != nil)
+        rig.source.quads = [Self.textured("used"), Self.textured("fresh")]
+        #expect(await rig.draw() == .completed)
+        #expect(rig.instances == 2)
     }
 
     @Test func `E-MEM-3 memory pressure maps to a purge level`() {
@@ -357,13 +518,17 @@ struct ScreenRig {
         let recorder = EventRecorder()
         let loop = Self.fakeLoop(rig, warnings, recorder)
         warnings.deliver(.critical)
+        warnings.deliver(.warning)
         _ = try await loop.textures.load("a", from: try Self.flat(.red))
+        // A warning that finds nothing to release (here a page no frame has named) is still reported.
+        warnings.deliver(.warning)
         warnings.deliver(.critical)
         warnings.deliver(.critical)
         #expect(recorder.events == [
-            .texturesPurged(.all, bytes: 0), .texturesPurged(.all, bytes: 64), .texturesPurged(.all, bytes: 0),
+            .texturesPurged(.all, bytes: 0), .texturesPurged(.unused, bytes: 0), .texturesPurged(.unused, bytes: 0),
+            .texturesPurged(.all, bytes: 64), .texturesPurged(.all, bytes: 0),
         ])
-        #expect(rig.submitter.pages.cachePurges == 3)
+        #expect(rig.submitter.pages.cachePurges == 5)
         loop.invalidate()
     }
 

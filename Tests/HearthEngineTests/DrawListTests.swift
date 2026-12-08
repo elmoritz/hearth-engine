@@ -238,7 +238,11 @@ import Testing
     @Test func `E-RPT-3 describing a frame is not a use`() async throws {
         let library = try await ReportFixtures.library()
         let frame = FrameDescription(quads: [Quad(x: 0, y: 0, width: 4, height: 4, texture: "a")])
+        // An earlier frame drew every texture, so a purge of the unused takes what the last frame leaves out (a
+        // page no frame has named is kept: E-MEM-6).
+        _ = library.pin(naming: Set(library.pin().ids))
         let before = library.registry.lastUsed
+        #expect(before.contains("a") && before.contains("soft"))
         _ = try Self.list(frame, library)
         #expect(library.registry.lastUsed == before)
         // Control: a planned frame that records its use keeps the texture through a purge of the unused.
@@ -248,8 +252,11 @@ import Testing
         #expect(library.registry.lastUsed == ["a"])
         #expect(library.purge(.unused) > 0)
         #expect(library.info("a") != nil && library.info("soft") == nil)
-        // A second library, described only: the purge releases what the frame named.
+        // A second library whose textures were all drawn and whose last frame drew none, then described only:
+        // the purge releases what the described frame named.
         let described = try await ReportFixtures.library()
+        _ = described.pin(naming: Set(described.pin().ids))
+        _ = described.pin(naming: [])
         _ = try Self.list(frame, described)
         described.purge(.unused)
         #expect(described.info("a") == nil)

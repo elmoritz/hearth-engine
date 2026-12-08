@@ -62,7 +62,9 @@ public enum EngineEvent: Sendable, Equatable {
     /// The host's frame was refused before any GPU work (a missing texture, a malformed quad).
     case frameRefused(EngineError)
     /// A memory warning purged `FrameLoop.textures` at this level, releasing `bytes` accounted bytes (E-MEM-3).
-    /// The purged textures are non-resident until the host loads them again.
+    /// The purged textures are non-resident until the host loads them again. The event is sent for every
+    /// warning, with 0 bytes when the level found nothing to release: a warning while a preload runs and before
+    /// a frame has named what it loaded releases none of it (E-MEM-6).
     case texturesPurged(PurgeLevel, bytes: Int)
 }
 

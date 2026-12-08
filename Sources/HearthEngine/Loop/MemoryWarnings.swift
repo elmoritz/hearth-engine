@@ -28,8 +28,8 @@ final class MemoryWarnings {
         self.source = source
     }
 
-    /// How much a pressure event releases: critical everything, a warning what the last frame did not name.
-    /// A return to normal releases nothing.
+    /// How much a pressure event releases: critical everything, a warning what a frame has named and the last
+    /// frame did not (`PurgeLevel.unused`). A return to normal releases nothing.
     nonisolated static func level(for event: DispatchSource.MemoryPressureEvent) -> PurgeLevel? {
         if event.contains(.critical) {
             return .all

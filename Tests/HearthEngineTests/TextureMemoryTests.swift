@@ -226,6 +226,11 @@ import Testing
             _ = try await renderer.textures.load(member.id, from: member.source)
         }
         _ = try await renderer.textures.load("used", from: try TextureGPUTests.flat(.green))
+        // An earlier frame drew the set: a warning takes what a frame has named and the last frame left out
+        // (E-MEM-6).
+        try autoreleasepool {
+            _ = try renderer.render(Self.frame, target: Self.target)
+        }
         let frame = FrameDescription(quads: [Quad(x: 0, y: 0, width: 4, height: 4, texture: "used")])
         let before = try renderer.render(frame, target: RenderTarget(width: 4, height: 4))
         let total = renderer.textures.usage.bytes

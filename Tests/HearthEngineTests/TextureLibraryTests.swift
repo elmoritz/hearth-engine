@@ -745,6 +745,8 @@ import Testing
         for index in 0..<5 {
             _ = try await library.load(TextureID("t\(index)"), from: try Self.flat(.red))
         }
+        // Every page has been drawn; the last frame draws one. (A page no frame has named is kept: E-MEM-6.)
+        _ = try Self.plan(library, (0..<5).map { Self.quad(TextureID("t\($0)")) })
         let before = try Self.plan(library, [Self.quad("t2")])
         #expect(library.purge(.unused) == 4 * 64)
         #expect(library.usage.bytes == 64 && library.usage.residentCount == 1)

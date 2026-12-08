@@ -250,6 +250,10 @@ import Testing
         let renderer = try await HarnessGPU.makeCapturingRenderer()
         try renderer.setTexture("soft", image: try Self.soft())
         try renderer.setTexture("other", image: try Self.soft())
+        // An earlier frame drew "other": a purge of the unused takes it once a frame leaves it out (E-MEM-6).
+        _ = try renderer.render(
+            FrameDescription(quads: [Quad(x: 0, y: 0, width: 4, height: 4, texture: "other")]), target: RenderTarget(width: 4, height: 4))
+        #expect(renderer.textures.registry.lastUsed == ["other"])
         let frame = FrameDescription(quads: [Quad(x: 0, y: 0, width: 4, height: 4, texture: "soft")])
         let capture = try renderer.capture(frame, target: RenderTarget(width: 4, height: 4))
         #expect(renderer.textures.registry.lastUsed == ["soft"])

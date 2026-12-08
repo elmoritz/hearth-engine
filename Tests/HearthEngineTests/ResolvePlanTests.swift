@@ -140,12 +140,15 @@ struct ResolvePlanTests {
                 Sprite(rect: rect, layers: [SpriteLayer(fill: .texture("nowhere"))], alpha: 0),
                 Sprite(rect: PixelRect(x: 0, y: 0, width: 0, height: 0), layers: [SpriteLayer(fill: .texture("nowhere"))]),
             ])
+        // An earlier frame drew "idle", so a warning may take it once a frame leaves it out (a page no frame has
+        // named is kept whatever the last frame held: E-MEM-6).
+        _ = library.pin(naming: ["idle"])
         let table = library.pin()
         let plan = try FramePlan(frame: frame, target: Self.target, options: RenderOptions(), table: table)
         #expect(plan.draws.count == 2 && plan.usedIDs == ["flat", "drawn", "faded", "hidden", "glow"])
         #expect(plan.stats == FramePlan.Stats(idLookups: 7, regionLookups: 0))
-        // Nothing is recorded until the plan is: a pin alone keeps nothing.
-        #expect(library.registry.lastUsed.isEmpty)
+        // Nothing is recorded until the plan is: a pin alone changes nothing.
+        #expect(library.registry.lastUsed == ["idle"])
         library.recordUse(plan.used, of: table)
         #expect(library.registry.lastUsed == ["flat", "drawn", "faded", "hidden", "glow"])
         _ = library.purge(.unused)
@@ -170,6 +173,8 @@ struct ResolvePlanTests {
         for id in ids {
             _ = try await library.load(id, from: try TextureLibraryTests.flat(.red))
         }
+        // An earlier frame drew all 70, so a warning takes the ones the frame below leaves out (E-MEM-6).
+        _ = library.pin(naming: Set(ids))
         let pinned = library.pin()
         #expect(pinned.ids == ids && pinned.slots.count == 70)
         var used = SlotSet(count: 70)
@@ -183,7 +188,8 @@ struct ResolvePlanTests {
         // The slots are the pinned table's: the ids it had there, not the ones a later table has.
         #expect(library.registry.lastUsed == [ids[0], ids[5], ids[63], ids[64], ids[69]])
         _ = library.purge(.unused)
-        #expect(library.usage.residentCount == 5)
+        // The five the frame named, and the page that landed after the pin, which no frame has named.
+        #expect(library.usage.residentCount == 6 && library.info("a first") != nil)
         #expect([0, 5, 63, 64, 69].allSatisfy { library.info(ids[$0]) != nil })
         // The most recent use is the last to be evicted when room is needed.
         let (small, _) = TextureLibrary.fake(budget: 64 * 2)
@@ -213,18 +219,22 @@ struct ResolvePlanTests {
         for id in ["a", "b", "c"] {
             _ = try await library.load(TextureID(id), from: try TextureLibraryTests.flat(.red))
         }
+        // An earlier frame drew all three.
+        _ = library.pin(naming: ["a", "b", "c"])
         let pinned = library.pin()
         let used = pinned.slots(of: ["a", "b"])
         library.unload("a")
         library.recordUse(used, of: pinned)
         // The pinned table still names it; the registry no longer holds it, so only the other is in use.
         #expect(pinned.index["a"] != nil && library.registry.lastUsed == ["b"])
-        // The name loaded again is another texture, which no frame has named: a purge of the unused takes it,
-        // with the one the frame did not name, and keeps the one it did.
+        // The name loaded again is another texture, which no frame has named: not in the last frame's set, and
+        // kept by a purge of the unused as any page is that no frame has named (E-MEM-6). The purge takes the
+        // one the frame did not name and keeps the one it did.
         _ = try await library.load("a", from: try TextureLibraryTests.flat(.blue))
         #expect(library.usage.residentCount == 3 && library.registry.lastUsed == ["b"])
-        #expect(library.purge(.unused) > 0)
-        #expect(library.info("a") == nil && library.info("b") != nil && library.info("c") == nil && library.usage.residentCount == 1)
+        #expect(library.registry.entries["a"]?.named == false)
+        #expect(library.purge(.unused) == 64)
+        #expect(library.info("a") != nil && library.info("b") != nil && library.info("c") == nil && library.usage.residentCount == 2)
         // Every used id unloaded: nothing is in use, and the purge takes what is left.
         let again = library.pin()
         library.unload("b")

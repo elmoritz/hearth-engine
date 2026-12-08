@@ -100,6 +100,16 @@ struct TextureRegistry: Sendable {
         var lastUse: UInt64
         /// Where the texture came from, when it is a file. A `.bytes` payload is never kept (E-MEM-3).
         var sourceURL: URL?
+        /// Whether a frame has named this id since its page landed. A page that lands (a first load, a reload,
+        /// a replace) is one no frame has named, and a warning keeps it (E-MEM-6).
+        var named = false
+    }
+
+    /// Test switches. The defaults are the product; the library never sets one.
+    struct Controls: Sendable {
+        /// A warning keeps a page no frame has named yet. Off is the rule before HE-70, E-MEM-6's negative
+        /// control: every resident outside the last frame's set is released.
+        var keepsUnnamed = true
     }
 
     enum Begin: Equatable {
@@ -122,6 +132,7 @@ struct TextureRegistry: Sendable {
 
     private(set) var entries: [TextureID: Entry] = [:]
     var budget: Int
+    var controls = Controls()
     /// Bytes of pages: residents and loads still uploading. Layers are apart from these (`layerBytes`).
     private(set) var bytes = 0
     /// What each tile layer accounted in this library holds (E-LAYER-5), by the layer's identity. Never evicted:
@@ -132,7 +143,7 @@ struct TextureRegistry: Sendable {
     private(set) var table = TextureTable.empty
     /// How often a new table was published; a frame never publishes (challenge 5).
     private(set) var publishes = 0
-    /// The ids the last planned frame named; `purge(.unused)` keeps them.
+    /// The ids the last planned frame named; `purge(.unused)` keeps them, and every page no frame has named.
     private(set) var lastUsed = Set<TextureID>()
     private var reserved: [UInt64: Int] = [:]
     private var clock: UInt64 = 0
@@ -213,8 +224,9 @@ struct TextureRegistry: Sendable {
         return true
     }
 
-    /// Lands load `token`: the page becomes resident and replaces what the id held. Returns `false`, releasing the
-    /// accounted bytes, when the load was superseded or the id unloaded.
+    /// Lands load `token`: the page becomes resident and replaces what the id held. It is a page no frame has
+    /// named, whatever the id held before (E-MEM-6). Returns `false`, releasing the accounted bytes, when the
+    /// load was superseded or the id unloaded.
     mutating func complete(_ id: TextureID, token: UInt64, _ resident: ResidentTexture) -> Bool {
         let need = reserved.removeValue(forKey: token) ?? 0
         guard var entry = entries[id], entry.token == token else {
@@ -225,6 +237,7 @@ struct TextureRegistry: Sendable {
             bytes -= old.page.allocatedSize
         }
         entry.state = .resident(resident)
+        entry.named = false
         entry.lastUse = tick()
         entries[id] = entry
         publish()
@@ -263,9 +276,10 @@ struct TextureRegistry: Sendable {
     }
 
     /// Records that a frame planned against `table` named the slots in `used`: their ids are the most recently
-    /// used (LRU) and what `purge(.unused)` keeps. The slots are read against `table`, the one the frame pinned,
-    /// so a table published since does not move them to other ids. An id unloaded since the pin is not recorded:
-    /// a later load under its name is another texture, which no frame has named. Publishes nothing.
+    /// used (LRU), the last frame's set, which `purge(.unused)` keeps, and from now on named, so a later frame
+    /// without them leaves them to a warning. The slots are read against `table`, the one the frame pinned, so a
+    /// table published since does not move them to other ids. An id unloaded since the pin is not recorded: a
+    /// later load under its name is another texture, which no frame has named. Publishes nothing.
     mutating func recordUse(_ used: SlotSet, of table: TextureTable) {
         let now = tick()
         lastUsed.removeAll(keepingCapacity: true)
@@ -274,6 +288,7 @@ struct TextureRegistry: Sendable {
             guard entries[id] != nil else { continue }
             lastUsed.insert(id)
             entries[id]?.lastUse = now
+            entries[id]?.named = true
         }
     }
 
@@ -282,13 +297,17 @@ struct TextureRegistry: Sendable {
         case all
     }
 
-    /// Evicts every resident (`all`), or every resident the last planned frame did not name (`unused`).
-    /// Returns the bytes released.
+    /// Evicts every resident (`all`), or (`unused`) every resident a frame has named since its page landed
+    /// that the last planned frame did not name. A page no frame has named yet is kept at `unused`: a warning
+    /// before the first frame that names textures, or while a preload runs, releases none of what was loaded
+    /// for the frames to come (E-MEM-6). Returns the bytes released.
     mutating func purge(_ level: PurgeLevel) -> Int {
         let before = bytes
         let victims = entries.compactMap { id, entry -> TextureID? in
             guard case .resident = entry.state else { return nil }
-            return level == .all || !lastUsed.contains(id) ? id : nil
+            if level == .all { return id }
+            let named = entry.named || !controls.keepsUnnamed
+            return named && !lastUsed.contains(id) ? id : nil
         }
         for id in victims {
             evict(id)

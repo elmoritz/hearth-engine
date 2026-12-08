@@ -64,7 +64,9 @@ public struct PreloadResult: Sendable, Equatable {
 
 /// How much a memory warning releases.
 public enum PurgeLevel: Sendable, Hashable {
-    /// Every resident texture the last frame did not name.
+    /// Every resident texture a frame has named since it became resident, except those the last frame named.
+    /// A texture no frame has named yet is kept: what a preload has loaded stays through a warning that
+    /// arrives before the first frame that draws it. A texture loaded again or replaced is such a texture.
     case unused
     /// Every resident texture. The next frame draws placeholders (or nothing) until they are loaded again.
     case all
@@ -140,8 +142,9 @@ public final class TextureLibrary: Sendable {
         return PreloadResult(resident: resident, failures: failures)
     }
 
-    /// Releases resident pages and the back end's caches, and returns the accounted bytes released. Purged
-    /// textures come back through `load`.
+    /// Releases resident pages and the back end's caches, and returns the accounted bytes released: 0 when the
+    /// level found nothing to release, and the caches are released all the same. Purged textures come back
+    /// through `load`.
     @discardableResult
     public func purge(_ level: PurgeLevel) -> Int {
         let released = state.withLock { $0.registry.purge(level == .all ? .all : .unused) }
@@ -181,7 +184,8 @@ public final class TextureLibrary: Sendable {
         state.withLock { $0.registry.table }
     }
 
-    /// Records the slots of `table` a planned frame named, for LRU order and `purge(.unused)`.
+    /// Records the slots of `table` a planned frame named, for LRU order and `purge(.unused)`: the last frame's
+    /// set, and that their ids have been named.
     func recordUse(_ used: SlotSet, of table: TextureTable) {
         state.withLock { $0.registry.recordUse(used, of: table) }
     }

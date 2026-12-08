@@ -852,9 +852,21 @@ Texture rules the code holds:
   `EngineEvent.texturesPurged`. An id the library never knew is still `missingTexture` (`frameRefused`).
 - **Frame boundary (D20).** A frame pins the table when its plan is built. Replace, eviction and purge publish a new
   table; a pinned one keeps its pages alive until its frame completes. `TextureLibrary.pin()` records nothing;
-  once the plan exists `recordUse(plan.used, of: table)` marks the ids of the used slots as most recently used
-  and as what `purge(.unused)` keeps, read against the pinned table (`TextureTable.ids`), not a later one. A
-  frame that is refused records no use.
+  once the plan exists `recordUse(plan.used, of: table)` marks the ids of the used slots as most recently used,
+  as the last frame's set and as named (`TextureRegistry.Entry.named`), read against the pinned table
+  (`TextureTable.ids`), not a later one. A frame that is refused in planning records no use; one that fails
+  after its plan (an instance buffer, a command buffer, the encode) has recorded it.
+- **What a warning releases (HE-70, E-MEM-3, E-MEM-6).** `purge(.unused)` releases a resident when a frame has
+  named it since its page landed and the last recorded frame did not name it. A page no frame has named yet is
+  kept: `named` is reset whenever a page lands (a first load, a reload after an eviction or a purge, a
+  replace), so what a preload has loaded stays through a warning that arrives before the first frame that
+  draws it, however many frames of other content (a loading screen of solid quads) are drawn meanwhile, since
+  a frame changes the flag of the ids it names and of no other. The cost: a texture a host loads and never
+  draws stays through every warning. `purge(.all)`, critical pressure, releases every resident, and the
+  budget still evicts unnamed pages in LRU order. A purge that releases nothing publishes no table, still
+  releases the back end's caches, and on the loop is still reported, as `texturesPurged(.unused, bytes: 0)`.
+  `TextureRegistry.Controls.keepsUnnamed` (internal) is what E-MEM-6's negative control turns off; the
+  library never sets it.
 - **Accounting (E-MEM-1).** Bytes are `MTLTexture.allocatedSize`, counted from admission (before the upload) until
   release; a load that does not fit evicts least-recently-used residents, or throws `textureOverBudget` and evicts
   nothing. The registry keeps a file source's URL only, never a `.bytes` payload. Tile layers made with the
