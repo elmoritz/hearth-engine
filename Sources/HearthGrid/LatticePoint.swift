@@ -23,4 +23,14 @@ public struct LatticePoint: Sendable, Hashable {
         let row = i &+ j
         return (i &- (row >> 1) &- (row & 1), row)
     }
+
+    /// The four cells that share an edge with this one, in the one order every walk over a map uses (E-CELL-1):
+    /// (i, j-1), (i+1, j), (i, j+1), (i-1, j). With `i` the column from the west and `j` the row from the north
+    /// that is north, east, south, west. A neighbour may lie off a map; the arithmetic wraps and never traps.
+    public var neighbours: [LatticePoint] {
+        [
+            LatticePoint(i: i, j: j &- 1), LatticePoint(i: i &+ 1, j: j), LatticePoint(i: i, j: j &+ 1),
+            LatticePoint(i: i &- 1, j: j),
+        ]
+    }
 }

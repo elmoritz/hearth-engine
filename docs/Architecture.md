@@ -81,7 +81,7 @@ One package (`Package.swift`: Swift 6 language mode and warnings as errors on ev
 
 | Target | Path | Owns | May import |
 |---|---|---|---|
-| `HearthGrid` | `Sources/HearthGrid` | Grid logic a simulation imports without the renderer (D26, HE-138): the grid's positions, `GridPoint` and `LatticePoint`. A library product of its own, without a dependency | nothing: the standard library only; lint `grid-imports` (E-API-5) |
+| `HearthGrid` | `Sources/HearthGrid` | Grid logic a simulation imports without the renderer (D26, HE-138): the grid's positions, `GridPoint` and `LatticePoint`, and the level model of D13 as a value, `LevelMap`. A library product of its own, without a dependency | nothing: the standard library only; lint `grid-imports` (E-API-5) |
 | `HearthEngine` | `Sources/HearthEngine` | The engine: values, errors, the frame plan, the GPU boundary, shaders, the frame loop. It re-exports `HearthGrid` from one file, `HearthGrid.swift` (`@_exported import`), so `import HearthEngine` finds the grid's positions too | Metal, QuartzCore, Foundation, os (and Dispatch, which Foundation re-exports), `HearthGrid`; lint `engine-imports` (E-HOST-1) |
 | `HearthHost` | `Sources/HearthHost` | The AppKit host view of a macOS shell (D19 amendment, HE-131): `HostView`, which hosts the loop's `CAMetalLayer` and tells the loop its layout, scale and lifecycle. Optional, beside the engine; macOS only (on iOS the module is empty) | AppKit, `HearthEngine`; lint `host-imports` (E-HOST-1) |
 | `HearthHarness` | `Sources/HearthHarness` | What tests, the D22 harness tool, the device runner and later the viewer and the benchmark app are built on: device probe, receipts, golden comparison, synthetic corpus, scene catalogue, the frame report, the tool's commands and the device run (HE-133) | `HearthEngine`, Metal, QuartzCore, Foundation, CryptoKit, Darwin |
@@ -97,6 +97,21 @@ the report (*Device*, below) to the screen, the console and its Documents folder
 Its shared scheme runs the Release configuration. The gate's `ios` step lists the project and builds that scheme
 for generic iOS, unsigned, after the package; the Mac never runs it, and the clock lint does not read it (its
 scope is `Sources/` and `Tests/`): its one clock read is held by B-HOST-1's test.
+
+Inside `HearthGrid` (D26, HE-138), every type a `Sendable` value, no stored global, no time and no generator:
+
+- **`GridPoint.swift`, `LatticePoint.swift`**: the grid's positions, moved from the engine as they were. A
+  `LatticePoint` is also the cell of a map, its centre the grid position (i + 0.5, j + 0.5); `neighbours` is
+  the four cells that share an edge with it, in the one order (i, j-1), (i+1, j), (i, j+1), (i-1, j), wrapping
+  at the ends of `Int` as the staggered addressing does (E-CELL-1). Eight neighbours are not built (D26: a
+  feature enters with the consumer that needs it).
+- **`LevelMap.swift`** (E-CELL-1): `width` by `height` cells and an integer level per cell, row-major, cell
+  (i, j) being column i of row j. The initialiser refuses, in this order, a side outside 1...4096
+  (`maximumSide`, D16's size), a level count that is not `width * height` and a level outside 0...255
+  (`maximumLevel`, which a test holds equal to `Tile.maximumLevel`, so every level map can be drawn), each a
+  `LevelMapFault`; `level(at:)` is nil off the map. A map that exists is within those bounds, so what reads one
+  checks nothing again. The engine's `Tile` and its own 0...255 check stay in the engine: nothing in the
+  renderer reads a `LevelMap`.
 
 The engine imports nothing of the harness or the host view, and `HearthGrid` nothing of the engine. Inside
 `HearthEngine`:
@@ -1145,6 +1160,14 @@ Inside `HearthHarness`:
 
 ## Public surface
 
+`HearthGrid` (a consumer's `Package.swift` names the product `HearthGrid` of this package and its sources write
+`import HearthGrid`; `import HearthEngine` finds the same names):
+
+- `GridPoint` (`i`, `j`, `h`) and `LatticePoint` (`i`, `j`, `init(staggeredColumn:row:)`, `staggered`,
+  `neighbours`).
+- `LevelMap` (`init(width:height:levels:)`, `width`, `height`, `levels`, `contains(_:)`, `level(at:)`,
+  `maximumSide`, `maximumLevel`) with `LevelMapFault` (`sideOutOfRange`, `levelCount`, `levelOutOfRange`).
+
 `HearthEngine`:
 
 - `OffscreenRenderer`: the headless entry point. `init(device:restrictions:textureBudget:) async` (the warm-up),
@@ -1224,7 +1247,7 @@ Inside `HearthHarness`:
   `parallelogram`; `worldPoint(of:)` for a `GridPoint` and for a `LatticePoint`, `gridPoint(at:height:)`,
   `tileOutline(_:)`, `placed(_:at:)`, `depth(of:)`, `tileBounds(_:padding:)`, `visibleTiles(in:padding:within:)`,
   `minimumScale(visibleTileBudget:viewWidth:viewHeight:padding:)`)
-  with `WorldPoint` (`WorldVector`), `GridPoint`, `LatticePoint` (`init(staggeredColumn:row:)`, `staggered`),
+  with `WorldPoint` (`WorldVector`), `HearthGrid`'s `GridPoint` and `LatticePoint` (above),
   `WorldRect` (`intersects`), `GridPadding`, `GridBounds`, `GridRange` (`rows`, `count`, `contains`) and
   `GridFault` (`valueNotFinite`, `axesParallel`, `outlineTooShort`, `budgetTooSmall`, `viewNotPositive`).
 - `SRGB` (`linear(fromEncoded:)`, `encoded(fromLinear:)`, `linear(fromByte:)`, `byte(fromLinear:)`) and
