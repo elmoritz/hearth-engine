@@ -88,10 +88,16 @@ final class FakeSubmitter: FrameSubmitter {
         sortCycles = try SpriteOrder.sorted(of: frame.sprites, projection: frame.projection).cycles
         // The real plan's picking, against the fake library's table, as the real submitter keeps it. The fake
         // refuses only what the test tells it to, so a frame the plan would refuse (a texture the fake never
-        // loaded) keeps an empty picking.
+        // loaded) keeps an empty picking. A frame that plans records its use, as the real submitter does once its
+        // plan exists, so a warning on a fake loop keeps what the real one would (E-MEM-3, E-MEM-6).
         let target = RenderTarget(width: max(drawable.pixelWidth, 1), height: max(drawable.pixelHeight, 1))
-        picking = (try? FramePlan(frame: frame, target: target, options: RenderOptions(), table: textures.pin()))?.picking
-            ?? Picking()
+        let table = textures.pin()
+        if let plan = try? FramePlan(frame: frame, target: target, options: RenderOptions(), table: table) {
+            textures.recordUse(plan.used, of: table)
+            picking = plan.picking
+        } else {
+            picking = Picking()
+        }
         next += 1
         pending.append(SubmissionID(value: next - 1))
         return SubmissionID(value: next - 1)
