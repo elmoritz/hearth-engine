@@ -542,12 +542,9 @@ struct BoxSortTests {
         let few = try allocations(Array(statics.prefix(100)))
         let many = try allocations(statics)
         #expect(many == few, "\(many) for 300 boxed sprites, \(few) for 100")
+        // The time of one sort: the least of twenty, after one that is not timed (E-GATE-6).
         func time(_ sprites: [Sprite]) throws -> Double {
-            let clock = ContinuousClock()  // lint:allow clock - a PERF time probe: printed for the perf step, never asserted
-            let start = clock.now
-            for _ in 0..<10 { _ = try SpriteOrder.sorted(of: sprites, projection: grid) }
-            let elapsed = clock.now - start
-            return Double(elapsed.components.seconds) * 100 + Double(elapsed.components.attoseconds) / 1e16
+            try TimeProbe.milliseconds(passes: 20, warmUp: 1) { _ = try SpriteOrder.sorted(of: sprites, projection: grid) }
         }
         print("PERF sort.pair_tests_300_boxes \(result.pairTests) pairs count")
         print("PERF plan.allocations_300_boxed_sprites \(many - few) allocations count")

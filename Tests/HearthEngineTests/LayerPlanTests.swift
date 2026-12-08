@@ -580,14 +580,9 @@ import Testing
         print("PERF plan.allocations_layer_frame_more_visible_tiles \(large - small) allocations count")
         print("PERF draws.layer_terraced_256_min_zoom \(many.batches.count) draws count")
         #expect(many.batches.count == 1)
-        func time() throws -> Double {
-            let clock = ContinuousClock()  // lint:allow clock - a PERF time probe: printed for the perf step, never asserted
-            let start = clock.now
-            for _ in 0..<5 { _ = try Self.plan(frame(more), target: Self.cullTarget) }
-            let elapsed = clock.now - start
-            return Double(elapsed.components.seconds) * 200 + Double(elapsed.components.attoseconds) / 5e15
-        }
-        print("PERF layer.plan_time_256_terraced_min_zoom \(try time()) ms time")
+        // The time of one plan: the least of twenty, after one that is not timed (E-GATE-6).
+        let time = try TimeProbe.milliseconds(passes: 20, warmUp: 1) { _ = try Self.plan(frame(more), target: Self.cullTarget) }
+        print("PERF layer.plan_time_256_terraced_min_zoom \(time) ms time")
     }
 
     // MARK: E-LAYER-6

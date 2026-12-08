@@ -556,16 +556,11 @@ struct BoxSortCacheTests {
         let (few, many) = (try allocations(100), try allocations(300))
         #expect(many == few, "\(many) for a step among 300 boxes, \(few) among 100")
         // The time of one step: the mover there and back, the least of twenty rounds, so that a pause of the
-        // machine is not the sort's cost.
-        let clock = ContinuousClock()  // lint:allow clock - a PERF time probe: printed for the perf step, never asserted
-        var time = Double.infinity
-        for _ in 0..<20 {
-            let start = clock.now
+        // machine is not the sort's cost (E-GATE-6).
+        let time = try TimeProbe.milliseconds(passes: 20) {
             _ = try SpriteOrder.sorted(of: here, projection: grid, cache: cache)
             _ = try SpriteOrder.sorted(of: there, projection: grid, cache: cache)
-            let elapsed = clock.now - start
-            time = min(time, (Double(elapsed.components.seconds) * 1000 + Double(elapsed.components.attoseconds) / 1e15) / 2)
-        }
+        } / 2
         print("PERF sort.cached_pair_tests_300_boxes_still \(still.pairTests) pairs count")
         print("PERF sort.cached_pair_tests_300_boxes_one_mover \(step.pairTests) pairs count")
         print("PERF sort.cached_resorted_300_boxes_one_mover \(step.resorted) boxes count")
