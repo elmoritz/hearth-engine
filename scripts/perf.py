@@ -14,7 +14,10 @@ line per measurement on stdout:
 allocations per frame, pipelines built. Any increase over the baseline fails, and the three runs
 must agree exactly. `time` is wall or CPU time; the median of three runs may exceed the baseline by
 PERF_TIME_TOLERANCE (default 0.25) before it fails. Prefer counts: they catch the regression on
-every machine and never flake.
+every machine and never flake. A time probe prints the least of several separately timed passes
+(E-GATE-6; `TimeProbe` in the tests' support), never the mean of one region. Each run's value of a
+time probe is printed as `samples: <key> <v1>, <v2>, <v3> <unit>`, for the log: a spread is read
+there, and a red step shows whether one run or all three were slow.
 
 This is not the device suite. The budgets of the catalogue's D ids are measured on the test
 devices (D2) by the benchmark app; this only stops a branch from making the Mac numbers worse
@@ -59,7 +62,19 @@ def measure():
             return ({}, []) if code == 0 or "No matching test" in out or "no tests" in out.lower() else (
                 None, ["the probe run failed: " + " | ".join(out.strip().splitlines()[-3:])[:400]])
         samples.append(got)
+    for line in spread(samples):
+        print(line)
     return combine(samples)
+
+
+def spread(samples):
+    """One line per time probe with its value in each run, in the order run: what the median is taken of."""
+    lines = []
+    for key in sorted(set().union(*samples)):
+        got = [s[key] for s in samples if key in s]
+        if got[0]["kind"] == "time":
+            lines.append("samples: %s %s %s" % (key, ", ".join("%g" % g["value"] for g in got), got[0]["unit"]))
+    return lines
 
 
 def combine(samples):
@@ -111,6 +126,7 @@ def self_test():
     p = parse(out)
     s = [{"a": {"value": v, "unit": "ms", "kind": "time"}, "n": {"value": 8, "unit": "draws", "kind": "count"}} for v in (1.0, 9.0, 1.2)]
     probes, problems = combine(s)
+    seen = spread(s)
     s[1]["n"] = {"value": 9, "unit": "draws", "kind": "count"}
     _, vary = combine(s)
     base = {"a": {"value": 1.0, "unit": "ms", "kind": "time"}, "n": {"value": 8, "unit": "draws", "kind": "count"}}
@@ -118,6 +134,9 @@ def self_test():
     checks = [
         ("parse", list(p) == ["draws.postcard", "encode.postcard"] and p["encode.postcard"]["value"] == 1.25),
         ("median of time", probes["a"]["value"] == 1.2 and not problems),
+        ("samples of a time probe, in run order, and of no count", seen == ["samples: a 1, 9, 1.2 ms"]),
+        ("samples of a probe one run lost", spread([s[0], {}]) == ["samples: a 1 ms"]),
+        ("no samples of no probes", spread([{}]) == [] and spread([]) == []),
         ("varying count flagged", len(vary) == 1 and "varies" in vary[0]),
         ("within tolerance", f(1.2, 8) == ([], [])),
         ("time regression", len(f(1.3, 8)[0]) == 1),
