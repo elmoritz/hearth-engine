@@ -35,7 +35,9 @@ plays a converted trace under continuous motion on a frame loop and reports what
 HE-42 a frame may name tile layers as overlays: blended over the ground in list order, a colour and an alpha per
 tile, with the ground's draws untouched. Since HE-15 a frame may hold bars: anchored in the world, sized in view
 points, filled to a fraction by a branch of the sprite shader, in a band over every world sprite and under screen
-space.
+space. Since HE-138 the package has a second library a simulation imports without the renderer, `HearthGrid`
+(D26): the grid's positions, which moved there and which the engine re-exports, the level model as a value,
+exact line of sight over terraces and a sight table with a stable digest.
 
 ## Invariants
 
@@ -81,7 +83,7 @@ One package (`Package.swift`: Swift 6 language mode and warnings as errors on ev
 
 | Target | Path | Owns | May import |
 |---|---|---|---|
-| `HearthGrid` | `Sources/HearthGrid` | Grid logic a simulation imports without the renderer (D26, HE-138): the grid's positions, `GridPoint` and `LatticePoint`, the level model of D13 as a value, `LevelMap`, and exact line of sight over it, `SightRule`. A library product of its own, without a dependency | nothing: the standard library only; lint `grid-imports` (E-API-5) |
+| `HearthGrid` | `Sources/HearthGrid` | Grid logic a simulation imports without the renderer (D26, HE-138): the grid's positions, `GridPoint` and `LatticePoint`, the level model of D13 as a value, `LevelMap`, exact line of sight over it, `SightRule`, and sight computed once per source cell with a stable digest, `SightTable`. A library product of its own, without a dependency | nothing: the standard library only; lint `grid-imports` (E-API-5) |
 | `HearthEngine` | `Sources/HearthEngine` | The engine: values, errors, the frame plan, the GPU boundary, shaders, the frame loop. It re-exports `HearthGrid` from one file, `HearthGrid.swift` (`@_exported import`), so `import HearthEngine` finds the grid's positions too | Metal, QuartzCore, Foundation, os (and Dispatch, which Foundation re-exports), `HearthGrid`; lint `engine-imports` (E-HOST-1) |
 | `HearthHost` | `Sources/HearthHost` | The AppKit host view of a macOS shell (D19 amendment, HE-131): `HostView`, which hosts the loop's `CAMetalLayer` and tells the loop its layout, scale and lifecycle. Optional, beside the engine; macOS only (on iOS the module is empty) | AppKit, `HearthEngine`; lint `host-imports` (E-HOST-1) |
 | `HearthHarness` | `Sources/HearthHarness` | What tests, the D22 harness tool, the device runner and later the viewer and the benchmark app are built on: device probe, receipts, golden comparison, synthetic corpus, scene catalogue, the frame report, the tool's commands and the device run (HE-133) | `HearthEngine`, Metal, QuartzCore, Foundation, CryptoKit, Darwin |
@@ -130,6 +132,23 @@ Inside `HearthGrid` (D26, HE-138), every type a `Sendable` value, no stored glob
   (internal: the strict comparison, the corner's four cells, both axes) is what the negative controls turn
   off; every public path runs with all of it on. Cost: a line of n tiles is n crossings per axis, each a
   few integer operations; nothing is allocated.
+- **`SightTable.swift`, `StableDigest.swift`** (E-SIGHT-3): `SightTable`, sight computed once: built from a
+  level map, a rule, a list of source cells and a list of target cells, it holds the targets as given and one
+  `Row` per source in the order of the sources (`source`, its `level`, and `sightings`: per target the line
+  reaches clear a `Sighting` of the target's index, the squared distance between the two centres in tiles as
+  an exact `Int`, and the source's level minus the target's, ascending by index). Which cells are sources and
+  targets, what is in reach and what standing higher is worth are the caller's: the table knows no rule of a
+  game, and a caller that wants a distance takes the root. A source or a target off the map is
+  `SightFault.offMap` and a cell named twice as a source `duplicateSource` (the sources judged first, in
+  order); a target may repeat and is then two targets. The rows are built through one internal initialiser
+  that visits the sources in a given order and writes each row into its source's slot, so no visiting order
+  reaches the table (the seam a build spread over tasks would use; none is built). `row(at:)` reads a
+  dictionary by key; nothing iterates it. `digest` is FNV-1a 64 (`StableDigest`, internal) over the table's
+  integers in order, each as the eight bytes of its `Int64`, least significant first: the number of targets
+  and each target's `i` and `j`, the number of rows, and per row its source's `i` and `j`, its level, the
+  number of its sightings and per sighting the index, the squared distance and the level difference. No
+  `Hasher`: the digest is the same in every process. Cost: sources times targets lines, once; a table of s
+  sources and t targets holds up to s times t sightings of three `Int`s.
 
 The engine imports nothing of the harness or the host view, and `HearthGrid` nothing of the engine. Inside
 `HearthEngine`:
@@ -1188,6 +1207,9 @@ Inside `HearthHarness`:
 - `SightRule` (`init(subdivisions:eye:target:)`, `subdivisions`, `eye`, `target`, `isClear(from:to:on:)`,
   `maximumSubdivisions`, `maximumHeight`) with `SightFault` (`subdivisionsOutOfRange`, `eyeOutOfRange`,
   `targetOutOfRange`, `offMap`, `duplicateSource`).
+- `SightTable` (`init(map:rule:sources:targets:)`, `targets`, `rows`, `row(at:)`, `digest`) with
+  `SightTable.Row` (`source`, `level`, `sightings`) and `SightTable.Sighting` (`target`, `distanceSquared`,
+  `levelsAbove`).
 
 `HearthEngine`:
 
