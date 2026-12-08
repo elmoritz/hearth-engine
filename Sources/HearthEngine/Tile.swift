@@ -46,9 +46,8 @@
 /// of being hidden by them: a sprite's `GridPoint.h` places it, and its order is among sprites only. Until the
 /// engine orders them with the ground, a frame is right when nothing stands where a raised tile would hide it.
 public struct Tile: Sendable, Hashable {
-    /// The highest level a tile can have. A cliff is one draw per level step and facing edge, so the bound is
-    /// what keeps the draws of one tile bounded.
-    public static let maximumLevel = 255
+    // `Tile.maximumLevel`, the highest level a tile can have, is declared in `HearthGrid.swift`: it is the level
+    // model's bound (`LevelMap.maximumLevel`).
 
     /// The ground on its way to another texture (E-TILE-5): `to` is drawn over the ground with every channel
     /// times `progress`, in linear light, so opaque art shows `to * progress + ground * (1 - progress)`.

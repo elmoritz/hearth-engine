@@ -110,10 +110,11 @@ Inside `HearthGrid` (D26, HE-138), every type a `Sendable` value, no stored glob
 - **`LevelMap.swift`** (E-CELL-1): `width` by `height` cells and an integer level per cell, row-major, cell
   (i, j) being column i of row j. The initialiser refuses, in this order, a side outside 1...4096
   (`maximumSide`, D16's size), a level count that is not `width * height` and a level outside 0...255
-  (`maximumLevel`, which a test holds equal to `Tile.maximumLevel`, so every level map can be drawn), each a
-  `LevelMapFault`; `level(at:)` is nil off the map. A map that exists is within those bounds, so what reads one
-  checks nothing again. The engine's `Tile` and its own 0...255 check stay in the engine: nothing in the
-  renderer reads a `LevelMap`.
+  (`maximumLevel`), each a `LevelMapFault`; `level(at:)` is nil off the map. A map that exists is within those
+  bounds, so what reads one checks nothing again. The engine's `Tile` and its own level check stay in the
+  engine, and nothing in the renderer reads a `LevelMap`; the one thing the two share is the bound:
+  `Tile.maximumLevel` is declared in the engine's `HearthGrid.swift`, beside the re-export, as
+  `LevelMap.maximumLevel`, so every level a map holds is one a tile is drawn at, by construction.
 - **`Sight.swift`** (E-SIGHT-1, -2): `SightRule`, exact line of sight over a level map. Heights are integers,
   `subdivisions` to a level (1...1024); `eye` and `target` are the heights of the line's two ends above their
   own cells' ground (0...1,048,576 each; a negative one would put an end under its own ground). The

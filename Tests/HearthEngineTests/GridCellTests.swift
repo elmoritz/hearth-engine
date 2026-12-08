@@ -137,7 +137,13 @@ import Testing
     }
 
     @Test func `E-CELL-1 every level a map holds is a level a tile may have`() {
+        // The engine declares its bound as the level model's (`HearthGrid.swift` in the engine).
         #expect(LevelMap.maximumLevel == Tile.maximumLevel)
         #expect(LevelMap.maximumLevel == 255)
+        var tile = Tile(at: LatticePoint(i: 0, j: 0), fill: .color(.red))
+        tile.level = LevelMap.maximumLevel
+        #expect(throws: Never.self) { try tile.check() }
+        tile.level = LevelMap.maximumLevel + 1
+        #expect(throws: TileFault.levelOutOfRange(256)) { try tile.check() }
     }
 }
