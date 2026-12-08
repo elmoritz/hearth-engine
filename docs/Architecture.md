@@ -81,7 +81,7 @@ One package (`Package.swift`: Swift 6 language mode and warnings as errors on ev
 
 | Target | Path | Owns | May import |
 |---|---|---|---|
-| `HearthGrid` | `Sources/HearthGrid` | Grid logic a simulation imports without the renderer (D26, HE-138): the grid's positions, `GridPoint` and `LatticePoint`, and the level model of D13 as a value, `LevelMap`. A library product of its own, without a dependency | nothing: the standard library only; lint `grid-imports` (E-API-5) |
+| `HearthGrid` | `Sources/HearthGrid` | Grid logic a simulation imports without the renderer (D26, HE-138): the grid's positions, `GridPoint` and `LatticePoint`, the level model of D13 as a value, `LevelMap`, and exact line of sight over it, `SightRule`. A library product of its own, without a dependency | nothing: the standard library only; lint `grid-imports` (E-API-5) |
 | `HearthEngine` | `Sources/HearthEngine` | The engine: values, errors, the frame plan, the GPU boundary, shaders, the frame loop. It re-exports `HearthGrid` from one file, `HearthGrid.swift` (`@_exported import`), so `import HearthEngine` finds the grid's positions too | Metal, QuartzCore, Foundation, os (and Dispatch, which Foundation re-exports), `HearthGrid`; lint `engine-imports` (E-HOST-1) |
 | `HearthHost` | `Sources/HearthHost` | The AppKit host view of a macOS shell (D19 amendment, HE-131): `HostView`, which hosts the loop's `CAMetalLayer` and tells the loop its layout, scale and lifecycle. Optional, beside the engine; macOS only (on iOS the module is empty) | AppKit, `HearthEngine`; lint `host-imports` (E-HOST-1) |
 | `HearthHarness` | `Sources/HearthHarness` | What tests, the D22 harness tool, the device runner and later the viewer and the benchmark app are built on: device probe, receipts, golden comparison, synthetic corpus, scene catalogue, the frame report, the tool's commands and the device run (HE-133) | `HearthEngine`, Metal, QuartzCore, Foundation, CryptoKit, Darwin |
@@ -112,6 +112,24 @@ Inside `HearthGrid` (D26, HE-138), every type a `Sendable` value, no stored glob
   `LevelMapFault`; `level(at:)` is nil off the map. A map that exists is within those bounds, so what reads one
   checks nothing again. The engine's `Tile` and its own 0...255 check stay in the engine: nothing in the
   renderer reads a `LevelMap`.
+- **`Sight.swift`** (E-SIGHT-1, -2): `SightRule`, exact line of sight over a level map. Heights are integers,
+  `subdivisions` to a level (1...1024); `eye` and `target` are the heights of the line's two ends above their
+  own cells' ground (0...1,048,576 each; a negative one would put an end under its own ground). The
+  initialiser refuses anything else with a `SightFault`. `isClear(from:to:on:)` is the one public entry: the
+  line from above the source cell's centre to above the target cell's is blocked exactly when, at a point
+  where it crosses a cell edge, the ground there (the highest cell touching the point: two at an edge, four
+  at a corner) is strictly higher than the line. Ground level with the line does not block, the two ends
+  never do, a cell sees itself, and a cell off the map is `SightFault.offMap`, the source first. It is integer
+  arithmetic throughout (`clear`, internal): positions in doubled tiles, a centre odd and an edge even, the
+  line's parameter at a crossing a fraction over the span, heights compared multiplied out. The edges across
+  `i` are walked and then those across `j`; a corner is found by both walks and judged the same by both. With
+  the bounds of the rule and of a level map every product and sum is below 2^35 (a height of at most 1,309,696
+  units times a span of at most 8,190 half tiles, twice), so nothing overflows or wraps. The rule is symmetric in its two ends when `eye == target` and in the two axes always; raising a
+  cell that is no end never clears a line, and raising an end's height never blocks one, while raising an
+  end's *cell* can (a source does not see what is tucked under its own cliff). `SightRule.Controls`
+  (internal: the strict comparison, the corner's four cells, both axes) is what the negative controls turn
+  off; every public path runs with all of it on. Cost: a line of n tiles is n crossings per axis, each a
+  few integer operations; nothing is allocated.
 
 The engine imports nothing of the harness or the host view, and `HearthGrid` nothing of the engine. Inside
 `HearthEngine`:
@@ -1167,6 +1185,9 @@ Inside `HearthHarness`:
   `neighbours`).
 - `LevelMap` (`init(width:height:levels:)`, `width`, `height`, `levels`, `contains(_:)`, `level(at:)`,
   `maximumSide`, `maximumLevel`) with `LevelMapFault` (`sideOutOfRange`, `levelCount`, `levelOutOfRange`).
+- `SightRule` (`init(subdivisions:eye:target:)`, `subdivisions`, `eye`, `target`, `isClear(from:to:on:)`,
+  `maximumSubdivisions`, `maximumHeight`) with `SightFault` (`subdivisionsOutOfRange`, `eyeOutOfRange`,
+  `targetOutOfRange`, `offMap`, `duplicateSource`).
 
 `HearthEngine`:
 
