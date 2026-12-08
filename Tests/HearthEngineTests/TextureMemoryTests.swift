@@ -4,7 +4,8 @@ import HearthHarness
 import Testing
 
 /// Leaks and purges on a real device. Footprint readings run in a child process of their own (an exit test), so
-/// other suites running in parallel cannot move them (E-MEM-2, E-MEM-3, E-TEX-11).
+/// other suites running in parallel cannot move them (E-MEM-2, E-MEM-3, E-TEX-11). The two series, one reading
+/// per cycle and one per replace, are judged by one verdict, `footprintVerdict` (HE-99).
 @Suite struct TextureMemoryTests {
     /// Four 512 x 512 RGBA8 pages with full mip chains, about 1.3 MiB each.
     static func fixtureSet() throws -> [TextureSet.Member] {
@@ -17,38 +18,119 @@ import Testing
     static let frame = FrameDescription(quads: (0..<4).map { Quad(x: Float($0 * 4), y: 0, width: 4, height: 4, texture: TextureID("m\($0)")) })
     static let target = RenderTarget(width: 16, height: 4)
 
-    /// Twenty load, draw, unload cycles; the footprint after each unload, or `nil` without a device.
-    static func cycleFootprints(retaining: Bool) async -> [UInt64]? {
+    /// What `settle` found: the device's figure when it stopped, how often it yielded, and whether the figure
+    /// was at the target.
+    struct Settle: Equatable {
+        var allocated: Int
+        var yields: Int
+        var settled: Bool
+    }
+
+    /// Reads `allocated` until it is at most `target`, pausing through `yield` between two reads, at most
+    /// `bound` times. No clock (E-HAR-2): the bound is a count. The device releases a texture's memory some
+    /// time after the last reference to it went, on a thread of its own, and on a loaded host that is after
+    /// the unload returned (HE-99).
+    static func settle(to target: Int, bound: Int, allocated: () -> Int, yield: () async -> Void) async -> Settle {
+        var yields = 0
+        var figure = allocated()
+        while figure > target, yields < bound {
+            await yield()
+            yields += 1
+            figure = allocated()
+        }
+        return Settle(allocated: figure, yields: yields, settled: figure <= target)
+    }
+
+    /// How many times a cycle of E-MEM-2 reads the device before it is reported as unsettled. A read and a
+    /// yield cost about 60 microseconds on the development Mac, so about 0.6 s, once: the series ends there.
+    static let settleBound = 10_000
+
+    /// The figure of `MTLDevice.currentAllocatedSize` at which a cycle's pages are gone: its value before the
+    /// cycle's loads. Cycle 1 cannot return there, since the first load and the first frame make what the
+    /// engine keeps (the idle staging buffer, the renderer's buffers), so its target is the figure with the
+    /// pages resident and the frame drawn (`peak`), less the pages' accounted bytes.
+    static func settleTarget(cycle: Int, before: Int, peak: Int, pageBytes: Int) -> Int {
+        cycle == 1 ? peak - pageBytes : before
+    }
+
+    /// The cycle that did not settle: the device's figure after `yields` yields, and the figure waited for.
+    struct Unsettled: Equatable {
+        var cycle: Int
+        var allocated: Int
+        var target: Int
+        var yields: Int
+    }
+
+    /// What the cycles of E-MEM-2 left: the footprint after each unload, the device's figure at each of those
+    /// readings, the accounted bytes of the pages one cycle loads, and the cycle the series ended at because the
+    /// device did not let its pages go.
+    struct CycleRun: Equatable {
+        var footprints = [UInt64]()
+        var allocated = [Int]()
+        var pageBytes = 0
+        var unsettled: Unsettled?
+    }
+
+    /// Twenty load, draw, unload cycles, or `nil` without a device. Each footprint is read once the device has
+    /// let the cycle's pages go (`settle` to `settleTarget`); a cycle that does not settle ends the series.
+    /// `retaining` keeps a page of every cycle alive, and `settling` off reads at once, as the test did before
+    /// HE-99: the two negative controls.
+    static func cycleFootprints(retaining: Bool, settling: Bool = true) async -> CycleRun? {
         guard let renderer = try? await TextureGPUTests.renderer(), let members = try? fixtureSet() else { return nil }
+        let device = renderer.pages.door.device
         var retained = [any TexturePage]()
-        var readings = [UInt64]()
-        for _ in 0..<20 {
+        var run = CycleRun()
+        for cycle in 1...20 {
+            let before = device.currentAllocatedSize
             for member in members {
                 guard (try? await renderer.textures.load(member.id, from: member.source)) != nil else { return nil }
             }
+            run.pageBytes = renderer.textures.usage.bytes
             autoreleasepool {
                 _ = try? renderer.render(frame, target: target)
             }
+            let peak = device.currentAllocatedSize
             if retaining, let page = renderer.textures.registry.resident("m0")?.page {
                 retained.append(page)
             }
             for member in members {
                 renderer.textures.unload(member.id)
             }
+            let target = settleTarget(cycle: cycle, before: before, peak: peak, pageBytes: run.pageBytes)
+            let found = await settle(to: target, bound: settling ? settleBound : 0, allocated: { device.currentAllocatedSize }) {
+                await Task.yield()
+            }
+            if settling, !found.settled {
+                run.unsettled = Unsettled(cycle: cycle, allocated: found.allocated, target: target, yields: found.yields)
+                break
+            }
             guard let reading = Footprint.current() else { return nil }
-            readings.append(reading)
+            run.footprints.append(reading)
+            run.allocated.append(found.allocated)
         }
         _ = retained.count
-        return readings
+        return run
+    }
+
+    /// The lines the E-MEM-2 child prints for `run`: the readings, the device's figures beside them, and the
+    /// verdict or the cycle that did not settle. `nil` when a settled run has fewer readings than a verdict needs.
+    static func cycleReport(_ run: CycleRun) -> String? {
+        let readings = "E-MEM-2 phys_footprint after each unload: \(run.footprints)\n"
+            + "E-MEM-2 currentAllocatedSize at each reading: \(run.allocated), \(run.pageBytes) bytes of pages per cycle\n"
+        if let unsettled = run.unsettled {
+            return readings + "E-MEM-2 unsettled after cycle \(unsettled.cycle): currentAllocatedSize \(unsettled.allocated) after "
+                + "\(unsettled.yields) yields, \(unsettled.target) with the cycle's pages gone"
+        }
+        return footprintReport(run.footprints, rule: cycleRule).map { readings + $0 }
     }
 
     /// The absolute floor of the footprint limit (owner decision on #2, 2026-11-29).
     static let footprintFloor: UInt64 = 2 << 20
 
-    /// Whether every reading lies within 2% or 2 MiB of the first, whichever is larger, in either direction
-    /// (E-MEM-2). Integer arithmetic, so the boundary is exact. E-TEX-11 applies the same limit, as
-    /// `footprintLimit`, upward only, to the baseline and the end of its series through `replaceVerdict`, which may
-    /// set one step aside.
+    /// Whether every reading lies within 2% or 2 MiB of the first, whichever is larger, in either direction:
+    /// the limit of E-MEM-2 as a comparison, and the rule its footprint test applied until HE-99. Integer
+    /// arithmetic, so the boundary is exact. E-MEM-2 and E-TEX-11 now apply the same limit, as `footprintLimit`,
+    /// upward only, to the baseline and the end of their series through `footprintVerdict`.
     static func withinFootprintLimit(_ readings: [UInt64]) -> Bool {
         guard let first = readings.first else { return false }
         return readings.allSatisfy { reading in
@@ -78,17 +160,19 @@ import Testing
         }
     }
 
-    @Test(.requiresGPU) func `E-MEM-2 footprint stays within 2 percent or 2 MiB of cycle 1`() async {
+    @Test(.requiresGPU) func `E-MEM-2 the footprint after cycle 20 is within 2 percent or 2 MiB of the median of cycles 5 to 7`() async {
         // The child always exits cleanly and prints its verdict, so the readings reach the log when it fails too.
         let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) {
-            guard let readings = await TextureMemoryTests.cycleFootprints(retaining: false) else { exit(2) }
-            let verdict = TextureMemoryTests.withinFootprintLimit(readings) ? "within" : "outside"
-            print("E-MEM-2 phys_footprint after each unload: \(readings), \(verdict) 2% or 2 MiB of cycle 1")
+            guard let run = await TextureMemoryTests.cycleFootprints(retaining: false),
+                  let report = TextureMemoryTests.cycleReport(run)
+            else { exit(2) }
+            print(report)
             exit(0)
         }
         let output = String(decoding: result?.standardOutputContent ?? [], as: UTF8.self)
         print(output)
-        #expect(output.contains(" within 2% or 2 MiB of cycle 1"))
+        #expect(output.contains("E-MEM-2 median of cycles 5 to 7 to cycle 20: "))
+        #expect(output.contains(" within 2% or 2 MiB"))
     }
 
     @Test(.requiresGPU) func `E-MEM-2 control a retained page is seen`() async throws {
@@ -109,10 +193,27 @@ import Testing
         #expect(renderer.pages.census.live == 3)
         retained.removeAll()
         #expect(renderer.pages.census.live == 0)
+        // Read at once, as before HE-99: the footprint itself shows a page kept per cycle, and the verdict sees it.
         let result = await #expect(processExitsWith: .failure, observing: [\.standardOutputContent]) {
-            guard let readings = await TextureMemoryTests.cycleFootprints(retaining: true) else { exit(0) }
-            print("E-MEM-2 control phys_footprint after each unload: \(readings)")
-            exit(TextureMemoryTests.withinFootprintLimit(readings) ? 0 : 1)
+            guard let run = await TextureMemoryTests.cycleFootprints(retaining: true, settling: false),
+                  let report = TextureMemoryTests.cycleReport(run)
+            else { exit(0) }
+            print("E-MEM-2 control: \(report)")
+            exit(run.footprints.count == 20 && TextureMemoryTests.cycleVerdict(run.footprints) == .outside ? 1 : 0)
+        }
+        print(String(decoding: result?.standardOutputContent ?? [], as: UTF8.self))
+    }
+
+    @Test(.requiresGPU) func `E-MEM-2 control a retained page never settles`() async {
+        // The child exits 1 only for the cycle the first page is kept in, so nothing else that fails passes this.
+        let result = await #expect(processExitsWith: .failure, observing: [\.standardOutputContent]) {
+            guard let run = await TextureMemoryTests.cycleFootprints(retaining: true),
+                  let report = TextureMemoryTests.cycleReport(run)
+            else { exit(0) }
+            print("E-MEM-2 control: \(report)")
+            let kept = run.pageBytes / 4
+            let seen = run.unsettled.map { $0.cycle == 1 && $0.allocated == $0.target + kept && $0.yields == TextureMemoryTests.settleBound }
+            exit(seen == true && run.footprints.isEmpty ? 1 : 0)
         }
         print(String(decoding: result?.standardOutputContent ?? [], as: UTF8.self))
     }
@@ -180,22 +281,40 @@ import Testing
 
     // MARK: E-TEX-11
 
-    /// The warm-up the footprint baseline of E-TEX-11 waits for (owner decision on #2): the driver and the
-    /// concurrency runtime settle over the first few replaces, about three pages' worth, and stay flat after.
-    static let replaceWarmup = 5
+    /// How a series of footprint readings, one per replace or per cycle, is judged: by `footprintVerdict`, the
+    /// one verdict E-TEX-11 and E-MEM-2 share (HE-99).
+    struct FootprintRule: Equatable, Sendable {
+        /// The catalogue id and what one reading follows, for the report: "E-TEX-11" and "replace".
+        var id: String
+        var unit: String
+        /// The reading the baseline starts at, counted from 1. The readings before it are the warm-up (owner
+        /// decision on #2): the driver and the concurrency runtime settle over the first few replaces, about
+        /// three pages' worth, and stay flat after.
+        var warmup: Int
+        /// How many readings the baseline is taken from, the first of them reading `warmup` (HE-137, decided
+        /// 2026-12-04). One reading is not a baseline: `phys_footprint` can stand megabytes above its neighbours
+        /// for a single reading, and a series measured from such a reading ends far below it.
+        var baselineReadings: Int
+        /// Whether one rise may be set aside as a step (HE-62).
+        var step: Bool
+    }
 
-    /// How many readings the baseline is taken from, the first of them the one after replace `replaceWarmup`
-    /// (HE-137, decided 2026-12-04). One reading is not a baseline: `phys_footprint` can stand megabytes above
-    /// its neighbours for a single reading, and a series measured from such a reading ends far below it.
-    static let baselineReadings = 3
+    /// E-TEX-11: the median of the readings after replaces 5, 6 and 7, and one step set aside.
+    static let replaceRule = FootprintRule(id: "E-TEX-11", unit: "replace", warmup: 5, baselineReadings: 3, step: true)
 
-    /// The baseline, which is the median of the readings after replaces 5, 6 and 7, and the reading after the
-    /// last replace; `nil` when there are fewer than those seven readings. Of three readings one that stands
-    /// out, above or below, is never the median, wherever among the three it is.
-    static func steadyState(_ readings: [UInt64]) -> (baseline: UInt64, last: UInt64)? {
-        let window = readings.dropFirst(replaceWarmup - 1).prefix(baselineReadings).sorted()
-        guard window.count == baselineReadings, let last = readings.last else { return nil }
-        return (window[baselineReadings / 2], last)
+    /// E-MEM-2: the median of the readings after cycles 5, 6 and 7. No step (HE-99): neither of its recorded
+    /// red series was the driver's step, and a rise of that kind is adopted when a reading shows one.
+    static let cycleRule = FootprintRule(id: "E-MEM-2", unit: "cycle", warmup: 5, baselineReadings: 3, step: false)
+
+    /// The baseline, which is the median of the rule's baseline readings (for both rules the readings 5, 6 and
+    /// 7), and the last reading; `nil` when there are fewer readings than those, or the rule has no warm-up
+    /// reading or no baseline reading to name. Of three readings one that stands out, above or below, is never
+    /// the median, wherever among the three it is. Of an even number the median is the upper of the middle two.
+    static func steadyState(_ readings: [UInt64], rule: FootprintRule = replaceRule) -> (baseline: UInt64, last: UInt64)? {
+        guard rule.warmup >= 1, rule.baselineReadings >= 1 else { return nil }
+        let window = readings.dropFirst(rule.warmup - 1).prefix(rule.baselineReadings).sorted()
+        guard window.count == rule.baselineReadings, let last = readings.last else { return nil }
+        return (window[rule.baselineReadings / 2], last)
     }
 
     /// The largest change `withinFootprintLimit` accepts against `baseline`: 2% of it or 2 MiB, whichever is larger.
@@ -203,22 +322,35 @@ import Testing
         max(footprintFloor, baseline / 50)
     }
 
-    /// What a replace series says about the footprint after its warm-up (E-TEX-11).
-    enum ReplaceVerdict: Equatable {
+    /// What a series says about the footprint after its warm-up (E-TEX-11, E-MEM-2).
+    enum FootprintVerdict: Equatable {
         /// The last reading is at most the limit above the baseline, or below it.
         case flat
-        /// It is not, because the reading after replace `replace` rose `bytes` above the highest reading before it;
-        /// without that rise it is.
-        case step(replace: Int, bytes: UInt64)
+        /// It is not, because reading `reading` (counted from 1) rose `bytes` above the highest reading before
+        /// it; without that rise it is. Only under a rule with a step.
+        case step(reading: Int, bytes: UInt64)
         /// The footprint grew past the limit.
         case outside
     }
 
-    /// The verdict on the readings after each replace, or `nil` when there are fewer than the baseline needs.
+    /// E-TEX-11's verdict on the readings after each replace.
+    static func replaceVerdict(_ readings: [UInt64]) -> FootprintVerdict? {
+        footprintVerdict(readings, rule: replaceRule)
+    }
+
+    /// E-MEM-2's verdict on the readings after each cycle's unload: the last reading against the median of
+    /// cycles 5 to 7, growth only. The readings between are printed and not judged: a page kept per cycle is a
+    /// slope, and is over the limit at the end.
+    static func cycleVerdict(_ readings: [UInt64]) -> FootprintVerdict? {
+        footprintVerdict(readings, rule: cycleRule)
+    }
+
+    /// The verdict on the readings of a series, or `nil` when there are fewer than the baseline needs.
     ///
     /// The baseline is `steadyState`'s median and the limit is `footprintLimit` of it. The verdict is about
     /// growth and compares one way (HE-137): a leak is memory that stays, so a series that ends below its
     /// baseline, however far, is flat. A series whose last reading is more than the limit above the baseline is
+    /// outside under a rule without a step. Under a rule with one (E-TEX-11) it is
     /// still steady when one rise, of at most twice the limit, accounts for it: the last reading within half the
     /// limit of the baseline plus that rise. The Metal driver takes memory on the process's graphics ledger once,
     /// at a replace nothing in the engine chooses and in no engine resource (HE-62: up to 2.5 MB when many
@@ -238,15 +370,16 @@ import Testing
     /// D that lasts until the climb has covered D still hides a leak of about D plus half the limit (at most
     /// twice the limit plus half of it, as before HE-77); a dip recovered before the climb has covered it hides
     /// only what the climb made meanwhile, and one recovered in the next reading hides one replace's worth.
-    static func replaceVerdict(_ readings: [UInt64]) -> ReplaceVerdict? {
-        guard let (baseline, last) = steadyState(readings) else { return nil }
+    static func footprintVerdict(_ readings: [UInt64], rule: FootprintRule) -> FootprintVerdict? {
+        guard let (baseline, last) = steadyState(readings, rule: rule) else { return nil }
         let limit = footprintLimit(baseline)
         // Growth only: a series that ends at or below its baseline has no change to hold to the limit.
         guard last > baseline, last - baseline > limit else { return .flat }
+        guard rule.step else { return .outside }
         let change = last - baseline
-        var step: (replace: Int, bytes: UInt64)?
+        var step: (reading: Int, bytes: UInt64)?
         var high = baseline
-        for index in (replaceWarmup - 1 + baselineReadings)..<readings.count where readings[index] > high {
+        for index in (rule.warmup - 1 + rule.baselineReadings)..<readings.count where readings[index] > high {
             let rise = readings[index] - high
             high = readings[index]
             let rest = change > rise ? change - rise : rise - change
@@ -254,20 +387,25 @@ import Testing
                 step = (index + 1, rise)
             }
         }
-        return step.map { .step(replace: $0.replace, bytes: $0.bytes) } ?? .outside
+        return step.map { .step(reading: $0.reading, bytes: $0.bytes) } ?? .outside
     }
 
-    /// The line the E-TEX-11 child prints for `readings`: the baseline, the last reading and the verdict, with the
-    /// step it set aside.
-    static func replaceReport(_ readings: [UInt64]) -> String? {
-        guard let (baseline, last) = steadyState(readings), let verdict = replaceVerdict(readings) else { return nil }
-        let window = "\(replaceWarmup) to \(replaceWarmup - 1 + baselineReadings)"
-        let ends = "E-TEX-11 median of replaces \(window) to replace \(readings.count): \(baseline) to \(last)"
+    /// The line a child prints for `readings`: the baseline, the last reading and the verdict, with the step it
+    /// set aside.
+    static func footprintReport(_ readings: [UInt64], rule: FootprintRule) -> String? {
+        guard let (baseline, last) = steadyState(readings, rule: rule), let verdict = footprintVerdict(readings, rule: rule) else { return nil }
+        let window = "\(rule.warmup) to \(rule.warmup - 1 + rule.baselineReadings)"
+        let ends = "\(rule.id) median of \(rule.unit)s \(window) to \(rule.unit) \(readings.count): \(baseline) to \(last)"
         switch verdict {
         case .flat: return "\(ends), within 2% or 2 MiB"
-        case .step(let replace, let bytes): return "\(ends), within 2% or 2 MiB beside one step of \(bytes) at replace \(replace)"
+        case .step(let reading, let bytes): return "\(ends), within 2% or 2 MiB beside one step of \(bytes) at \(rule.unit) \(reading)"
         case .outside: return "\(ends), outside 2% or 2 MiB"
         }
+    }
+
+    /// The line the E-TEX-11 child prints.
+    static func replaceReport(_ readings: [UInt64]) -> String? {
+        footprintReport(readings, rule: replaceRule)
     }
 
     /// The footprint after each of 100 replaces of one 256 x 256 page, or `nil` without a device. `retaining`
@@ -400,7 +538,7 @@ import Testing
         #expect(verdict(24 * mib, [30: Int64(30 * mib), 100: -Int64(30 * mib) - 1]) == .flat)
         // The other way the limit is what it was: the same sizes upward are a step or outside.
         #expect(verdict(24 * mib, [50: Int64(2 * mib)]) == .flat)
-        #expect(verdict(24 * mib, [50: Int64(2 * mib) + 1]) == .step(replace: 50, bytes: 2 * mib + 1))
+        #expect(verdict(24 * mib, [50: Int64(2 * mib) + 1]) == .step(reading:50, bytes: 2 * mib + 1))
         #expect(verdict(24 * mib, [50: Int64(6 * mib)]) == .outside)
         #expect(Self.replaceReport(Self.series(24 * mib, changes: [50: -Int64(6 * mib)]))
                 == "E-TEX-11 median of replaces 5 to 7 to replace 100: 25165824 to 18874368, within 2% or 2 MiB")
@@ -469,14 +607,14 @@ import Testing
         // Flat, one rise of 2.5 MiB in the reading after replace 41, flat again: over the limit end to end, and a step.
         let stepped = Self.series(20 * mib, changes: [41: Int64(5 * mib / 2)])
         #expect(!Self.withinFootprintLimit([stepped[4], stepped[99]]))
-        #expect(Self.replaceVerdict(stepped) == .step(replace: 41, bytes: 5 * mib / 2))
+        #expect(Self.replaceVerdict(stepped) == .step(reading:41, bytes: 5 * mib / 2))
         // The series that failed on HE-54: 2.26 MB in one reading, the driver's, then flat within half a MiB.
         let recorded = Self.recordedStep
         #expect(recorded.count == 100 && recorded[4] == 18_547_480 && recorded[99] == 21_283_608)
         // Its three baseline readings still creep by a page each; the middle one is the baseline.
         #expect(Self.steadyState(recorded)?.baseline == 18_563_864 && recorded[5] == 18_563_864)
         #expect(!Self.withinFootprintLimit([recorded[5], recorded[99]]))
-        #expect(Self.replaceVerdict(recorded) == .step(replace: 41, bytes: 2_260_992))
+        #expect(Self.replaceVerdict(recorded) == .step(reading:41, bytes: 2_260_992))
     }
 
     @Test func `E-TEX-11 a steady climb is outside the limit`() {
@@ -521,41 +659,41 @@ import Testing
         let verdict = { (start: UInt64, changes: [Int: Int64]) in Self.replaceVerdict(Self.series(start, changes: changes)) }
         // At the limit end to end there is nothing to set aside; one byte more is a step.
         #expect(verdict(20 * mib, [50: Int64(2 * mib)]) == .flat)
-        #expect(verdict(20 * mib, [50: Int64(2 * mib) + 1]) == .step(replace: 50, bytes: 2 * mib + 1))
+        #expect(verdict(20 * mib, [50: Int64(2 * mib) + 1]) == .step(reading:50, bytes: 2 * mib + 1))
         // A step is at most twice the limit.
-        #expect(verdict(20 * mib, [50: Int64(4 * mib)]) == .step(replace: 50, bytes: 4 * mib))
+        #expect(verdict(20 * mib, [50: Int64(4 * mib)]) == .step(reading:50, bytes: 4 * mib))
         #expect(verdict(20 * mib, [50: Int64(4 * mib) + 1]) == .outside)
         // Beside the step the series is within half the limit, above and below.
-        #expect(verdict(20 * mib, [50: Int64(3 * mib), 80: Int64(mib)]) == .step(replace: 50, bytes: 3 * mib))
+        #expect(verdict(20 * mib, [50: Int64(3 * mib), 80: Int64(mib)]) == .step(reading:50, bytes: 3 * mib))
         #expect(verdict(20 * mib, [50: Int64(3 * mib), 80: Int64(mib) + 1]) == .outside)
-        #expect(verdict(20 * mib, [50: Int64(4 * mib), 80: -Int64(mib)]) == .step(replace: 50, bytes: 4 * mib))
+        #expect(verdict(20 * mib, [50: Int64(4 * mib), 80: -Int64(mib)]) == .step(reading:50, bytes: 4 * mib))
         #expect(verdict(20 * mib, [50: Int64(4 * mib), 80: -Int64(mib) - 1]) == .outside)
         // The first reading after the three baseline readings and the last of all can hold the step. A rise at
         // replace 7 is in one of the three, so it is not the baseline, and is seen in the reading after replace 8,
         // the first that is compared. A rise up to replace 6 is in two of the three and so in the baseline: warm-up.
-        #expect(verdict(20 * mib, [8: Int64(3 * mib)]) == .step(replace: 8, bytes: 3 * mib))
-        #expect(verdict(20 * mib, [7: Int64(3 * mib)]) == .step(replace: 8, bytes: 3 * mib))
-        #expect(verdict(20 * mib, [100: Int64(3 * mib)]) == .step(replace: 100, bytes: 3 * mib))
+        #expect(verdict(20 * mib, [8: Int64(3 * mib)]) == .step(reading:8, bytes: 3 * mib))
+        #expect(verdict(20 * mib, [7: Int64(3 * mib)]) == .step(reading:8, bytes: 3 * mib))
+        #expect(verdict(20 * mib, [100: Int64(3 * mib)]) == .step(reading:100, bytes: 3 * mib))
         #expect(verdict(20 * mib, [6: Int64(3 * mib)]) == .flat)
         #expect(verdict(20 * mib, [5: Int64(3 * mib)]) == .flat && verdict(20 * mib, [3: Int64(3 * mib)]) == .flat)
         #expect(verdict(20 * mib, [5: Int64(3 * mib), 30: Int64(3 * mib / 2), 70: Int64(3 * mib / 2)]) == .outside)
         #expect(verdict(20 * mib, [6: Int64(3 * mib), 30: Int64(3 * mib / 2), 70: Int64(3 * mib / 2)]) == .outside)
         // Above 100 MiB the limit is 2% of the baseline: 10 MiB at 500 MiB.
         #expect(verdict(500 * mib, [50: Int64(10 * mib)]) == .flat)
-        #expect(verdict(500 * mib, [50: Int64(20 * mib)]) == .step(replace: 50, bytes: 20 * mib))
+        #expect(verdict(500 * mib, [50: Int64(20 * mib)]) == .step(reading:50, bytes: 20 * mib))
         #expect(verdict(500 * mib, [50: Int64(20 * mib) + 1]) == .outside)
-        #expect(verdict(500 * mib, [50: Int64(15 * mib), 80: Int64(5 * mib)]) == .step(replace: 50, bytes: 15 * mib))
+        #expect(verdict(500 * mib, [50: Int64(15 * mib), 80: Int64(5 * mib)]) == .step(reading:50, bytes: 15 * mib))
         #expect(verdict(500 * mib, [50: Int64(15 * mib), 80: Int64(5 * mib) + 1]) == .outside)
         // Half of an odd limit rounds down: a limit of 2 MiB + 1 leaves 1 MiB beside the step.
         let odd = 50 * (2 * mib + 1)
         #expect(Self.footprintLimit(odd) == 2 * mib + 1)
-        #expect(verdict(odd, [50: Int64(3 * mib), 80: Int64(mib)]) == .step(replace: 50, bytes: 3 * mib))
+        #expect(verdict(odd, [50: Int64(3 * mib), 80: Int64(mib)]) == .step(reading:50, bytes: 3 * mib))
         #expect(verdict(odd, [50: Int64(3 * mib), 80: Int64(mib) + 1]) == .outside)
         // Of several rises that would do, the largest is named, and of equal ones the first.
         let tenth = Int64(mib / 10)
-        #expect(verdict(20 * mib, [30: 15 * tenth, 60: 12 * tenth, 90: -5 * tenth]) == .step(replace: 30, bytes: UInt64(15 * tenth)))
-        #expect(verdict(20 * mib, [30: 12 * tenth, 60: 15 * tenth, 90: -5 * tenth]) == .step(replace: 60, bytes: UInt64(15 * tenth)))
-        #expect(verdict(20 * mib, [30: 13 * tenth, 60: 13 * tenth, 90: -5 * tenth]) == .step(replace: 30, bytes: UInt64(13 * tenth)))
+        #expect(verdict(20 * mib, [30: 15 * tenth, 60: 12 * tenth, 90: -5 * tenth]) == .step(reading:30, bytes: UInt64(15 * tenth)))
+        #expect(verdict(20 * mib, [30: 12 * tenth, 60: 15 * tenth, 90: -5 * tenth]) == .step(reading:60, bytes: UInt64(15 * tenth)))
+        #expect(verdict(20 * mib, [30: 13 * tenth, 60: 13 * tenth, 90: -5 * tenth]) == .step(reading:30, bytes: UInt64(13 * tenth)))
         // Fewer than the three baseline readings give no verdict; exactly seven compare their median with reading 7.
         #expect(Self.replaceVerdict([1, 2, 3, 4]) == nil && Self.replaceVerdict([]) == nil)
         #expect(Self.replaceVerdict([1, 2, 3, 4, 9]) == nil && Self.replaceVerdict([1, 2, 3, 4, 9, 9]) == nil)
@@ -563,7 +701,7 @@ import Testing
         // With seven there is no reading after the baseline to hold a step; the eighth is the first that can.
         #expect(Self.replaceVerdict([0, 0, 0, 0, 0, 0, 3 * mib]) == .outside)
         #expect(Self.replaceVerdict([0, 0, 0, 0, 0, 0, 2 * mib]) == .flat)
-        #expect(Self.replaceVerdict([0, 0, 0, 0, 0, 0, 0, 3 * mib]) == .step(replace: 8, bytes: 3 * mib))
+        #expect(Self.replaceVerdict([0, 0, 0, 0, 0, 0, 0, 3 * mib]) == .step(reading:8, bytes: 3 * mib))
         // Readings at the top of the range are judged, not trapped on.
         #expect(Self.replaceVerdict([0, 0, 0, 0, 0, 0, 0, .max]) == .outside)
         #expect(Self.replaceVerdict([.max, .max, .max, .max, .max, .max, .max, 0, .max]) == .flat)
@@ -619,7 +757,7 @@ import Testing
         let long = dipped(55_188, Int64(4 * mib), 82)
         #expect(Self.steadyState(long)?.baseline == long[5])
         #expect(long[99] - long[5] == 5_187_672 && long[80] < long[5] && long[81] - long[5] == 4_194_288)
-        #expect(Self.replaceVerdict(long) == .step(replace: 82, bytes: 4_194_288))
+        #expect(Self.replaceVerdict(long) == .step(reading:82, bytes: 4_194_288))
         // What it takes: the dip must last until the climb has covered it. Recovered in the next reading, or
         // after 20 readings (1.2 MiB climbed below the high, 3.8 MiB above it), the same leak is outside.
         #expect(Self.replaceVerdict(dipped(55_188, Int64(4 * mib), 9)) == .outside)
@@ -629,7 +767,7 @@ import Testing
         #expect(Self.replaceVerdict(dipped(55_189, Int64(4 * mib), 82)) == .outside)
         // Shorter, the recovery covers less and more is left beside it: one reading shorter 1_048_572 bytes,
         // still within half the limit; two shorter 1_103_760, and outside.
-        #expect(Self.replaceVerdict(dipped(55_188, Int64(4 * mib), 81)) == .step(replace: 81, bytes: 4_139_100))
+        #expect(Self.replaceVerdict(dipped(55_188, Int64(4 * mib), 81)) == .step(reading:81, bytes: 4_139_100))
         #expect(Self.replaceVerdict(dipped(55_188, Int64(4 * mib), 80)) == .outside)
     }
 
@@ -639,39 +777,39 @@ import Testing
         let verdict = { (changes: [Int: Int64]) in Self.replaceVerdict(Self.series(20 * mib, changes: changes)) }
         // A dip and its recovery are not a rise: alone they are flat, and beside a step the step is the one named.
         #expect(verdict([50: -4 * half, 51: 4 * half]) == .flat)
-        #expect(verdict([30: 6 * half, 50: -4 * half, 51: 4 * half]) == .step(replace: 30, bytes: 3 * mib))
-        #expect(verdict([30: 5 * half, 50: -6 * half, 51: 6 * half]) == .step(replace: 30, bytes: 5 * mib / 2))
+        #expect(verdict([30: 6 * half, 50: -4 * half, 51: 4 * half]) == .step(reading:30, bytes: 3 * mib))
+        #expect(verdict([30: 5 * half, 50: -6 * half, 51: 6 * half]) == .step(reading:30, bytes: 5 * mib / 2))
         // A recovery to exactly the high adds nothing; one that ends above it adds what is above it.
-        #expect(verdict([30: -2 * half, 50: 2 * half, 70: 6 * half]) == .step(replace: 70, bytes: 3 * mib))
-        #expect(verdict([30: 6 * half, 50: -2 * half, 51: 4 * half]) == .step(replace: 30, bytes: 3 * mib))
+        #expect(verdict([30: -2 * half, 50: 2 * half, 70: 6 * half]) == .step(reading:70, bytes: 3 * mib))
+        #expect(verdict([30: 6 * half, 50: -2 * half, 51: 4 * half]) == .step(reading:30, bytes: 3 * mib))
         #expect(verdict([30: 6 * half, 50: -2 * half, 51: 4 * half + 1]) == .outside)
         // Two rises of 1.5 MiB with a dip between them are two rises, though the second reads as one jump of 2.5.
         #expect(verdict([30: 3 * half, 40: -2 * half, 50: 5 * half]) == .outside)
         // A jump after a fall counts from the high: the fall is not part of the step, and the bound of twice the
         // limit is on what is above the high.
-        #expect(verdict([30: -2 * half, 50: 7 * half]) == .step(replace: 50, bytes: 5 * mib / 2))
-        #expect(verdict([30: -2 * half, 50: 10 * half]) == .step(replace: 50, bytes: 4 * mib))
+        #expect(verdict([30: -2 * half, 50: 7 * half]) == .step(reading:50, bytes: 5 * mib / 2))
+        #expect(verdict([30: -2 * half, 50: 10 * half]) == .step(reading:50, bytes: 4 * mib))
         #expect(verdict([30: -2 * half, 50: 10 * half + 1]) == .outside)
         // A step inside a dip: what the recovery adds above the step is held to half the limit like any other rise.
-        #expect(verdict([8: -2 * half, 50: 6 * half, 100: 2 * half]) == .step(replace: 50, bytes: 2 * mib))
+        #expect(verdict([8: -2 * half, 50: 6 * half, 100: 2 * half]) == .step(reading:50, bytes: 2 * mib))
         #expect(verdict([8: -2 * half, 50: 6 * half, 100: 2 * half + 1]) == .outside)
         // A fall at replace 6 is in two of the three baseline readings, so the baseline is the lower level and
         // the same series is a step of 3 MiB above it.
-        #expect(verdict([6: -2 * half, 50: 6 * half, 100: 2 * half]) == .step(replace: 50, bytes: 3 * mib))
+        #expect(verdict([6: -2 * half, 50: 6 * half, 100: 2 * half]) == .step(reading:50, bytes: 3 * mib))
         // The high starts at the baseline: a warm-up reading above it hides no later step, and neither does the
         // reading after replace 5 when it is the one of the three that stands out.
         let warm: [UInt64] = Array(repeating: 30 * mib, count: 4) + (5...100).map { 20 * mib + ($0 >= 50 ? 3 * mib : 0) }
-        #expect(Self.replaceVerdict(warm) == .step(replace: 50, bytes: 3 * mib))
+        #expect(Self.replaceVerdict(warm) == .step(reading:50, bytes: 3 * mib))
         // The same at replace 6 and 7: the three are the baseline and none of them is a rise or a high, so one
         // that stands out neither is named as the step nor lets a later rise count from above the baseline.
         for place in 5...7 {
             let spike: [Int: Int64] = [place: 8 * half, place + 1: -8 * half]
-            #expect(verdict(spike.merging([50: 6 * half]) { $1 }) == .step(replace: 50, bytes: 3 * mib))
-            #expect(verdict(spike.merging([50: 8 * half]) { $1 }) == .step(replace: 50, bytes: 4 * mib))
+            #expect(verdict(spike.merging([50: 6 * half]) { $1 }) == .step(reading:50, bytes: 3 * mib))
+            #expect(verdict(spike.merging([50: 8 * half]) { $1 }) == .step(reading:50, bytes: 4 * mib))
             #expect(verdict(spike.merging([50: 8 * half + 1]) { $1 }) == .outside)
         }
         // One reading later the same spike is a rise like any other, and the high (the bound of the rule).
-        #expect(verdict([8: 8 * half, 9: -8 * half, 50: 6 * half]) == .step(replace: 8, bytes: 4 * mib))
+        #expect(verdict([8: 8 * half, 9: -8 * half, 50: 6 * half]) == .step(reading:8, bytes: 4 * mib))
     }
 
     @Test func `E-TEX-11 property a climb with one dip and its recovery is outside the limit`() {
@@ -733,7 +871,7 @@ import Testing
             let at = Int.random(in: 8...100, using: &generator)
             let stepped = (1...100).map { baseline + UInt64(max(0, $0 - 7)) * creep + ($0 >= at ? rise : 0) }
             let whole = 93 * creep + rise
-            #expect(Self.replaceVerdict(stepped) == (whole <= limit ? .flat : .step(replace: at, bytes: rise + creep)))
+            #expect(Self.replaceVerdict(stepped) == (whole <= limit ? .flat : .step(reading:at, bytes: rise + creep)))
             // Two rises, each over half the limit: setting one aside leaves the other.
             let first = UInt64.random(in: limit / 2 + 1...2 * limit, using: &generator)
             let second = UInt64.random(in: limit / 2 + 1...2 * limit, using: &generator)
@@ -754,6 +892,348 @@ import Testing
             wandering.swapAt(5, 6)
             #expect(Self.replaceVerdict(wandering) == verdict)
         }
+    }
+
+    // MARK: E-MEM-2, the verdict and the settle (HE-99)
+
+    /// The bytes of one cycle's four pages on the development Mac, 4 x 1,425,408: what both recorded series
+    /// stood above their neighbours by, once or twice.
+    static let recordedCyclePages: UInt64 = 5_701_632
+
+    /// The series of the red run `.build/gate/20261206-143423` (its mutation baseline), as runs of equal
+    /// readings: the reading after cycle 8 stands one cycle's pages above its neighbours, for that one reading.
+    static let recordedHighReading: [UInt64] = [
+        (33_768_264, 1), (33_833_800, 1), (33_866_568, 2), (33_899_336, 1), (33_948_488, 1), (33_981_256, 1),
+        (39_682_888, 1), (33_981_256, 5), (33_997_640, 1), (34_030_408, 6),
+    ].flatMap { Array(repeating: UInt64($0.0), count: $0.1) }
+
+    /// The series of the red run `.build/gate/20261203-101917` (HE-6-2): flat to cycle 18, then one cycle's
+    /// pages more after cycle 19 and again after cycle 20.
+    static let recordedHeldPages: [UInt64] = [
+        (34_702_128, 1), (33_375_024, 1), (34_800_432, 7), (34_816_816, 4), (34_833_200, 5), (40_534_832, 1),
+        (46_236_464, 1),
+    ].flatMap { Array(repeating: UInt64($0.0), count: $0.1) }
+
+    @Test func `E-MEM-2 the recorded red series are a single high reading and pages still held`() {
+        let pages = Self.recordedCyclePages
+        // 20261206-143423: nothing climbed. Held to cycle 1 in both directions, one reading failed the series.
+        let high = Self.recordedHighReading
+        #expect(high.count == 20 && high[7] - high[6] == pages && high[8] == high[6])
+        #expect(!Self.withinFootprintLimit(high))
+        #expect(Self.steadyState(high, rule: Self.cycleRule)?.baseline == 33_948_488 && high[19] == 34_030_408)
+        #expect(Self.cycleVerdict(high) == .flat)
+        #expect(Self.footprintReport(high, rule: Self.cycleRule) == "E-MEM-2 median of cycles 5 to 7 to cycle 20: 33948488 to 34030408, within 2% or 2 MiB")
+        // 20261203-101917: the pages of cycles 19 and 20 were still held when the footprint was read. As read,
+        // the series is outside by every rule, the step rule included: each rise is over twice the limit.
+        let held = Self.recordedHeldPages
+        #expect(held.count == 20 && held[18] - held[17] == pages && held[19] - held[18] == pages)
+        #expect(pages == 4 * 1_425_408 && pages > 2 * Self.footprintLimit(held[5]))
+        #expect(!Self.withinFootprintLimit(held))
+        #expect(Self.cycleVerdict(held) == .outside && Self.replaceVerdict(held) == .outside)
+        // Read once the device has let the pages go, the same run is flat: the cure is the settle, not the rule.
+        let settled = Array(held.prefix(18)) + [held[17], held[17]]
+        #expect(settled.count == 20 && Self.cycleVerdict(settled) == .flat)
+        // And one cycle's pages still held at the last reading alone are outside as well.
+        #expect(Self.cycleVerdict(Array(held.prefix(19)) + [held[18]]) == .outside)
+    }
+
+    @Test func `E-MEM-2 a climb of one page per cycle is outside the limit`() {
+        let mib = Self.mib
+        let verdict = { (changes: [Int: Int64]) in Self.cycleVerdict(Self.series(20 * mib, changes: changes, count: 20)) }
+        let rises = { (from: Int, each: Int64) in Dictionary(uniqueKeysWithValues: (from...20).map { ($0, each) }) }
+        // A page kept per cycle (the control's shape), from the first cycle on.
+        #expect(verdict(rises(2, 1_425_408)) == .outside)
+        // The slowest climb the limit catches and the fastest it lets through. The baseline of a climb that starts
+        // after cycle 5 is the reading after cycle 6, so 14 rises lie above it: 2_097_144 bytes and 2_097_158.
+        #expect(verdict(rises(6, 149_796)) == .flat)
+        #expect(verdict(rises(6, 149_797)) == .outside)
+        // The rule before HE-99 held 19 rises to the limit from cycle 1: 110_376 bytes per cycle passed, 110_377 not.
+        #expect(Self.withinFootprintLimit(Self.series(20 * mib, changes: rises(2, 110_376), count: 20)))
+        #expect(!Self.withinFootprintLimit(Self.series(20 * mib, changes: rises(2, 110_377), count: 20)))
+        // A climb in two lumps, each over half the limit.
+        #expect(verdict([10: Int64(3 * mib / 2), 15: Int64(3 * mib / 2)]) == .outside)
+        #expect(verdict([10: Int64(mib) + 1, 15: Int64(mib)]) == .outside && verdict([10: Int64(mib), 15: Int64(mib)]) == .flat)
+        // No step is set aside for E-MEM-2: one rise past the limit that stays is outside, where the rule of
+        // E-TEX-11 names it as the step.
+        let stepped = Self.series(20 * mib, changes: [12: Int64(3 * mib)], count: 20)
+        #expect(Self.cycleVerdict(stepped) == .outside)
+        #expect(Self.replaceVerdict(stepped) == .step(reading: 12, bytes: 3 * mib))
+    }
+
+    @Test func `E-MEM-2 a series that ends below its baseline is flat`() {
+        let mib = Self.mib
+        let verdict = { (start: UInt64, changes: [Int: Int64]) in Self.cycleVerdict(Self.series(start, changes: changes, count: 20)) }
+        // A leak is growth. A fall of the limit, of one byte more and of everything is not one.
+        #expect(verdict(24 * mib, [12: -Int64(2 * mib)]) == .flat)
+        #expect(verdict(24 * mib, [12: -Int64(2 * mib) - 1]) == .flat)
+        #expect(verdict(24 * mib, [20: -Int64(24 * mib)]) == .flat)
+        #expect(verdict(500 * mib, [12: -Int64(10 * mib) - 1]) == .flat && verdict(500 * mib, [8: -Int64(499 * mib)]) == .flat)
+        // Whatever rose on the way, one cycle's pages for one reading included: the end is what is compared.
+        #expect(verdict(24 * mib, [10: Int64(3 * mib), 12: -Int64(6 * mib)]) == .flat)
+        #expect(verdict(24 * mib, [8: Int64(Self.recordedCyclePages), 9: -Int64(Self.recordedCyclePages)]) == .flat)
+        #expect(verdict(24 * mib, [19: Int64(30 * mib), 20: -Int64(30 * mib) - 1]) == .flat)
+    }
+
+    @Test func `E-MEM-2 the boundaries of the verdict`() {
+        let mib = Self.mib
+        let verdict = { (start: UInt64, changes: [Int: Int64]) in Self.cycleVerdict(Self.series(start, changes: changes, count: 20)) }
+        // Exactly the limit above the baseline is flat; one byte more is outside.
+        #expect(verdict(20 * mib, [12: Int64(2 * mib)]) == .flat)
+        #expect(verdict(20 * mib, [12: Int64(2 * mib) + 1]) == .outside)
+        // Above 100 MiB the limit is 2% of the baseline: 2 MiB + 1 at 100 MiB + 50, 10 MiB at 500 MiB.
+        #expect(verdict(100 * mib + 50, [12: Int64(2 * mib) + 1]) == .flat && verdict(100 * mib + 50, [12: Int64(2 * mib) + 2]) == .outside)
+        #expect(verdict(500 * mib, [12: Int64(10 * mib)]) == .flat && verdict(500 * mib, [12: Int64(10 * mib) + 1]) == .outside)
+        // A rise up to cycle 6 is in two of the three baseline readings and so in the baseline: warm-up. From
+        // cycle 7 on it is above the baseline, in the last reading too.
+        #expect(verdict(20 * mib, [2: Int64(3 * mib)]) == .flat && verdict(20 * mib, [5: Int64(3 * mib)]) == .flat)
+        #expect(verdict(20 * mib, [6: Int64(3 * mib)]) == .flat)
+        #expect(verdict(20 * mib, [7: Int64(3 * mib)]) == .outside && verdict(20 * mib, [8: Int64(3 * mib)]) == .outside)
+        #expect(verdict(20 * mib, [20: Int64(2 * mib)]) == .flat && verdict(20 * mib, [20: Int64(2 * mib) + 1]) == .outside)
+        // One reading of the three that stands out, above or below, is not the baseline and is not held against the end.
+        for place in 5...7 {
+            for height in [1, Int64(2 * mib) + 1, Int64(Self.recordedCyclePages)] as [Int64] {
+                #expect(verdict(20 * mib, [place: height, place + 1: -height]) == .flat)
+                #expect(verdict(20 * mib, [place: -height, place + 1: height]) == .flat)
+                #expect(verdict(20 * mib, [place: height, place + 1: -height, 12: Int64(2 * mib) + 1]) == .outside)
+            }
+        }
+        // Fewer than seven readings give no verdict; exactly seven compare the median with reading 7.
+        #expect(Self.cycleVerdict([]) == nil && Self.cycleVerdict([1, 2, 3, 4]) == nil)
+        #expect(Self.cycleVerdict([1, 2, 3, 4, 9]) == nil && Self.cycleVerdict([1, 2, 3, 4, 9, 9]) == nil)
+        #expect(Self.cycleVerdict([1, 2, 3, 4, 9, 9, 9]) == .flat)
+        #expect(Self.cycleVerdict([0, 0, 0, 0, 0, 0, 2 * mib]) == .flat && Self.cycleVerdict([0, 0, 0, 0, 0, 0, 2 * mib + 1]) == .outside)
+        // Readings at the top of the range are judged, not trapped on.
+        #expect(Self.cycleVerdict([0, 0, 0, 0, 0, 0, 0, .max]) == .outside)
+        #expect(Self.cycleVerdict([.max, .max, .max, .max, .max, .max, .max, 0]) == .flat)
+        #expect(Self.cycleVerdict([0, 0, 0, 0, .max - 1, .max - 1, .max - 1, .max]) == .flat)
+        #expect(Self.cycleVerdict([0, 0, 0, 0, 0, .max, 0, .max]) == .outside)
+    }
+
+    @Test func `E-MEM-2 the shared verdict takes its warm-up and window from the rule`() {
+        let mib = Self.mib
+        let rule = { (warmup: Int, window: Int, step: Bool) in
+            FootprintRule(id: "E-MEM-2", unit: "lap", warmup: warmup, baselineReadings: window, step: step)
+        }
+        // The two rules in use differ in the step alone.
+        #expect(Self.cycleRule == FootprintRule(id: "E-MEM-2", unit: "cycle", warmup: 5, baselineReadings: 3, step: false))
+        #expect(Self.replaceRule == FootprintRule(id: "E-TEX-11", unit: "replace", warmup: 5, baselineReadings: 3, step: true))
+        // No warm-up and one reading: the first reading is the baseline, and a series of one is flat.
+        let first = rule(1, 1, false)
+        #expect(Self.steadyState([5, 9], rule: first)?.baseline == 5 && Self.steadyState([5, 9], rule: first)?.last == 9)
+        #expect(Self.footprintVerdict([5], rule: first) == .flat && Self.footprintVerdict([], rule: first) == nil)
+        #expect(Self.footprintVerdict([0, 2 * mib], rule: first) == .flat)
+        #expect(Self.footprintVerdict([0, 2 * mib + 1], rule: first) == .outside)
+        #expect(Self.footprintVerdict([0, 2 * mib + 1], rule: rule(1, 1, true)) == .step(reading: 2, bytes: 2 * mib + 1))
+        // Another warm-up and window: readings 2 to 4 are the baseline, reading 5 the first that can be a step.
+        #expect(Self.steadyState([9, 1, 3, 2, 7], rule: rule(2, 3, true))?.baseline == 2)
+        #expect(Self.footprintVerdict([9, 1, 3, 2], rule: rule(2, 3, true)) == .flat && Self.footprintVerdict([9, 1, 3], rule: rule(2, 3, true)) == nil)
+        #expect(Self.footprintVerdict([9 * mib, 0, 0, 3 * mib, 0], rule: rule(2, 3, true)) == .flat)
+        #expect(Self.footprintVerdict([0, 0, 0, 0, 3 * mib], rule: rule(2, 3, true)) == .step(reading: 5, bytes: 3 * mib))
+        #expect(Self.footprintVerdict([0, 0, 0, 0, 3 * mib], rule: rule(2, 3, false)) == .outside)
+        // Of an even number of baseline readings the upper of the middle two is the baseline.
+        #expect(Self.steadyState([1, 3, 9], rule: rule(1, 2, false))?.baseline == 3 && Self.steadyState([3, 1, 9], rule: rule(1, 2, false))?.baseline == 3)
+        // A rule that names no warm-up reading or no baseline reading gives no verdict, and does not trap.
+        for broken in [rule(0, 3, true), rule(-1, 3, true), rule(5, 0, true), rule(5, -1, true), rule(.min, .min, false)] {
+            #expect(Self.steadyState(Self.series(20 * mib), rule: broken) == nil)
+            #expect(Self.footprintVerdict(Self.series(20 * mib), rule: broken) == nil && Self.footprintReport(Self.series(20 * mib), rule: broken) == nil)
+        }
+        // A warm-up past the series: no verdict.
+        #expect(Self.footprintVerdict([1, 2, 3], rule: rule(4, 1, false)) == nil && Self.footprintVerdict([1, 2, 3], rule: rule(3, 1, false)) == .flat)
+        // The report names the rule's id, its unit and its window.
+        #expect(Self.footprintReport([9, 4, 4, 4, 4], rule: rule(2, 3, true)) == "E-MEM-2 median of laps 2 to 4 to lap 5: 4 to 4, within 2% or 2 MiB")
+        #expect(
+            Self.footprintReport([0, 0, 0, 0, 3 * mib], rule: rule(2, 3, true))
+                == "E-MEM-2 median of laps 2 to 4 to lap 5: 0 to 3145728, within 2% or 2 MiB beside one step of 3145728 at lap 5")
+        #expect(Self.footprintReport([0, 0, 0, 0, 3 * mib], rule: rule(2, 3, false)) == "E-MEM-2 median of laps 2 to 4 to lap 5: 0 to 3145728, outside 2% or 2 MiB")
+    }
+
+    @Test func `E-MEM-2 property the cycle verdict is the replace verdict without its step`() {
+        let mib = Self.mib
+        var generator = SplitMix64(seed: 0x4845_0099)
+        var steps = 0
+        for _ in 0..<1000 {
+            let baseline = UInt64.random(in: 8 * mib...600 * mib, using: &generator)
+            let limit = Self.footprintLimit(baseline)
+            let count = Int.random(in: 7...30, using: &generator)
+            var wandering = (1...count).map { _ in UInt64.random(in: baseline - 3 * limit...baseline + 3 * limit, using: &generator) }
+            wandering[4] = baseline
+            wandering[6] = baseline
+            let cycle = Self.cycleVerdict(wandering)
+            // Flat exactly when the last reading is at most the limit above the baseline, whatever lies between.
+            #expect((cycle == .flat) == (wandering[count - 1] <= baseline + limit))
+            #expect(cycle == .flat || cycle == .outside)
+            if case .step? = Self.replaceVerdict(wandering) {
+                #expect(cycle == .outside)
+            } else {
+                #expect(cycle == Self.replaceVerdict(wandering))
+            }
+            // One rise past the limit on a flat series is the step of E-TEX-11 and outside for E-MEM-2.
+            let rise = UInt64.random(in: limit + 1...2 * limit, using: &generator)
+            let at = Int.random(in: 8...20, using: &generator)
+            let stepped = (1...20).map { baseline + ($0 >= at ? rise : 0) }
+            #expect(Self.replaceVerdict(stepped) == .step(reading: at, bytes: rise) && Self.cycleVerdict(stepped) == .outside)
+            steps += Self.replaceVerdict(stepped) == .step(reading: at, bytes: rise) ? 1 : 0
+            // And the same series ending at or below its baseline is flat.
+            #expect(Self.cycleVerdict(stepped + [UInt64.random(in: 0...baseline, using: &generator)]) == .flat)
+        }
+        #expect(steps == 1000)
+    }
+
+    @Test func `E-MEM-2 property a verdict depends on the readings from the warm-up on`() {
+        let mib = Self.mib
+        var generator = SplitMix64(seed: 0x4845_9901)
+        var seen = Set<String>()
+        for _ in 0..<1000 {
+            let warmup = Int.random(in: 1...8, using: &generator)
+            let window = Int.random(in: 1...5, using: &generator)
+            let step = Bool.random(using: &generator)
+            let rule = FootprintRule(id: "E-MEM-2", unit: "cycle", warmup: warmup, baselineReadings: window, step: step)
+            let base = UInt64.random(in: 8 * mib...600 * mib, using: &generator)
+            let limit = Self.footprintLimit(base)
+            // The baseline readings lie close together and the rest wander up to three limits above them.
+            let from = (0..<window).map { _ in UInt64.random(in: base...base + limit / 8, using: &generator) }
+            let rest = (0..<Int.random(in: 0...12, using: &generator)).map { _ in UInt64.random(in: base - limit...base + 3 * limit, using: &generator) }
+            let before = { (generator: inout SplitMix64) in (1..<warmup).map { _ in UInt64.random(in: 0...2 * base, using: &generator) } }
+            let verdict = Self.footprintVerdict(before(&generator) + from + rest, rule: rule)
+            // Other readings before the warm-up: the same verdict.
+            #expect(Self.footprintVerdict(before(&generator) + from + rest, rule: rule) == verdict)
+            // Without them, under the same rule with no warm-up: the same verdict, its step counted from there.
+            let bare = FootprintRule(id: "E-MEM-2", unit: "cycle", warmup: 1, baselineReadings: window, step: step)
+            switch Self.footprintVerdict(from + rest, rule: bare) {
+            case .step(let reading, let bytes)?: #expect(verdict == .step(reading: reading + warmup - 1, bytes: bytes))
+            case let other: #expect(verdict == other)
+            }
+            // One reading short of the baseline: no verdict.
+            #expect(Self.footprintVerdict(before(&generator) + from.dropLast(), rule: rule) == nil)
+            switch verdict {
+            case .flat?: seen.insert("flat")
+            case .step?: seen.insert("step")
+            case .outside?: seen.insert("outside")
+            case nil: seen.insert("none")
+            }
+        }
+        // The generator reaches every verdict, so the comparisons above are not of one case with itself.
+        #expect(seen == ["flat", "step", "outside"])
+    }
+
+    @Test func `E-MEM-2 the report names the baseline, the last reading and the verdict, or the cycle that did not settle`() {
+        let mib = Self.mib
+        let flat = CycleRun(footprints: Self.series(20 * mib, count: 20), allocated: Array(repeating: 2_146_304, count: 20), pageBytes: 5_701_632)
+        #expect(
+            Self.cycleReport(flat)
+                == "E-MEM-2 phys_footprint after each unload: \(flat.footprints)\n"
+                + "E-MEM-2 currentAllocatedSize at each reading: \(flat.allocated), 5701632 bytes of pages per cycle\n"
+                + "E-MEM-2 median of cycles 5 to 7 to cycle 20: 20971520 to 20971520, within 2% or 2 MiB")
+        let short = CycleRun(footprints: [1, 2, 3, 4, 9, 9, 8], allocated: [7, 7, 7, 7, 7, 7, 6], pageBytes: 40)
+        #expect(
+            Self.cycleReport(short)
+                == "E-MEM-2 phys_footprint after each unload: [1, 2, 3, 4, 9, 9, 8]\n"
+                + "E-MEM-2 currentAllocatedSize at each reading: [7, 7, 7, 7, 7, 7, 6], 40 bytes of pages per cycle\n"
+                + "E-MEM-2 median of cycles 5 to 7 to cycle 7: 9 to 8, within 2% or 2 MiB")
+        // What the GPU test looks for is in the passing line only.
+        let held = Self.cycleReport(CycleRun(footprints: Self.recordedHeldPages, allocated: [], pageBytes: 0))
+        #expect(held?.hasSuffix("\nE-MEM-2 median of cycles 5 to 7 to cycle 20: 34800432 to 46236464, outside 2% or 2 MiB") == true)
+        #expect(held?.contains(" within 2% or 2 MiB") == false)
+        // A cycle that did not settle ends the series: its line names the cycle and the two figures, whatever was
+        // read before it, and there is no verdict.
+        let unsettled = Unsettled(cycle: 3, allocated: 4_997_120, target: 3_571_712, yields: 10_000)
+        let stopped = Self.cycleReport(CycleRun(footprints: [1, 2], allocated: [7, 7], pageBytes: 40, unsettled: unsettled))
+        #expect(
+            stopped
+                == "E-MEM-2 phys_footprint after each unload: [1, 2]\n"
+                + "E-MEM-2 currentAllocatedSize at each reading: [7, 7], 40 bytes of pages per cycle\n"
+                + "E-MEM-2 unsettled after cycle 3: currentAllocatedSize 4997120 after 10000 yields, 3571712 with the cycle's pages gone")
+        #expect(stopped?.contains(" within 2% or 2 MiB") == false)
+        var late = flat
+        late.unsettled = Unsettled(cycle: 20, allocated: 2, target: 1, yields: 0)
+        #expect(Self.cycleReport(late)?.contains(" within 2% or 2 MiB") == false)
+        #expect(Self.cycleReport(late)?.hasSuffix("E-MEM-2 unsettled after cycle 20: currentAllocatedSize 2 after 0 yields, 1 with the cycle's pages gone") == true)
+        // A settled run with fewer readings than the baseline needs has no line.
+        #expect(Self.cycleReport(CycleRun()) == nil && Self.cycleReport(CycleRun(footprints: [1, 2, 3, 4, 5, 6], allocated: [], pageBytes: 0)) == nil)
+    }
+
+    /// `settle` over a script of figures, the last of them repeated: what it found, and how often it read and paused.
+    static func settling(_ figures: [Int], to target: Int, bound: Int) async -> (found: Settle, reads: Int, pauses: Int) {
+        var reads = 0
+        var pauses = 0
+        let found = await settle(
+            to: target, bound: bound,
+            allocated: {
+                reads += 1
+                return figures[min(reads, figures.count) - 1]
+            },
+            yield: { pauses += 1 })
+        return (found, reads, pauses)
+    }
+
+    @Test func `E-MEM-2 settling reads until the device is at the target, a bounded number of times`() async {
+        // At the target at once, or below it: one read, no yield.
+        var result = await Self.settling([5], to: 5, bound: 10)
+        #expect(result.found == Settle(allocated: 5, yields: 0, settled: true) && result.reads == 1 && result.pauses == 0)
+        result = await Self.settling([4], to: 5, bound: 10)
+        #expect(result.found == Settle(allocated: 4, yields: 0, settled: true) && result.reads == 1)
+        // One byte above it is not settled: the bound runs out, and the figure reported is the last one read.
+        result = await Self.settling([6], to: 5, bound: 3)
+        #expect(result.found == Settle(allocated: 6, yields: 3, settled: false) && result.reads == 4 && result.pauses == 3)
+        result = await Self.settling([9, 8, 7, 6], to: 5, bound: 3)
+        #expect(result.found == Settle(allocated: 6, yields: 3, settled: false) && result.reads == 4)
+        // The figure comes down after two yields: one yield between two reads, and none after the last.
+        result = await Self.settling([9, 9, 5], to: 5, bound: 10)
+        #expect(result.found == Settle(allocated: 5, yields: 2, settled: true) && result.reads == 3 && result.pauses == 2)
+        result = await Self.settling([9, 4], to: 5, bound: 10)
+        #expect(result.found == Settle(allocated: 4, yields: 1, settled: true) && result.reads == 2)
+        // Down exactly at the bound is settled; one yield fewer is not.
+        result = await Self.settling([9, 9, 5], to: 5, bound: 2)
+        #expect(result.found == Settle(allocated: 5, yields: 2, settled: true))
+        result = await Self.settling([9, 9, 5], to: 5, bound: 1)
+        #expect(result.found == Settle(allocated: 9, yields: 1, settled: false) && result.reads == 2)
+        // No bound, or one below zero: one read, no yield, and the figure decides (the control that reads at once).
+        result = await Self.settling([9, 5], to: 5, bound: 0)
+        #expect(result.found == Settle(allocated: 9, yields: 0, settled: false) && result.reads == 1 && result.pauses == 0)
+        result = await Self.settling([5], to: 5, bound: 0)
+        #expect(result.found == Settle(allocated: 5, yields: 0, settled: true))
+        result = await Self.settling([9, 5], to: 5, bound: -1)
+        #expect(result.found == Settle(allocated: 9, yields: 0, settled: false) && result.reads == 1)
+        // A target nothing reaches, and the ends of the range.
+        result = await Self.settling([0], to: -1, bound: 2)
+        #expect(result.found == Settle(allocated: 0, yields: 2, settled: false))
+        result = await Self.settling([.max, .min], to: .min, bound: 1)
+        #expect(result.found == Settle(allocated: .min, yields: 1, settled: true))
+        result = await Self.settling([.max], to: .max, bound: 1)
+        #expect(result.found == Settle(allocated: .max, yields: 0, settled: true))
+        // The bound E-MEM-2 waits for.
+        #expect(Self.settleBound == 10_000)
+    }
+
+    @Test func `E-MEM-2 property settling yields exactly as often as the figure is above the target`() async {
+        var generator = SplitMix64(seed: 0x4845_9902)
+        for _ in 0..<1000 {
+            let target = Int.random(in: 0...1 << 30, using: &generator)
+            let above = Int.random(in: 0...12, using: &generator)
+            let bound = Int.random(in: 0...12, using: &generator)
+            let end = target - Int.random(in: 0...4096, using: &generator)
+            let figures = (0..<above).map { _ in target + Int.random(in: 1...1 << 24, using: &generator) } + [end]
+            let result = await Self.settling(figures, to: target, bound: bound)
+            #expect(result.found.yields == min(above, bound) && result.found.settled == (above <= bound))
+            #expect(result.found.allocated == figures[min(above, bound)])
+            #expect(result.reads == result.found.yields + 1 && result.pauses == result.found.yields)
+        }
+    }
+
+    @Test func `E-MEM-2 the settle target is the figure before the loads, and in cycle 1 the peak less the pages`() {
+        // The figures of the development Mac (`.build/gate/20261208-201736`): cycle 1 starts at 393_216 and ends
+        // with the idle staging buffer and the renderer's buffers made; every later cycle returns to where it began.
+        #expect(Self.settleTarget(cycle: 1, before: 393_216, peak: 7_847_936, pageBytes: 5_701_632) == 2_146_304)
+        #expect(Self.settleTarget(cycle: 2, before: 2_146_304, peak: 7_847_936, pageBytes: 5_701_632) == 2_146_304)
+        // From cycle 2 on the peak and the pages do not enter it, and in cycle 1 the figure before does not.
+        #expect(Self.settleTarget(cycle: 2, before: 7, peak: 100, pageBytes: 40) == 7)
+        #expect(Self.settleTarget(cycle: 20, before: 7, peak: 0, pageBytes: 0) == 7)
+        #expect(Self.settleTarget(cycle: 1, before: 7, peak: 100, pageBytes: 40) == 60)
+        #expect(Self.settleTarget(cycle: 1, before: 7, peak: 100, pageBytes: 0) == 100)
+        // Pages the device does not count (a figure below their bytes) give a target nothing reaches: unsettled.
+        #expect(Self.settleTarget(cycle: 1, before: 7, peak: 0, pageBytes: 40) == -40)
+        // Only the first cycle is the exception.
+        #expect(Self.settleTarget(cycle: 0, before: 7, peak: 100, pageBytes: 40) == 7)
     }
 
     @Test func `E-MEM-2 the footprint limit is 2 percent or 2 MiB, whichever is larger`() {
