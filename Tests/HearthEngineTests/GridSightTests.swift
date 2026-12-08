@@ -95,14 +95,19 @@ import Testing
 
     // MARK: E-SIGHT-1, the oracle
 
-    @Test func `E-SIGHT-1 isClear equals the rational oracle on every pair of 200 seeded maps`() throws {
-        let maps = try Self.oracleMaps(200)
+    /// The 200 maps in eight parts of 25, each a case of its own so that they run side by side: one pass over
+    /// all of them was the longest test of the suite.
+    @Test(arguments: 0..<8)
+    func `E-SIGHT-1 isClear equals the rational oracle on every pair of 200 seeded maps`(part: Int) throws {
+        let all = try Self.oracleMaps(200)
+        #expect(all.count == 200)
+        let maps = Array(all[part * 25..<(part + 1) * 25])
         #expect(Set(maps.map { $0.rule.subdivisions }) == [1, 2, 4])
         let result = try Self.compare(maps) { rule, a, b, map in try rule.isClear(from: a, to: b, on: map) }
-        #expect(result.pairs == 200 * 144 * 144)
+        #expect(result.pairs == 25 * 144 * 144)
         #expect(result.different == 0)
         // Both answers occur: more lines are clear than the cells that see themselves, and many are blocked.
-        #expect(result.clear > 2 * 200 * 144)
+        #expect(result.clear > 2 * 25 * 144)
         #expect(result.pairs - result.clear > result.pairs / 10)
     }
 
