@@ -95,6 +95,86 @@ import Testing
         #expect(try Repo.lintTree().filter { $0.contains("[clock]") || $0.contains("[sleep]") } == [])
     }
 
+    // MARK: E-GATE-6, the lint half: where a test reads the machine's clock
+
+    static let clockRead = "let clock = Continuous" + "Clock()"
+    static let clockMarker = "lint:allow " + "clock"
+    static let probeMarker = "lint:allow " + "time-probe"
+    static let markedRead = "\(clockRead)  // \(clockMarker) - a PERF time probe"
+
+    @Test func `E-GATE-6 the time-probe lint fails on a marked clock read in a test outside the helper`() throws {
+        let hits = try Repo.lint(fixture: "time-probe", [
+            "Tests/EngineTests/T.swift": [Self.markedRead],
+            // The helper's own read, and a marked read that is no test's.
+            "Tests/EngineTests/Support/TimeProbe.swift": [Self.markedRead],
+            "Sources/Engine/A.swift": [Self.markedRead],
+        ])
+        #expect(hits == ["Tests/EngineTests/T.swift:1: [time-probe]"])
+    }
+
+    @Test func `E-GATE-6 a probe put back to the mean of one region fails the time-probe lint`() throws {
+        // The form the probes had before HE-140, as it stood in a test file.
+        let hits = try Repo.lint(fixture: "time-probe-mean", [
+            "Tests/EngineTests/T.swift": [
+                "func time() throws -> Double {",
+                "    " + Self.markedRead,
+                "    let elapsed = try clock.measure { for _ in 0..<10 { _ = try sort() } }",
+                "    return milliseconds(elapsed) / 10",
+                "}",
+                "print(\"PERF sort.time_300_boxes \\(try time()) ms time\")",
+            ]
+        ])
+        #expect(hits == ["Tests/EngineTests/T.swift:2: [time-probe]"])
+    }
+
+    @Test func `E-GATE-6 the time-probe lint reads the markers of the line and of the line above only`() throws {
+        let hits = try Repo.lint(fixture: "time-probe-edge", [
+            "Tests/EngineTests/T.swift": [
+                // 1, 2: another form, saying why, the rule's marker on the line above.
+                "// \(Self.probeMarker) - a least per frame, not one number", Self.markedRead,
+                // 3, 4: the two markers the other way round.
+                "// \(Self.clockMarker) - a PERF time probe", "\(Self.clockRead)  // \(Self.probeMarker) - a ratio of two leasts",
+                "let between = 1",
+                // 6, 7: the rule's marker without a reason.
+                "// \(Self.probeMarker)", Self.markedRead,
+                "let apart = 1",
+                // 9, 10, 11: a marker two lines above is none.
+                "// \(Self.probeMarker) - too far above", "let other = 1", Self.markedRead,
+                "let after = 1",
+                // 13: a read with no marker is the clock rule's alone, and so is one whose marker has no reason (15).
+                Self.clockRead, "let again = 1", "\(Self.clockRead)  // \(Self.clockMarker)",
+                "let last = 1",
+                // 17: a read in a comment is none.
+                "// \(Self.markedRead)",
+            ],
+            // Only the helper's file under a Support folder is the helper.
+            "Tests/EngineTests/TimeProbe.swift": [Self.markedRead],
+            "Tests/EngineTests/Support/Other.swift": [Self.markedRead],
+        ])
+        #expect(hits == [
+            "Tests/EngineTests/Support/Other.swift:1: [time-probe]",
+            "Tests/EngineTests/T.swift:7: [time-probe]", "Tests/EngineTests/T.swift:11: [time-probe]",
+            "Tests/EngineTests/T.swift:13: [clock]", "Tests/EngineTests/T.swift:15: [clock]",
+            "Tests/EngineTests/TimeProbe.swift:1: [time-probe]",
+        ])
+    }
+
+    @Test func `E-GATE-6 the tree's tests read the clock in the helper, but for the two that say why`() throws {
+        #expect(try Repo.lintTree().filter { $0.contains("[time-probe]") } == [])
+        var reads = [String]()
+        var marked = [String]()
+        for path in Repo.sourceFiles() where path.hasPrefix("Tests/") && path.hasSuffix(".swift") {
+            let lines = try Repo.read(path).components(separatedBy: "\n")
+            reads += lines.filter { $0.contains(Self.clockMarker) }.map { _ in path }
+            marked += lines.filter { $0.contains(Self.probeMarker) }.map { _ in path }
+        }
+        // Not one number each: a least per frame of the pinned trace, and a ratio of two leasts.
+        let others = ["Tests/HearthEngineTests/BoxSortTraceTests.swift", "Tests/HearthEngineTests/LoopTests.swift"]
+        #expect(marked == others)
+        // Every clock read a test makes: those two, and the helper's one.
+        #expect(reads == others + ["Tests/HearthEngineTests/Support/TimeProbe.swift"])
+    }
+
     // MARK: E-CORPUS-2
 
     @Test func `E-CORPUS-2 the manifest lint finds a reader of each kit manifest`() throws {

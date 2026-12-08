@@ -163,6 +163,7 @@ import Testing
         // The time of each frame's sort, the frames in order through one cache as the frame loop sorts them:
         // the least of five passes per frame, so that a pause of the machine is not a frame's cost.
         var times = [Double](repeating: .infinity, count: frames.count)
+        // lint:allow time-probe - a least per frame of the 90, the passes through one cache each: not one number
         let clock = ContinuousClock()  // lint:allow clock - a PERF time probe: printed for the perf step, never asserted
         for _ in 0..<5 {
             let cache = BoxSort.Cache()
@@ -170,7 +171,7 @@ import Testing
                 let start = clock.now
                 _ = try SpriteOrder.sorted(of: frame.sprites, projection: grid, cache: cache)
                 let elapsed = clock.now - start
-                times[index] = min(times[index], Double(elapsed.components.seconds) * 1000 + Double(elapsed.components.attoseconds) / 1e15)
+                times[index] = min(times[index], TimeProbe.milliseconds(of: elapsed))
             }
         }
         let p50 = try #require(Self.percentile(50, of: times))

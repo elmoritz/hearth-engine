@@ -7,7 +7,9 @@
 
 A deliberate exception carries a marker on the same line or the line above:
     // lint:allow <rule> - <why>
-The reviewer reads every new marker; a marker without a reason is a finding.
+The reviewer reads every new marker; a marker without a reason is a finding. A line carries one marker; a line that
+needs two (a clock read in a test outside the probes' helper: `clock` and `time-probe`) has the second on the line
+above.
 
 A ticket whose S-kind catalogue id calls for a new lint adds a rule here, with a self-test case.
 """
@@ -101,6 +103,15 @@ PASS_LOOP_PATHS = re.compile(r"^Tests/.*\.swift$")
 PASS_LOOP_MESSAGE = "bothPassLayouts iterated with no pass count asserted; the body names renderPasses"
 # How far below its `arguments:` line a parameterized test's `func` is looked for (the rest of the attribute).
 PASS_ARGUMENTS_REACH = 4
+# time-probe (E-GATE-6): the other side of a `clock` marker in a test. A test that reads the machine's clock does it
+# to time a PERF probe, and a time probe of one number reads it in the probes' helper alone. So a clock read the
+# `clock` marker lets through, in a Swift file under `Tests/` that is not the helper, is a hit unless the line or
+# the line above also carries this rule's marker (one marker a line, so the two stand on two lines). The rule reads
+# the marker, not the arithmetic: what a marked probe does with its readings is the reviewer's to read.
+TIME_PROBE_PATHS = re.compile(r"^Tests/.*\.swift$")
+TIME_PROBE_HOME = re.compile(r"^Tests/.*/Support/TimeProbe\.swift$")
+TIME_PROBE_MESSAGE = ("a clock read in a test outside Support/TimeProbe.swift; a time probe prints the least of N "
+                      "passes through TimeProbe.milliseconds")
 EMOJI = re.compile("[%s-%s%s-%s%s%s%s]" % tuple(chr(c) for c in (0x1F000, 0x1FAFF, 0x2600, 0x27BF, 0x2B50, 0x2B55, 0xFE0F)))
 EMOJI_PATHS = re.compile(r"\.(swift|metal|h|md|py|sh|json|yml|yaml|txt)$|^scripts/[^/.]+$|^Package\.swift$")
 ALLOW = re.compile(r"lint:allow\s+([a-z0-9-]+)\s*(?:-\s*(\S.*))?")
@@ -168,6 +179,7 @@ def lint(root, paths=None):
         full = os.path.join(root, rel)
         rules = [r for r in RULES if re.search(r[2], rel) and not (r[3] and re.search(r[3], rel))]
         loops = bool(PASS_LOOP_PATHS.search(rel))
+        probes = bool(TIME_PROBE_PATHS.search(rel)) and not TIME_PROBE_HOME.search(rel)
         emoji = bool(EMOJI_PATHS.search(rel)) or bool(EMOJI.search(rel))
         if not rules and not emoji:
             continue
@@ -204,6 +216,11 @@ def lint(root, paths=None):
                     if rule in allowed:
                         if not allowed[rule]:
                             hits.append((rel, n, rule, "lint:allow without a reason"))
+                        elif rule == "clock" and probes:
+                            if "time-probe" not in allowed:
+                                hits.append((rel, n, "time-probe", TIME_PROBE_MESSAGE))
+                            elif not allowed["time-probe"]:
+                                hits.append((rel, n, "time-probe", "lint:allow without a reason"))
                         continue
                     hits.append((rel, n, rule, message))
             if loops and iterates_unheld(lines, n, code):
@@ -386,6 +403,30 @@ def self_test():
             ("@Test(arguments: bothPassLayouts)", ["pass-count"]),
         ],
         "Sources/Engine/P.swift": [("for restrictions in [GPURestrictions.none, .floor] {}", [])],
+        "Tests/EngineTests/R.swift": [
+            ("let a = ContinuousClock()", ["clock"]),
+            ("let b = ContinuousClock() // lint:allow clock", ["clock"]),
+            ("let z = 1", []),
+            ("let c = ContinuousClock() // lint:allow clock - a PERF time probe", ["time-probe"]),
+            ("// lint:allow time-probe - a least per frame, not one number", []),
+            ("let d = ContinuousClock() // lint:allow clock - a PERF time probe", []),
+            ("let e = d.now", []),
+            ("// lint:allow time-probe", []),
+            ("let f = ContinuousClock() // lint:allow clock - a PERF time probe", ["time-probe"]),
+            ("// lint:allow clock - a PERF time probe", []),
+            ("let g = ContinuousClock() // lint:allow time-probe - a ratio of two leasts", []),
+            ("// lint:allow clock - a PERF time probe", []),
+            ("let h = ContinuousClock()", ["time-probe"]),
+            ("// ContinuousClock() // lint:allow clock - in a comment", []),
+        ],
+        "Tests/EngineTests/Support/TimeProbe.swift": [
+            ("let bare = ContinuousClock()", ["clock"]),
+            ("let clock = ContinuousClock() // lint:allow clock - the one read of the probes", []),
+        ],
+        "Tests/EngineTests/TimeProbe.swift": [
+            ("let clock = ContinuousClock() // lint:allow clock - a PERF time probe", ["time-probe"]),
+        ],
+        "Sources/Engine/T.swift": [("let clock = ContinuousClock() // lint:allow clock - a stopwatch", [])],
         "Package.swift": [(".package(url: \"x\", from: \"1.0.0\"),", ["deps"])],
         "docs/x.md": [("fine", []), ("party \U0001F389", ["emoji"])],
     }
@@ -415,6 +456,8 @@ def main():
     if "--rules" in args:
         for rule, enforces, paths, exempt, _, message in RULES:
             print("%-14s %-12s %s%s: %s" % (rule, enforces, paths, " except " + exempt if exempt else "", message))
+        print("%-14s %-12s %s except %s: %s" % ("time-probe", "E-GATE-6", TIME_PROBE_PATHS.pattern,
+                                                TIME_PROBE_HOME.pattern, TIME_PROBE_MESSAGE))
         print("%-14s %-12s %s" % ("emoji", "CLAUDE.md", "no emojis in code, docs or filenames"))
         return
     root = args[args.index("--root") + 1] if "--root" in args else ROOT

@@ -162,6 +162,7 @@ import Testing
             for _ in 0..<5 {
                 let rig = LoopRig()
                 rig.loop.interacting = true
+                // lint:allow time-probe - the least of five regions, a rig built outside each: a ratio of two
                 let clock = ContinuousClock()  // lint:allow clock - a PERF time probe: printed for the perf step, never asserted
                 let elapsed = clock.measure {
                     for _ in 0..<1000 {

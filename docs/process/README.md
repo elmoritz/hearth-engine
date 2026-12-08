@@ -81,7 +81,10 @@ The catalogue says what must be true. These rules say what a test has to look li
     gets a `PERF` count probe (`scripts/perf.py`), so the next ticket cannot raise it unnoticed. A `time` probe
     of one number prints the least of several separately timed passes through `TimeProbe.milliseconds`
     (`Tests/HearthEngineTests/Support/TimeProbe.swift`; E-GATE-6, HE-140), never the mean of one timed region,
-    which carries whatever ran beside it. The perf log holds each run's value of every time probe (`samples:`).
+    which carries whatever ran beside it. A clock read in any other test file fails the lint: the rule `clock`
+    without a marker, the rule `time-probe` with `lint:allow clock`. A probe that is not one number (a least per frame, a ratio of two leasts)
+    carries `// lint:allow time-probe - <why>` on the line above its read, and E-GATE-6's tree test lists the
+    files that do. The perf log holds each run's value of every time probe (`samples:`).
 11. **A bug found in review gets a regression test** named for the id it violated.
 12. **Both pass layouts through the one list** (E-PASS-5, HE-104). A GPU test that runs on the single pass and on
     the two-pass fallback iterates `bothPassLayouts` (`Tests/HearthEngineTests/Support/GPU.swift`) and asserts
