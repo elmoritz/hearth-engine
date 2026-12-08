@@ -189,6 +189,20 @@ struct TimeProbeTests {
         #expect(explicit.runsAtFirstReading == 0 && explicit.runs == 3)
     }
 
+    @Test func `E-GATE-6 a duration reads in milliseconds, whole seconds and the part of one`() {
+        // Constructed durations, no clock: 2 s and half a millisecond.
+        #expect(TimeProbe.milliseconds(of: Duration(secondsComponent: 2, attosecondsComponent: 500_000_000_000_000)) == 2000.5)
+        #expect(TimeProbe.milliseconds(of: .zero) == 0)
+        #expect(TimeProbe.milliseconds(of: .seconds(3)) == 3000)
+        #expect(TimeProbe.milliseconds(of: .milliseconds(1)) == 1)
+        #expect(TimeProbe.milliseconds(of: .microseconds(250)) == 0.25)
+        // One second less one attosecond is not a second, and reads as 1000 ms at a Double's precision.
+        #expect(TimeProbe.milliseconds(of: Duration(secondsComponent: 0, attosecondsComponent: 999_999_999_999_999_999)) == 1000)
+        // A negative duration keeps its sign in both parts; a year is exact.
+        #expect(TimeProbe.milliseconds(of: .milliseconds(-1500)) == -1500)
+        #expect(TimeProbe.milliseconds(of: .seconds(31_536_000)) == 31_536_000_000)
+    }
+
     // MARK: property
 
     @Test func `E-GATE-6 the least of any passes is their minimum, in any order`() throws {

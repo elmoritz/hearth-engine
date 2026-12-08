@@ -31,16 +31,17 @@ enum TimeProbe {
         return least
     }
 
-    /// `least` on the machine's clock, in milliseconds: the one clock read of the probes of this form.
+    /// `least` on the machine's clock, in milliseconds: the one clock read of the probes of this form. The lint
+    /// rule `time-probe` fails a marked clock read in any other test file that does not say why it is another form.
     static func milliseconds(passes: Int, warmUp: Int = 0, _ body: () throws -> Void) throws -> Double {
         let clock = ContinuousClock()  // lint:allow clock - a PERF time probe: printed for the perf step, never asserted
         let origin = clock.now
-        return try least(
-            passes: passes, warmUp: warmUp,
-            now: {
-                let elapsed = (clock.now - origin).components
-                return Double(elapsed.seconds) * 1000 + Double(elapsed.attoseconds) / 1e15
-            },
-            body)
+        return try least(passes: passes, warmUp: warmUp, now: { milliseconds(of: clock.now - origin) }, body)
+    }
+
+    /// A duration in milliseconds: its whole seconds and its attoseconds, each converted and then added.
+    static func milliseconds(of duration: Duration) -> Double {
+        let (seconds, attoseconds) = duration.components
+        return Double(seconds) * 1000 + Double(attoseconds) / 1e15
     }
 }
