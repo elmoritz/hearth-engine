@@ -17,7 +17,7 @@ what and when; they point here for the rules, so a rule is written once.
 | `scripts/gate` | The only way to build and test. `fast` for the implementer's loop, `full` as the proof |
 | `scripts/harness.py` | The one way to run the built `hearth-harness` by hand: `python3 -I scripts/harness.py <arguments>`. It runs the gate's build of the checkout's sources and refuses any other binary (E-GATE-5; *The gate*) |
 | `scripts/lint.py` | The catalogue's "a lint fails on ..." rules, with `// lint:allow <rule> - <why>` |
-| `scripts/mutate.py` | Mutation check over the changed lines: would a test notice? When its unmutated run is red it names the tests that failed and the gate keeps the whole output in `<run>/mutation-baseline.log` (E-GATE-2) |
+| `scripts/mutate.py` | Mutation check over the changed lines: would a test notice? When its unmutated run is red it names the tests that failed and the gate keeps the whole output in `<run>/mutation-baseline.log` (E-GATE-2). A mutant whose tests the case limit stopped is a `TIMEOUT`, not a kill; the limit is twice the unmutated run's time; the mutants are taken across the diff, middle first (E-GATE-7) |
 | `scripts/perf.py` | Probes against `docs/perf/baseline.json`: a tripwire on the Mac, not the device budgets |
 | `scripts/land.sh` | Fast-forwards `main` to an approved branch and pushes it |
 | `scripts/loop-close.sh` | Posts the review, lands, and ships a ticket or leaves it waiting for the owner; a failed ticket write that left the ticket in its end state counts as done |
@@ -76,7 +76,11 @@ The catalogue says what must be true. These rules say what a test has to look li
    The gate runs the suite in parallel, serially and again, and fails a test whose result differs.
 8. **Skipped is not passed** (E-PROOF-2). A GPU test skips without a device; the done-check then fails.
 9. **Every changed line is reached and noticed.** Diff coverage under 90% fails the gate. Every surviving mutant is
-   answered: a new test, or one line in the ticket's Evidence saying why the change is equivalent.
+   answered: a new test, or one line in the ticket's Evidence saying why the change is equivalent. A mutant the
+   case limit stopped (`TIMEOUT`, E-GATE-7) was judged by no test and is no kill: the step warns and lists it,
+   Evidence names it with what is known about why its tests did not end, and a run in which mutants were stopped
+   and none was killed or survived fails the step. The step's head line says how many mutants it judged; a step
+   that is `ok` on three of ninety says that much and no more.
 10. **Numbers the catalogue states get a probe.** A row that names a count (draws per frame, pipelines, bytes)
     gets a `PERF` count probe (`scripts/perf.py`), so the next ticket cannot raise it unnoticed. A `time` probe
     of one number prints the least of several separately timed passes through `TimeProbe.milliseconds`
