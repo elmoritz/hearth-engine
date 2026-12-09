@@ -197,7 +197,8 @@ public final class FrameLoop {
     static let maximumInFlight = 3
 
     /// The host's lifecycle. Leaving `.active` stops encoding at once; entering `.background` waits until the last
-    /// buffer is scheduled.
+    /// buffer is scheduled. While it is `.background` no texture upload is committed: loads into `textures` wait,
+    /// pending, and upload when it changes to `.inactive` or `.active` (E-LIFE-5).
     public var lifecycle: Lifecycle = .active {
         didSet { lifecycleChanged() }
     }
@@ -399,6 +400,9 @@ public final class FrameLoop {
     }
 
     private func lifecycleChanged() {
+        // Texture uploads stop for the background only (E-LIFE-5): an inactive app may use the GPU, and a
+        // preload must not stall behind Control Centre. Closed before anything else, so no load commits past here.
+        textures.setUploads(open: lifecycle != .background)
         if gate.enter(lifecycle), let lastSubmission {
             submitter.waitUntilScheduled(lastSubmission)
             stats.waitsUntilScheduled += 1

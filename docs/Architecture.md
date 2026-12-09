@@ -708,7 +708,21 @@ The engine imports nothing of the harness or the host view, and `HearthGrid` not
 - **`Textures/`**: `TextureContainer` and `KTX2Reader` (the container of D6: a strict KTX2 subset, parsed without
   touching texels; nothing else knows the byte format), `TextureRegistry` (internal, pure: entries, accounting, LRU
   by a counter, the published `TextureTable`) and `TextureLibrary` (the concurrency shell: one lock over the
-  registry; loads run off the caller's thread).
+  registry; loads run off the caller's thread). **`Textures/UploadGate`** (HE-71, E-LIFE-5, E-LIFE-6; internal)
+  is where a library's loads wait while uploads may not be committed (pitfall 2.14). Its rule is a pure value
+  (`UploadGate.Rule`: open or closed, and `opening`, how often a closed gate opened); the gate holds the rule
+  and the parked loads under one lock. Every library owns one, open until `TextureLibrary.setUploads(open:)`
+  closes it, and only the frame loop calls that, so the offscreen renderer and a described library never wait.
+  A `load` or `replace` awaits the gate after its page is admitted and before the back end's upload: a waiting
+  load is pending (E-TEX-5), holds its page, counted, and no staging buffer, and nothing ends the wait but the
+  gate opening; there is no timeout, since that would need a clock (invariant 1). A load unloaded or superseded
+  while it waits keeps its page until the gate opens, then uploads and is dropped by the registry's token check.
+  When the back end reports that an upload lost the GPU (`UploadOutcome.lostGPU`), the library logs it, revokes
+  the gate for the opening that upload passed in, and repeats the upload into the same page: the id is never
+  `.failed` by the lifecycle. A loss reported from an earlier opening (the upload was committed before a
+  suspension and its failure arrives after the host came back) closes nothing, as `LifecycleGate.revoke` has it
+  for frames, and is repeated at once; so a load attempts once per opening. The synchronous `install`
+  (`setTexture`) never waits.
 - **`GPU/GPUBackend`** (internal protocol, invariant 4) and **`GPU/MetalBackend`**, its only conformer. The
   protocol is `deviceName`, `capabilities`, `counters` and one drawing requirement, `submit(_:target:)`: a plan
   into a fresh private target, committed, read back by the `SubmittedFrame` it returns. Nothing holds
@@ -747,7 +761,13 @@ The engine imports nothing of the harness or the host view, and `HearthGrid` not
   `GPUCounters`.
 - **`GPU/PageBackend`** is the texture half of the boundary; **`GPU/MetalPageBackend`** fills private pages from a
   shared staging buffer with one blit per level, on its own queue, and refuses a side past a probed limit below
-  8192 (`textureTooLarge`). **`GPU/StagingReuse`** (HE-69, E-MEM-5; internal, pure, generic over the buffer) is
+  8192 (`textureTooLarge`). The asynchronous `upload` returns an `UploadOutcome`: `.completed`, or `.lostGPU`
+  when its command buffer ended `notPermitted` or `accessRevoked` (mapped by the same
+  `CommandBufferOutcome(status:error:)` as a frame's), which the library repeats (`Textures/UploadGate`); every
+  other failed completion throws `gpuFailure`, and the synchronous `uploadAndWait` throws it for a lost GPU
+  too, having no lifecycle to wait for (HE-71, E-LIFE-6). `Controls.completion` is the test seam for that: it
+  replaces what the n-th commit is reported to have ended as, the buffer itself running as it would.
+  **`GPU/StagingReuse`** (HE-69, E-MEM-5; internal, pure, generic over the buffer) is
   the rule for that buffer: an upload is in flight from its start until it returns its buffer, on the
   asynchronous path and on `setTexture`'s synchronous one; a returned buffer is kept idle only while another
   upload is in flight (the larger of it and the one already idle), for the next upload to take when it is large
@@ -791,7 +811,10 @@ The engine imports nothing of the harness or the host view, and `HearthGrid` not
   rate snapped to the display's cadences, E-RATE-4), `LifecycleGate` (E-LIFE-1), `PixelSize` (drawable size from
   layout, E-LIFE-4), `HostChecks` (E-PLIST-1). `FrameLoop` ties them to four seams, each faked in the tests:
   `DisplayLinkDriver`, `DrawableLayer`, `FrameSubmitter` (which also carries the `TextureLibrary` its frames pin,
-  handed to the host as `FrameLoop.textures`) and the host's `FrameSource`. `DisplayLink.swift` holds
+  handed to the host as `FrameLoop.textures`) and the host's `FrameSource`. Every change of
+  `FrameLoop.lifecycle` also sets that library's upload gate (HE-71, E-LIFE-5): closed in `.background`, open
+  in `.inactive` and `.active`, so frames stop when the host is not active and texture uploads only when it is
+  not visible; a preload begun before a trip to the home screen goes on after it. `DisplayLink.swift` holds
   the `CAMetalDisplayLink` driver and the iOS `CADisplayLink` one (D9): the one file the clock lint exempts, though
   it reads no clock. `MetalLayerSurface` configures the host's layer once, from
   `LayerConfiguration.engine`: `bgra8Unorm` (not `_srgb`: the final stage encodes), colour space sRGB set
@@ -1483,7 +1506,9 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   `MetalBackend`. Nothing is moved before then (HE-108): nobody owns a second back end.
 - **A pipeline**: a `PipelineKey.Stage` and its functions; `precompiled` grows with it, so the warm-up builds it.
 - **Texture loading**: `TextureLibrary` is shared by whatever renders; the frame loop's submitter owns one and the
-  host reaches it as `FrameLoop.textures`. The viewer's hot reload (#30) calls `replace`. A reload-on-use policy
+  host reaches it as `FrameLoop.textures`. A host that drives a library without a `FrameLoop` and can be
+  backgrounded has no way to close its upload gate: `setUploads(open:)` is internal until one needs it. The
+  viewer's hot reload (#30) calls `replace`. A reload-on-use policy
   would read `FramePlan.nonResident` (what a frame named and could not draw) inside the loop; today the host
   reloads. Array textures are
   refused (`arraysUnsupported`) until a ticket needs them; the instance's `layer` byte is where their index goes

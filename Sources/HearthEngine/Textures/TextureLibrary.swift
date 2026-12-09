@@ -89,14 +89,20 @@ public final class TextureLibrary: Sendable {
     private let state: OSAllocatedUnfairLock<State>
     /// Told when a load joins one already running, so a test can order itself without sleeping.
     private let onJoin: (@Sendable (TextureID) -> Void)?
+    /// Where loads wait while uploads may not be committed (E-LIFE-5). Open unless `setUploads(open:)` closed it.
+    let uploads: UploadGate
 
-    /// `controls` are the registry's test switches: no product path passes any, so they are the product's.
+    private static let log = Logger(subsystem: "HearthEngine", category: "TextureLibrary")
+
+    /// `controls` are the registry's test switches and `uploads` the gate's (`UploadGate(staysOpen:)`): no
+    /// product path passes any, so they are the product's.
     init(
         backend: any PageBackend, budget: Int, onJoin: (@Sendable (TextureID) -> Void)? = nil,
-        controls: TextureRegistry.Controls = TextureRegistry.Controls()
+        controls: TextureRegistry.Controls = TextureRegistry.Controls(), uploads: UploadGate = UploadGate()
     ) {
         self.backend = backend
         self.onJoin = onJoin
+        self.uploads = uploads
         var registry = TextureRegistry(budget: max(0, budget))
         registry.controls = controls
         state = OSAllocatedUnfairLock(initialState: State(registry: registry))
@@ -105,6 +111,10 @@ public final class TextureLibrary: Sendable {
     /// Loads `id` from `source` unless it is resident already, and returns when the page can be drawn. Two loads
     /// of one id share one upload. Throws the container's error, `unreadableAsset`, `texturePageTooLarge`,
     /// `unsupportedTextureEncoding`, `textureOverBudget` or `gpuFailure`; the id then stays known and non-resident.
+    ///
+    /// In a `FrameLoop`'s library, a load begun while the host is in the background, or whose upload lost the
+    /// GPU on the way there, waits and is pending until the host returns, then uploads; it does not fail for
+    /// that, and nothing ends the wait but the return (E-LIFE-5, E-LIFE-6). `replace` and `preload` wait likewise.
     @concurrent
     public func load(_ id: TextureID, from source: TextureSource) async throws(EngineError) -> TextureInfo {
         try await run(id, source, kind: .load)
@@ -279,7 +289,7 @@ public final class TextureLibrary: Sendable {
             guard try locked({ (state) throws(EngineError) -> Bool in try state.registry.admit(id, token: token, bytes: page.allocatedSize) }) else {
                 return info
             }
-            try await backend.upload(container, to: page)
+            try await upload(container, to: page, for: id)
             let resident = ResidentTexture(page: page, info: info)
             _ = state.withLock { $0.registry.complete(id, token: token, resident) }
             return info
@@ -289,8 +299,30 @@ public final class TextureLibrary: Sendable {
         }
     }
 
+    /// Opens or closes the gate uploads wait at (E-LIFE-5). The frame loop closes it while its host is in the
+    /// background and opens it on every other lifecycle change; nothing else calls it, so a library without a
+    /// loop never waits. Loads waiting at a closed gate are pending and hold their page, no staging buffer. One
+    /// that is unloaded or superseded meanwhile keeps waiting, its page counted in `usage.bytes`, and is dropped
+    /// by the registry's token check once the gate opened and its upload ran.
+    func setUploads(open: Bool) {
+        uploads.set(open: open)
+    }
+
+    /// Uploads `container` into `page` once uploads may be committed, and again when the upload lost the GPU
+    /// (E-LIFE-6): the loss closes the gate for the opening it was committed in, so the repeat waits for the
+    /// host's return. A loss reported after the host came back closes nothing and is repeated at once. A
+    /// load attempts at most once per opening of the gate, so nothing spins.
+    private func upload(_ container: TextureContainer, to page: any TexturePage, for id: TextureID) async throws(EngineError) {
+        while true {
+            let opening = await uploads.waitUntilOpen()
+            guard case .lostGPU(let failure) = try await backend.upload(container, to: page) else { return }
+            TextureLibrary.log.warning("upload of '\(id.name, privacy: .public)' lost the GPU (\(String(describing: failure), privacy: .public)); it is repeated")
+            uploads.revoke(passedAt: opening)
+        }
+    }
+
     /// The synchronous path of `OffscreenRenderer.setTexture(_:image:)`: the same page, accounting and staging
-    /// upload as a file, blocking the caller.
+    /// upload as a file, blocking the caller. It never waits at the upload gate: offscreen has no lifecycle.
     func install(_ id: TextureID, _ container: TextureContainer) throws(EngineError) {
         guard case .start(let token) = try locked({ (state) throws(EngineError) -> TextureRegistry.Begin in try state.registry.begin(id, sourceURL: nil, kind: .install) }) else {
             // cov:allow - install always starts

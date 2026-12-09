@@ -27,7 +27,8 @@ final class MetalPage: TexturePage {
 /// Pages on a Metal device: private storage, sampled only, filled by a blit from a shared staging buffer on the
 /// loader's own command queue. `replace(region:)` is never used (it writes uncompressed) and mips are never
 /// generated (E-TEX-2, E-TEX-6, E-TEX-7). A staging buffer is reused only beside an upload in flight and never
-/// kept past the last one (`StagingReuse`, E-MEM-5).
+/// kept past the last one (`StagingReuse`, E-MEM-5). An upload whose command buffer lost the GPU says so
+/// (`UploadOutcome.lostGPU`) and is the library's to repeat; any other failure is a `gpuFailure` (E-LIFE-6).
 final class MetalPageBackend: PageBackend {
     /// Test switches. The defaults are the product.
     struct Controls: Sendable {
@@ -39,6 +40,10 @@ final class MetalPageBackend: PageBackend {
         var beforeCommit: (@Sendable () async -> Void)?
         /// Keep the largest staging buffer whatever is in flight, as before HE-69: the negative control of E-MEM-5.
         var keepsIdleStaging = false
+        /// What the commit with this number (1 for the first, both upload paths counted together) is reported to
+        /// have ended as, instead of how it did end; `nil` leaves it as it ended. The buffer is committed and
+        /// runs all the same: a committed blit cannot be made to fail from a test, its report can (E-LIFE-6).
+        var completion: (@Sendable (Int) -> CommandBufferOutcome?)?
     }
 
     let door: TextureDoor
@@ -49,6 +54,7 @@ final class MetalPageBackend: PageBackend {
     private let queueHandle: MetalHandle<MTLCommandQueue>
     private let controls: Controls
     private let staged = OSAllocatedUnfairLock(initialState: 0)
+    private let commits = OSAllocatedUnfairLock(initialState: 0)
     /// The staging buffer kept for the next upload, only while another upload is in flight (E-MEM-5): a burst of
     /// loads does not churn allocations, and nothing is held once the last one ended.
     private let stagingReuse: OSAllocatedUnfairLock<StagingReuse<MetalHandle<MTLBuffer>>>
@@ -81,42 +87,60 @@ final class MetalPageBackend: PageBackend {
         return MetalPage(texture: try door.make(spec, label: "texture page"), census: census)
     }
 
-    func upload(_ container: TextureContainer, to page: any TexturePage) async throws(EngineError) {
+    func upload(_ container: TextureContainer, to page: any TexturePage) async throws(EngineError) -> UploadOutcome {
         let (commands, buffer) = try drained { () throws(EngineError) in try begin(container, to: page) }
         if let hold = controls.beforeCommit {
             await hold()
         }
-        let failure: EngineError? = await withCheckedContinuation { continuation in
+        let commit = countCommit()
+        let ended: CommandBufferOutcome = await withCheckedContinuation { continuation in
             commands.addCompletedHandler { done in
-                continuation.resume(returning: MetalPageBackend.failure(of: done))
+                continuation.resume(returning: CommandBufferOutcome(status: done.status, error: done.error))
             }
             commands.commit()
         }
         // The staging buffer is free again once the blit ran. Returned here, after the continuation, rather than
         // in the completion handler: the handler runs on Metal's thread, ordered by nothing Swift can see.
         finish(buffer)
-        if let failure {
-            // cov:allow - a committed blit cannot be made to fail from a test
-            throw failure
+        switch controls.completion?(commit) ?? ended {
+        case .completed:
+            return .completed
+        case .failed(.notPermitted):
+            return .lostGPU(.notPermitted)
+        case .failed(.accessRevoked):
+            return .lostGPU(.accessRevoked)
+        case .failed(let failure):
+            throw MetalPageBackend.failed(failure)
         }
     }
 
     func uploadAndWait(_ container: TextureContainer, to page: any TexturePage) throws(EngineError) {
         try drained { () throws(EngineError) in
             let (commands, buffer) = try begin(container, to: page)
+            let commit = countCommit()
             commands.commit()
             commands.waitUntilCompleted()
             finish(buffer)
-            if let failure = MetalPageBackend.failure(of: commands) {
-                // cov:allow - a committed blit cannot be made to fail from a test
-                throw failure
+            let ended = CommandBufferOutcome(status: commands.status, error: commands.error)
+            if case .failed(let failure) = controls.completion?(commit) ?? ended {
+                throw MetalPageBackend.failed(failure)
             }
         }
     }
 
-    private static func failure(of commands: MTLCommandBuffer) -> EngineError? {
-        commands.status == .completed
-            ? nil : .gpuFailure("texture upload: \(commands.error.map { "\($0)" } ?? "not completed")")
+    /// The number of the commit about to be made: 1 for the first.
+    private func countCommit() -> Int {
+        commits.withLock {
+            $0 += 1
+            return $0
+        }
+    }
+
+    /// Upload command buffers committed so far, on both paths.
+    var uploadCommits: Int { commits.withLock { $0 } }
+
+    private static func failed(_ failure: CommandBufferFailure) -> EngineError {
+        .gpuFailure("texture upload: the command buffer failed (\(failure))")
     }
 
     /// Counts an upload in flight and encodes it. The upload is in flight until `finish`, on both upload paths;

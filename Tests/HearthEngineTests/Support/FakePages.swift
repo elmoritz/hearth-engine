@@ -128,6 +128,8 @@ final class FakePageBackend: PageBackend {
         var supportsASTC = true
         var refuseAllocation = false
         var failUploads = false
+        /// How many of the next asynchronous uploads report the GPU lost (`notPermitted`), counted down as they do.
+        var lostUploads = 0
         /// Uploads wait here before they complete.
         var gate: Gate?
         /// The bytes a page "allocates"; by default the sum of its level bytes.
@@ -176,7 +178,7 @@ final class FakePageBackend: PageBackend {
         }
     }
 
-    func upload(_ container: TextureContainer, to page: any TexturePage) async throws(EngineError) {
+    func upload(_ container: TextureContainer, to page: any TexturePage) async throws(EngineError) -> UploadOutcome {
         record(container)
         let behaviour = current
         if let gate = behaviour.gate {
@@ -185,6 +187,12 @@ final class FakePageBackend: PageBackend {
         if current.failUploads {
             throw .gpuFailure("texture upload: refused by the fake")
         }
+        let lost = self.behaviour.withLockUnchecked { behaviour -> Bool in
+            guard behaviour.lostUploads > 0 else { return false }
+            behaviour.lostUploads -= 1
+            return true
+        }
+        return lost ? .lostGPU(.notPermitted) : .completed
     }
 
     func uploadAndWait(_ container: TextureContainer, to page: any TexturePage) throws(EngineError) {
@@ -209,17 +217,26 @@ final class FakePageBackend: PageBackend {
 }
 
 extension TextureLibrary {
-    /// A library over a fake back end. `controls` are the registry's switches for a negative control.
+    /// A library over a fake back end. `controls` are the registry's switches for a negative control, and
+    /// `uploads` the gate its loads wait at (`UploadGate(staysOpen: true)` is E-LIFE-5's control).
     static func fake(
         budget: Int = .max, _ behaviour: FakePageBackend.Behaviour = .init(), joins: Gate? = nil,
-        controls: TextureRegistry.Controls = TextureRegistry.Controls()
+        controls: TextureRegistry.Controls = TextureRegistry.Controls(), uploads: UploadGate = UploadGate()
     ) -> (TextureLibrary, FakePageBackend) {
         let backend = FakePageBackend(behaviour)
         var onJoin: (@Sendable (TextureID) -> Void)?
         if let joins {
             onJoin = { _ in joins.arrive() }
         }
-        return (TextureLibrary(backend: backend, budget: budget, onJoin: onJoin, controls: controls), backend)
+        let library = TextureLibrary(backend: backend, budget: budget, onJoin: onJoin, controls: controls, uploads: uploads)
+        return (library, backend)
+    }
+
+    /// A gate that counts each load that parks at the library's closed upload gate (`arrived(_:)` waits for them).
+    func watchUploadWaits() -> Gate {
+        let waits = Gate()
+        uploads.observeWaits { waits.arrive() }
+        return waits
     }
 }
 

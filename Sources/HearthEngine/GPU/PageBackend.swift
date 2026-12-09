@@ -15,13 +15,24 @@ protocol PageBackend: Sendable {
     /// Audits `spec` (`TexturePolicy.audit`) and creates the page.
     func makePage(_ spec: TextureSpec) throws(EngineError) -> any TexturePage
     /// Copies every level of `container` into `page` through a staging buffer and a blit, and returns when the
-    /// GPU has finished (the fence before first use, E-TEX-6).
-    func upload(_ container: TextureContainer, to page: any TexturePage) async throws(EngineError)
-    /// The same, blocking the caller: the synchronous `setTexture(_:image:)` path.
+    /// GPU has finished (the fence before first use, E-TEX-6). An upload that lost the GPU returns `.lostGPU` and
+    /// may be repeated into the same page; every other failure throws `gpuFailure`.
+    func upload(_ container: TextureContainer, to page: any TexturePage) async throws(EngineError) -> UploadOutcome
+    /// The same, blocking the caller: the synchronous `setTexture(_:image:)` path. It has no lifecycle to wait
+    /// for, so a lost GPU throws `gpuFailure` like any other failure.
     func uploadAndWait(_ container: TextureContainer, to page: any TexturePage) throws(EngineError)
     /// Releases what the back end keeps only to go faster (a staging buffer kept idle beside an upload in
     /// flight, E-MEM-5). Called by every purge.
     func purgeCaches()
+}
+
+/// How an asynchronous upload ended when it did not throw (E-LIFE-6).
+enum UploadOutcome: Sendable, Hashable {
+    /// The page holds every level.
+    case completed
+    /// The command buffer failed `notPermitted` or `accessRevoked`: the app lost the GPU (backgrounded, pitfall
+    /// 2.14). Nothing is wrong with the page or the texture; the library repeats the upload when it may.
+    case lostGPU(CommandBufferFailure)
 }
 
 /// Counts the pages a back end created and how many are still alive, so a leak is a number (E-MEM-2).

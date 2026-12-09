@@ -1,9 +1,10 @@
 /// The host app's lifecycle as the engine needs it. The host sets it from its scene phase or app delegate.
 public enum Lifecycle: Sendable, Hashable, CaseIterable {
     case active
-    /// Visible but not frontmost (a sheet, Control Centre, the app switcher). No encoding.
+    /// Visible but not frontmost (a sheet, Control Centre, the app switcher). No frame is encoded; texture
+    /// uploads go on.
     case inactive
-    /// Not visible. No GPU work at all.
+    /// Not visible. No GPU work at all: no frame is encoded and no texture upload is committed (E-LIFE-5).
     case background
 }
 

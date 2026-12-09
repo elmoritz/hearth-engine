@@ -21,7 +21,9 @@ struct DescribedPageBackend: PageBackend {
         return DescribedPage(spec: spec)
     }
 
-    func upload(_ container: TextureContainer, to page: any TexturePage) async throws(EngineError) {}
+    func upload(_ container: TextureContainer, to page: any TexturePage) async throws(EngineError) -> UploadOutcome {
+        .completed
+    }
 
     func uploadAndWait(_ container: TextureContainer, to page: any TexturePage) throws(EngineError) {}
 
