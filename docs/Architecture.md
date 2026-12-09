@@ -1143,7 +1143,11 @@ Inside `HearthHarness`:
   `iPad12,1` and `iPad12,2` only, and `evidence` only for a finished run on the floor, so a report from a Mac,
   the Simulator or another iPad is never the measurement. **Not built:** GPU time per frame (the loop hands out
   no command-buffer times; #13), a reader of the report, any scene but a mover trace, and a run on the Mac.
-- **`Footprint`**: the process's `phys_footprint`.
+- **`Footprint`**: the process's `phys_footprint` (`current()`), and `reading()`, a `FootprintReading` of it with
+  the graphics ledger (`ledger_tag_graphics_footprint`) and `ledger_purgeable_nonvolatile` from the same
+  `task_info(TASK_VM_INFO)` call (E-HAR-6, HE-84); `reading(from:)` is the mapping of a filled `task_vm_info`.
+  It names no Metal type: the tests that print a reading add `MTLDevice.currentAllocatedSize` and the live page
+  count themselves. Nothing judges by the ledgers yet; E-TEX-11's and E-MEM-2's children print them.
 - **`HarnessScene`**: a named scene, its textures and its frame as a function of `EngineTime`. `catalogue()` is the
   scene catalogue of D19; `postcard` is its smoke-test scene and stays opaque; `overlay` holds what is blended
   (alpha ramp, soft sprite, a moving half-transparent bar, a light, three sprites) over the swatch chart; `parts`
@@ -1397,7 +1401,8 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
 - `SyntheticCorpus`, `CorpusProjection`, `CorpusEntry`, `CorpusBox`, `BoxPaint`, `HarnessScene` (`catalogue()`, the scenes,
   and for the grid scenes `grid(_:)`, `GridBox`, `gridBoxes`, `gridMarker(at:)`, `gridMarkerID`,
   `gridMarkerColor`, `gridGround`, `gridLine`, `gridGroundBand`), `SplitMix64`, `PixelImage.sha256`.
-- `KTX2File`, `ASTCBlock`, `MipChain`, `TextureFixtures`, `Footprint`.
+- `KTX2File`, `ASTCBlock`, `MipChain`, `TextureFixtures`, `Footprint` (`current()`, `reading()`,
+  `reading(from:)`) with `FootprintReading`.
 - The device run (HE-133): `DeviceRun` (`start(layer:device:trace:stopwatch:configuration:loop:)`, `Configuration`,
   `Stopwatch`, `playback`, `measurements`, `onFinished`, `loop`, `sortPass()`, `attach(to:)`,
   `layoutChanged(size:scale:)`, `stop()`, `report(name:device:)`), `PeakWavePlayback` with `Position` and
