@@ -308,16 +308,14 @@ import Testing
 
     @Test func `E-LIFE-6 the GPU lost twice is repeated twice`() async throws {
         let (library, backend) = TextureLibrary.fake(.init(lostUploads: 2))
-        var waits = library.watchUploadWaits()
-        let source = try Library.flat(.red)
-        let load = Task { try await library.load("a", from: source) }
+        let waits = library.watchUploadWaits()
+        let load = Self.start(library, "a", try Library.flat(.red), waits)
         await waits.arrived(1)
         try #require(Self.parked(library))
         #expect(backend.uploads.count == 1)
         // One attempt per opening: the repeat loses the GPU too and waits for the next return.
-        waits = library.watchUploadWaits()
         library.setUploads(open: true)
-        await waits.arrived(1)
+        await waits.arrived(2)
         try #require(Self.parked(library))
         #expect(backend.uploads.count == 2 && Self.state(library, "a") == "pending")
         library.setUploads(open: true)
