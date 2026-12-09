@@ -62,7 +62,7 @@ import Testing
             #expect(result.code == 0)
             #expect(lines.count == 2)
             #expect(lines.first?.hasPrefix("mutation: 1 of 1 possible mutants run (1 planned, ") == true)
-            #expect(lines.first?.hasSuffix("s): 0 killed, 1 survived, 0 invalid") == true)
+            #expect(lines.first?.contains("s): 0 killed, 1 survived, 0 timed out, 0 invalid; case limit 60.0s (2 x the unmutated run's ") == true)
             #expect(lines.last == survivor)
         }
         #expect(!FileManager.default.fileExists(atPath: kept.path))
@@ -319,14 +319,43 @@ struct RedRun {
     }
 }
 
-/// A git repository in the temporary directory with one changed, mutable line under `Sources/`, a copy of
-/// `scripts/mutate.py`, and a stand-in `swift` that answers `build` and `test` from files.
+/// A git repository in the temporary directory with changed, mutable lines under `Sources/` (one, unless the
+/// test names its own files), a copy of `scripts/mutate.py`, and a stand-in `swift` that answers `build` and
+/// `test` from files: the same answer every time, unless a rule names a text only a mutant puts into the sources.
 struct MutationRepo {
     static let greenBuild = "Building for debugging...\nBuild complete! (0.10s)\n"
 
+    /// A file under `Sources/` at the base (nil: it is new at the head) and at the head.
+    struct Change {
+        let path: String
+        let base: String?
+        let head: String
+
+        /// One changed line with one mutant, `< to <=`.
+        static let oneLine = Change(
+            path: "Sources/E/A.swift", base: "func clamp(_ x: Int, _ lo: Int) -> Int {\n    return x\n}\n",
+            head: "func clamp(_ x: Int, _ lo: Int) -> Int {\n    if x < lo { return lo }\n    return x\n}\n")
+    }
+
+    /// What the stand-in does for `command` (`build` or `test`) while some source holds `needle`, which is text a
+    /// mutant writes and the unmutated sources do not hold: it exits with a code, or never ends by itself.
+    struct Rule {
+        enum Answer: Equatable {
+            case exit(Int)
+            case hang
+        }
+
+        let command: String
+        let needle: String
+        let answer: Answer
+    }
+
     let url: URL
 
-    init(_ name: String, build: (code: Int, output: String) = (0, greenBuild), test: (code: Int, output: String)) throws {
+    init(
+        _ name: String, build: (code: Int, output: String) = (0, greenBuild), test: (code: Int, output: String),
+        changes: [Change] = [.oneLine], rules: [Rule] = [], testSeconds: Int = 0
+    ) throws {
         let files = FileManager.default
         url = files.temporaryDirectory
             .appendingPathComponent("hearth-mutate-\(name)-\(ProcessInfo.processInfo.processIdentifier)")
@@ -337,19 +366,37 @@ struct MutationRepo {
         try files.copyItem(
             at: Repo.root.appendingPathComponent("scripts/mutate.py"), to: url.appendingPathComponent("scripts/mutate.py"))
         try write("// swift-tools-version: 6.0\n", to: "Package.swift")
-        try write("func clamp(_ x: Int, _ lo: Int) -> Int {\n    return x\n}\n", to: "Sources/E/A.swift")
+        for change in changes {
+            try write(change.base ?? "", to: change.path)
+        }
         try git(["init", "--quiet"])
-        try git(["add", "Package.swift", "Sources"])
+        try git(["add", "Package.swift"] + changes.filter { $0.base != nil }.map(\.path))
         try git(["commit", "--quiet", "-m", "base"])
-        try write(
-            "func clamp(_ x: Int, _ lo: Int) -> Int {\n    if x < lo { return lo }\n    return x\n}\n", to: "Sources/E/A.swift")
-        try git(["commit", "--quiet", "-m", "change", "Sources/E/A.swift"])
+        for change in changes {
+            try write(change.head, to: change.path)
+        }
+        try git(["add"] + changes.map(\.path))
+        try git(["commit", "--quiet", "-m", "change"])
 
-        // The stand-in records its first argument and answers from `<argument>.txt` and `<argument>.code`.
+        // The stand-in records its first argument (and all of them, in `arguments.txt`). While a source holds the
+        // needle of a rule of that sub-command it answers as the rule says; `hang` never ends by itself, so only
+        // the caller's limit ends it. Otherwise it waits `<argument>.seconds` when that file exists, and answers
+        // from `<argument>.txt` and `<argument>.code`.
         let script = """
             #!/bin/sh
             here="$(dirname "$0")"
             echo "$1" >> "$here/calls.txt"
+            echo "$*" >> "$here/arguments.txt"
+            if [ -f "$here/$1.rules" ]; then
+                while IFS='|' read -r needle answer; do
+                    if grep -rqF -- "$needle" Sources; then
+                        if [ "$answer" = hang ]; then exec sleep 120; fi
+                        echo "the stand-in met: $needle"
+                        exit "$answer"
+                    fi
+                done < "$here/$1.rules"
+            fi
+            if [ -f "$here/$1.seconds" ]; then sleep "$(cat "$here/$1.seconds")"; fi
             cat "$here/$1.txt"
             exit "$(cat "$here/$1.code")"
 
@@ -360,6 +407,37 @@ struct MutationRepo {
         try write("\(build.code)\n", to: "stand-in/build.code")
         try write(test.output, to: "stand-in/test.txt")
         try write("\(test.code)\n", to: "stand-in/test.code")
+        for command in Set(rules.map(\.command)) {
+            let lines = rules.filter { $0.command == command }.map { rule -> String in
+                switch rule.answer {
+                case .exit(let code): "\(rule.needle)|\(code)"
+                case .hang: "\(rule.needle)|hang"
+                }
+            }
+            try write(lines.joined(separator: "\n") + "\n", to: "stand-in/\(command).rules")
+        }
+        if testSeconds > 0 {
+            try write("\(testSeconds)\n", to: "stand-in/test.seconds")
+        }
+    }
+
+    /// Replaces `text`, which must be there once, in the copy of the script: how a control breaks the feature.
+    func breakScript(replacing text: String, with broken: String) throws {
+        let script = url.appendingPathComponent("scripts/mutate.py")
+        let source = try String(contentsOf: script, encoding: .utf8)
+        #expect(source.components(separatedBy: text).count == 2, "the script holds `\(text)` once")
+        try source.replacingOccurrences(of: text, with: broken).write(to: script, atomically: true, encoding: .utf8)
+    }
+
+    /// The text of a file of the repository as it is now.
+    func text(_ path: String) throws -> String {
+        try String(contentsOf: url.appendingPathComponent(path), encoding: .utf8)
+    }
+
+    /// Every call of the stand-in `swift` with all its arguments, in order.
+    var arguments: [String] {
+        let text = (try? String(contentsOf: url.appendingPathComponent("stand-in/arguments.txt"), encoding: .utf8)) ?? ""
+        return text.split(separator: "\n").map(String.init)
     }
 
     /// Runs the copy of `mutate.py` over the one changed line, with the stand-in `swift` first on `PATH`.
@@ -376,7 +454,7 @@ struct MutationRepo {
     /// Every path below the repository except git's own and the stand-in's call record.
     func files() throws -> [String] {
         let all = try FileManager.default.subpathsOfDirectory(atPath: url.path)
-        return all.filter { !$0.hasPrefix(".git") && $0 != "stand-in/calls.txt" }.sorted()
+        return all.filter { !$0.hasPrefix(".git") && $0 != "stand-in/calls.txt" && $0 != "stand-in/arguments.txt" }.sorted()
     }
 
     func remove() {
