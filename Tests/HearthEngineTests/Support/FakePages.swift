@@ -182,16 +182,17 @@ final class FakePageBackend: PageBackend {
 }
 
 extension TextureLibrary {
-    /// A library over a fake back end.
+    /// A library over a fake back end. `controls` are the registry's switches for a negative control.
     static func fake(
-        budget: Int = .max, _ behaviour: FakePageBackend.Behaviour = .init(), joins: Gate? = nil
+        budget: Int = .max, _ behaviour: FakePageBackend.Behaviour = .init(), joins: Gate? = nil,
+        controls: TextureRegistry.Controls = TextureRegistry.Controls()
     ) -> (TextureLibrary, FakePageBackend) {
         let backend = FakePageBackend(behaviour)
         var onJoin: (@Sendable (TextureID) -> Void)?
         if let joins {
             onJoin = { _ in joins.arrive() }
         }
-        return (TextureLibrary(backend: backend, budget: budget, onJoin: onJoin), backend)
+        return (TextureLibrary(backend: backend, budget: budget, onJoin: onJoin, controls: controls), backend)
     }
 }
 

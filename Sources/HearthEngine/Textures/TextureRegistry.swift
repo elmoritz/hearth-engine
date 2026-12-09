@@ -105,11 +105,15 @@ struct TextureRegistry: Sendable {
         var named = false
     }
 
-    /// Test switches. The defaults are the product; the library never sets one.
+    /// Test switches. The defaults are the product. The library sets none of its own: it hands on what its
+    /// internal initialiser is given, and only a test gives any.
     struct Controls: Sendable {
         /// A warning keeps a page no frame has named yet. Off is the rule before HE-70, E-MEM-6's negative
         /// control: every resident outside the last frame's set is released.
         var keepsUnnamed = true
+        /// `takeEvictions` clears what it hands out. Off is E-MEM-7's negative control: the same evictions are
+        /// handed out again.
+        var clearsEvictions = true
     }
 
     enum Begin: Equatable {
@@ -145,6 +149,10 @@ struct TextureRegistry: Sendable {
     private(set) var publishes = 0
     /// The ids the last planned frame named; `purge(.unused)` keeps them, and every page no frame has named.
     private(set) var lastUsed = Set<TextureID>()
+    /// The ids the budget evicted (`admit`) that `takeEvictions` has not handed out yet and nothing has overtaken:
+    /// an id leaves when a load, replace or install of it starts, when a replace that was running lands, and when
+    /// it is unloaded. A purge neither adds to it nor takes from it. Every id in it is in state `.evicted` (E-MEM-7).
+    private(set) var evictedUnreported = Set<TextureID>()
     private var reserved: [UInt64: Int] = [:]
     private var clock: UInt64 = 0
 
@@ -177,6 +185,8 @@ struct TextureRegistry: Sendable {
             case .evicted, .failed: entry.state = .pending
             }
         }
+        // The caller is bringing the id back itself: its eviction is no news to it (E-MEM-7).
+        evictedUnreported.remove(id)
         entry.token = token
         entry.sourceURL = sourceURL
         entries[id] = entry
@@ -196,7 +206,7 @@ struct TextureRegistry: Sendable {
     /// beside the layers' bytes, which are never evicted (E-LAYER-5). Returns `false` when the load was superseded
     /// or unloaded meanwhile (nothing accounted), and throws `textureOverBudget`, evicting nothing, when the page
     /// cannot fit. The error names the room the page was judged against: the budget less the layers' bytes, and
-    /// 0 once the layers have outgrown the budget.
+    /// 0 once the layers have outgrown the budget. What it evicts is kept for `takeEvictions` (E-MEM-7).
     mutating func admit(_ id: TextureID, token: UInt64, bytes need: Int) throws(EngineError) -> Bool {
         guard entries[id]?.token == token else { return false }
         let room = budget - layerBytes
@@ -215,6 +225,7 @@ struct TextureRegistry: Sendable {
         guard total + need <= room else { throw .textureOverBudget(id: id, bytes: need, budget: left) }
         for key in victims {
             evict(key)
+            evictedUnreported.insert(key)
         }
         reserved[token] = need
         bytes += need
@@ -237,6 +248,8 @@ struct TextureRegistry: Sendable {
             bytes -= old.page.allocatedSize
         }
         entry.state = .resident(resident)
+        // A replace that was running when the budget evicted its id has brought it back (E-MEM-7).
+        evictedUnreported.remove(id)
         entry.named = false
         entry.lastUse = tick()
         entries[id] = entry
@@ -272,7 +285,18 @@ struct TextureRegistry: Sendable {
         if case .resident(let resident) = entry.state {
             bytes -= resident.page.allocatedSize
         }
+        evictedUnreported.remove(id)
         publish()
+    }
+
+    /// The ids the budget evicted since this was last called, less those overtaken since (`evictedUnreported`),
+    /// in name order, and forgets them: each eviction is handed out once (E-MEM-7). Publishes nothing.
+    mutating func takeEvictions() -> [TextureID] {
+        let ids = evictedUnreported.sorted { $0.name < $1.name }
+        if controls.clearsEvictions {
+            evictedUnreported.removeAll(keepingCapacity: true)
+        }
+        return ids
     }
 
     /// Records that a frame planned against `table` named the slots in `used`: their ids are the most recently

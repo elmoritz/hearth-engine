@@ -90,10 +90,16 @@ public final class TextureLibrary: Sendable {
     /// Told when a load joins one already running, so a test can order itself without sleeping.
     private let onJoin: (@Sendable (TextureID) -> Void)?
 
-    init(backend: any PageBackend, budget: Int, onJoin: (@Sendable (TextureID) -> Void)? = nil) {
+    /// `controls` are the registry's test switches: no product path passes any, so they are the product's.
+    init(
+        backend: any PageBackend, budget: Int, onJoin: (@Sendable (TextureID) -> Void)? = nil,
+        controls: TextureRegistry.Controls = TextureRegistry.Controls()
+    ) {
         self.backend = backend
         self.onJoin = onJoin
-        state = OSAllocatedUnfairLock(initialState: State(registry: TextureRegistry(budget: max(0, budget))))
+        var registry = TextureRegistry(budget: max(0, budget))
+        registry.controls = controls
+        state = OSAllocatedUnfairLock(initialState: State(registry: registry))
     }
 
     /// Loads `id` from `source` unless it is resident already, and returns when the page can be drawn. Two loads
@@ -188,6 +194,13 @@ public final class TextureLibrary: Sendable {
     /// set, and that their ids have been named.
     func recordUse(_ used: SlotSet, of table: TextureTable) {
         state.withLock { $0.registry.recordUse(used, of: table) }
+    }
+
+    /// The ids the budget evicted since the last call, in name order, each handed out once; an id whose load or
+    /// replace has started since, or that was unloaded, is left out (E-MEM-7). The frame loop asks before each
+    /// frame it draws and reports them; offscreen nothing asks, and the host reads `info(_:)`.
+    func takeEvictions() -> [TextureID] {
+        state.withLock { $0.registry.takeEvictions() }
     }
 
     /// How many tables were published (a probe: an idle frame publishes none).
