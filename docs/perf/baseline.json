@@ -316,6 +316,21 @@
    "unit": "tiles",
    "value": 3857.0
   },
+  "lifecycle.upload_repeats_after_gpu_loss": {
+   "kind": "count",
+   "unit": "n",
+   "value": 1.0
+  },
+  "lifecycle.uploads_after_return": {
+   "kind": "count",
+   "unit": "n",
+   "value": 2.0
+  },
+  "lifecycle.uploads_in_background": {
+   "kind": "count",
+   "unit": "n",
+   "value": 0.0
+  },
   "loop.jump-frame-ratio": {
    "kind": "time",
    "unit": "ratio",

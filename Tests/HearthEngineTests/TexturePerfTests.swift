@@ -78,6 +78,40 @@ import Testing
         #expect(apart.pages.stagingAllocations == 2 && made == 1 && before == 1)
     }
 
+    @MainActor
+    @Test func `Perf E-LIFE-5 uploads of a background preload before and after the return`() async throws {
+        let rig = LoopRig()
+        let textures = rig.loop.textures
+        let waits = textures.watchUploadWaits()
+        let members = try (0..<2).map { TextureSet.Member(TextureID("m\($0)"), try TextureLibraryTests.flat(.red)) }
+        rig.loop.lifecycle = .background
+        let preload = Task {
+            defer { waits.arrive() }
+            return await textures.preload(TextureSet(name: "s", members: members)) { _ in }
+        }
+        await waits.arrived(1)
+        let away = rig.submitter.pages.uploads.count
+        try #require(UploadLifecycleTests.parked(textures))
+        rig.loop.lifecycle = .active
+        let result = await preload.value
+        let back = rig.submitter.pages.uploads.count
+        Self.probe("lifecycle.uploads_in_background", away)
+        Self.probe("lifecycle.uploads_after_return", back)
+        #expect(away == 0 && back == 2 && result.resident.count == 2 && result.failures.isEmpty)
+    }
+
+    @MainActor
+    @Test(.requiresGPU) func `Perf E-LIFE-6 repeats of an upload that lost the GPU`() async throws {
+        let (rig, load) = try await UploadLifecycleTests.firstCommit(reported: .failed(.notPermitted))
+        try #require(UploadLifecycleTests.parked(rig.loop.textures))
+        rig.loop.lifecycle = .background
+        rig.loop.lifecycle = .active
+        _ = try await load.value
+        let repeats = rig.pages.uploadCommits - 1
+        Self.probe("lifecycle.upload_repeats_after_gpu_loss", repeats)
+        #expect(repeats == 1 && rig.loop.textures.info("a") != nil)
+    }
+
     @Test(.requiresGPU) func `Perf E-TEX-11 live pages after 100 replaces`() async throws {
         let renderer = try await TextureGPUTests.renderer()
         _ = try await renderer.textures.load("a", from: try TextureGPUTests.flat(.red))
