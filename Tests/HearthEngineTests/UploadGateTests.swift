@@ -96,7 +96,9 @@ import Testing
 
     // MARK: The gate
 
-    @Test func `E-LIFE-5 the gate parks waiters while closed and resumes each once with the opening`() async {
+    /// Every wait below is behind a `#require` of the state it depends on: a gate that is open where it should
+    /// be closed, or holds a waiter it should have resumed, fails the test here and does not leave it waiting.
+    @Test func `E-LIFE-5 the gate parks waiters while closed and resumes each once with the opening`() async throws {
         let gate = UploadGate()
         let waits = Gate()
         let told = OSAllocatedUnfairLock(initialState: 0)
@@ -108,7 +110,7 @@ import Testing
         #expect(await gate.waitUntilOpen() == 0)
         #expect(gate.isOpen && gate.waiting == 0 && told.withLock { $0 } == 0)
         gate.set(open: false)
-        #expect(!gate.isOpen)
+        try #require(!gate.isOpen)
         let waiters = (0..<3).map { _ in Task { await gate.waitUntilOpen() } }
         await waits.arrived(3)
         #expect(gate.waiting == 3)
@@ -117,6 +119,7 @@ import Testing
         gate.revoke(passedAt: 5)
         #expect(gate.waiting == 3 && !gate.isOpen)
         gate.set(open: true)
+        try #require(gate.waiting == 0)
         for waiter in waiters {
             #expect(await waiter.value == 1)
         }
@@ -127,11 +130,12 @@ import Testing
         // The three that parked and nobody else: a caller that finds the gate open tells no observer.
         #expect(told.withLock { $0 } == 3)
         gate.revoke(passedAt: 1)
-        #expect(!gate.isOpen)
+        try #require(!gate.isOpen)
         let fourth = Task { await gate.waitUntilOpen() }
         await waits.arrived(4)
         #expect(gate.waiting == 1 && told.withLock { $0 } == 4)
         gate.set(open: true)
+        try #require(gate.waiting == 0)
         #expect(await fourth.value == 2)
     }
 

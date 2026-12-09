@@ -313,11 +313,11 @@ public final class TextureLibrary: Sendable {
     /// host's return. A loss reported after the host came back closes nothing and is repeated at once. A
     /// load attempts at most once per opening of the gate, so nothing spins.
     private func upload(_ container: TextureContainer, to page: any TexturePage, for id: TextureID) async throws(EngineError) {
-        while true {
-            let opening = await uploads.waitUntilOpen()
-            guard case .lostGPU(let failure) = try await backend.upload(container, to: page) else { return }
+        var opening = await uploads.waitUntilOpen()
+        while case .lostGPU(let failure) = try await backend.upload(container, to: page) {
             TextureLibrary.log.warning("upload of '\(id.name, privacy: .public)' lost the GPU (\(String(describing: failure), privacy: .public)); it is repeated")
             uploads.revoke(passedAt: opening)
+            opening = await uploads.waitUntilOpen()
         }
     }
 
