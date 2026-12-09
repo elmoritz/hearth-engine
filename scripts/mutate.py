@@ -532,7 +532,13 @@ def timeout_checks():
         for path, text in texts.items():
             with open(os.path.join(tmp, path), "w", encoding="utf-8") as f:
                 f.write(text)
-        on_disk = lambda: {path: open(os.path.join(tmp, path), encoding="utf-8").read() for path in texts}
+        def on_disk():
+            found = {}
+            for path in texts:
+                with open(os.path.join(tmp, path), encoding="utf-8") as f:
+                    found[path] = f.read()
+            return found
+
         files = parse_diff(diff)
         picked, total = plan(files, 3, tmp)
         whole, _ = plan(files, 24, tmp)
