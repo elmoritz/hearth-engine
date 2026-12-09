@@ -27,7 +27,7 @@ struct StagingReuse<Buffer> {
     }
 
     /// The idle buffer when it holds at least `length` bytes, taken out of the slot. `nil` when the caller has
-    /// to make one; a buffer too small stays idle until a larger one is returned.
+    /// to make one; a buffer too small stays idle, until a larger one is returned, the last upload ends or a purge.
     mutating func take(length: Int) -> Buffer? {
         guard let kept = idle, kept.length >= length else { return nil }
         idle = nil

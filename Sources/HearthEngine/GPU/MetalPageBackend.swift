@@ -25,8 +25,9 @@ final class MetalPage: TexturePage {
 }
 
 /// Pages on a Metal device: private storage, sampled only, filled by a blit from a shared staging buffer on the
-/// loader's own command queue. A staging buffer is reused only beside an upload in flight (`StagingReuse`). `replace(region:)` is never used (it writes uncompressed) and mips are never
-/// generated (E-TEX-2, E-TEX-6, E-TEX-7).
+/// loader's own command queue. `replace(region:)` is never used (it writes uncompressed) and mips are never
+/// generated (E-TEX-2, E-TEX-6, E-TEX-7). A staging buffer is reused only beside an upload in flight and never
+/// kept past the last one (`StagingReuse`, E-MEM-5).
 final class MetalPageBackend: PageBackend {
     /// Test switches. The defaults are the product.
     struct Controls: Sendable {
