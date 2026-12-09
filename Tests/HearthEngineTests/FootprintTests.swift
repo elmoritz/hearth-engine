@@ -3,7 +3,8 @@ import Darwin
 import Testing
 
 /// The footprint reading and its ledgers (E-HAR-6, HE-84). The kernel's call is handed in through
-/// `Footprint.reading(query:)`, so everything but the two live readings is judged on a struct the test filled.
+/// `Footprint.reading(query:)` and `Footprint.current(query:)`, so everything but the two live readings is judged
+/// on a struct the test filled.
 @Suite struct FootprintTests {
     static func info(phys: UInt64 = 0, graphics: Int64 = 0, purgeable: Int64 = 0) -> task_vm_info_data_t {
         var info = task_vm_info_data_t()
@@ -39,11 +40,45 @@ import Testing
         #expect(empty)
         #expect(reading == FootprintReading(physFootprint: 7, graphicsFootprint: 5, purgeableNonvolatile: 3))
 
-        // The kernel itself: a process has a footprint, and `current()` is the same query's first field.
+        // The kernel itself: a process has a footprint. That `current()` is the query's `phys_footprint` and no
+        // other field is pinned through the seam, by the test below; two live readings are not compared.
         let live = try #require(Footprint.reading())
         #expect(live.physFootprint > 0)
         let current = try #require(Footprint.current())
         #expect(current > 0)
+    }
+
+    @Test func `E-HAR-6 current is the phys_footprint of the one query, and nothing when it is refused`() {
+        // Three distinct values, each once in every place: `current` reading either ledger, or the largest or
+        // the smallest of the three, gives another number in at least one of the structs.
+        let structs: [(phys: UInt64, graphics: Int64, purgeable: Int64)] = [(7, 5, 3), (3, 7, 5), (5, 3, 7), (0, 5, 3), (.max, -2, .min)]
+        for values in structs {
+            var calls = 0
+            var counts = [mach_msg_type_number_t]()
+            let current = Footprint.current { info, count in
+                calls += 1
+                counts.append(count)
+                info = Self.info(phys: values.phys, graphics: values.graphics, purgeable: values.purgeable)
+                return KERN_SUCCESS
+            }
+            // A footprint of 0 the kernel answered with is 0, not a refusal.
+            #expect(current == values.phys, "\(values)")
+            #expect(current != UInt64(bitPattern: values.graphics) && current != UInt64(bitPattern: values.purgeable), "\(values)")
+            // The same single query `reading` makes, with the whole struct asked for.
+            #expect(calls == 1)
+            #expect(counts == [mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / 4)])
+        }
+        // Refused: nothing, whatever the query left in the struct, and it is still asked once.
+        for refusal in [KERN_FAILURE, KERN_INVALID_ARGUMENT, -1, 1, Int32.max, Int32.min] {
+            var calls = 0
+            let current = Footprint.current { info, _ in
+                calls += 1
+                info = Self.info(phys: 7, graphics: 5, purgeable: 3)
+                return refusal
+            }
+            #expect(current == nil, "result \(refusal)")
+            #expect(calls == 1)
+        }
     }
 
     @Test func `E-HAR-6 control a reading with only the graphics ledger changed differs`() {

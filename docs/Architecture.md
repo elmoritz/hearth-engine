@@ -1147,7 +1147,9 @@ Inside `HearthHarness`:
   the graphics ledger (`ledger_tag_graphics_footprint`) and `ledger_purgeable_nonvolatile` from the same
   `task_info(TASK_VM_INFO)` call (E-HAR-6, HE-84); `reading(from:)` is the mapping of a filled `task_vm_info`.
   It names no Metal type: the tests that print a reading add `MTLDevice.currentAllocatedSize` and the live page
-  count themselves. Nothing judges by the ledgers yet; E-TEX-11's and E-MEM-2's children print them.
+  count themselves. Both `current()` and `reading()` ask the kernel through one internal query (`current(query:)`,
+  `reading(query:)`), which the tests replace with a filled struct or a refusal. Nothing judges by the ledgers
+  yet; E-TEX-11's and E-MEM-2's children print them, a control's lines each behind `<id> control: `.
 - **`HarnessScene`**: a named scene, its textures and its frame as a function of `EngineTime`. `catalogue()` is the
   scene catalogue of D19; `postcard` is its smoke-test scene and stays opaque; `overlay` holds what is blended
   (alpha ramp, soft sprite, a moving half-transparent bar, a light, three sprites) over the swatch chart; `parts`

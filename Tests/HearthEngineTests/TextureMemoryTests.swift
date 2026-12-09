@@ -111,6 +111,19 @@ import Testing
             .allSatisfy { listed(output, "\(id) \($0) ")?.count == footprints.count }
     }
 
+    /// What a control child prints for `report`: every line of it behind "<id> control: ", so that in a log no
+    /// line of a control reads as one of the series the id is judged by. An empty line keeps its place.
+    static func controlReport(_ report: String, id: String) -> String {
+        report.split(separator: "\n", omittingEmptySubsequences: false).map { "\(id) control: \($0)" }.joined(separator: "\n")
+    }
+
+    /// How many lines of `output` name `id`, or `nil` when one of them does not start with the control's prefix:
+    /// what a control child's output is held to.
+    static func controlLines(_ output: String, id: String) -> Int? {
+        let naming = output.split(separator: "\n").filter { $0.contains(id) }
+        return naming.allSatisfy { $0.hasPrefix("\(id) control: ") } ? naming.count : nil
+    }
+
     /// What the cycles of E-MEM-2 left: the footprint after each unload, the device's figure at each of those
     /// readings, the accounted bytes of the pages one cycle loads, the cycle the series ended at because the
     /// device did not let its pages go, and what stood beside each reading (E-HAR-6).
@@ -254,12 +267,14 @@ import Testing
             guard let run = await TextureMemoryTests.cycleFootprints(retaining: true, settling: false),
                   let report = TextureMemoryTests.cycleReport(run)
             else { exit(0) }
-            print("E-MEM-2 control: \(report)")
+            print(TextureMemoryTests.controlReport(report, id: "E-MEM-2"))
             exit(run.footprints.count == 20 && TextureMemoryTests.cycleVerdict(run.footprints) == .outside ? 1 : 0)
         }
         let output = String(decoding: result?.standardOutputContent ?? [], as: UTF8.self)
         print(output)
         #expect(Self.printsLedger(output, id: "E-MEM-2") && Self.listed(output, "E-MEM-2 census.live ")?.count == 20)
+        // Five lists and the verdict, each behind the control's prefix: none reads as the real series in a log.
+        #expect(Self.controlLines(output, id: "E-MEM-2") == 6)
     }
 
     @Test(.requiresGPU) func `E-MEM-2 control a retained page never settles`() async {
@@ -268,7 +283,7 @@ import Testing
             guard let run = await TextureMemoryTests.cycleFootprints(retaining: true),
                   let report = TextureMemoryTests.cycleReport(run)
             else { exit(0) }
-            print("E-MEM-2 control: \(report)")
+            print(TextureMemoryTests.controlReport(report, id: "E-MEM-2"))
             let kept = run.pageBytes / 4
             let seen = run.unsettled.map { $0.cycle == 1 && $0.allocated == $0.target + kept && $0.yields == TextureMemoryTests.settleBound }
             exit(seen == true && run.footprints.isEmpty ? 1 : 0)
@@ -277,6 +292,8 @@ import Testing
         print(output)
         // The series ended before its first reading: the lines are there, and as empty as the footprints.
         #expect(Self.printsLedger(output, id: "E-MEM-2") && Self.listed(output, "E-MEM-2 census.live ")?.isEmpty == true)
+        // Five lists and the unsettled line, each behind the control's prefix.
+        #expect(Self.controlLines(output, id: "E-MEM-2") == 6)
     }
 
     // MARK: E-MEM-3
@@ -565,12 +582,14 @@ import Testing
             guard let run = await TextureMemoryTests.replaceFootprints(retaining: true),
                   let report = TextureMemoryTests.replaceRunReport(run)
             else { exit(0) }
-            print("E-TEX-11 control: \(report)")
+            print(TextureMemoryTests.controlReport(report, id: "E-TEX-11"))
             exit(TextureMemoryTests.replaceVerdict(run.footprints) == .outside ? 1 : 0)
         }
         let output = String(decoding: result?.standardOutputContent ?? [], as: UTF8.self)
         print(output)
         #expect(Self.printsLedger(output, id: "E-TEX-11") && Self.listed(output, "E-TEX-11 census.live ")?.count == 100)
+        // Five lists and the verdict, each behind the control's prefix: none reads as the real series in a log.
+        #expect(Self.controlLines(output, id: "E-TEX-11") == 6)
     }
 
     @Test func `E-TEX-11 the footprint baseline is the median of the readings after replaces 5 to 7`() throws {
@@ -820,7 +839,7 @@ import Testing
 
         let run = Self.replaceRun(Self.series(20 * Self.mib, count: 8)) { (Int64($0), 0, 7, 1) }
         let report = Self.replaceRunReport(run) ?? ""
-        #expect(Self.printsLedger(report, id: "E-TEX-11") && Self.printsLedger("E-TEX-11 control: " + report, id: "E-TEX-11"))
+        #expect(Self.printsLedger(report, id: "E-TEX-11") && Self.printsLedger(Self.controlReport(report, id: "E-TEX-11"), id: "E-TEX-11"))
         #expect(Self.listed(report, "E-TEX-11 census.live ")?.count == 8)
         // Under another id, without the footprints, without any one of the four lines, or with a line that has
         // one value fewer than there are readings: not printed.
@@ -840,6 +859,44 @@ import Testing
         }
         // The verdict line is not one of them: without it the lists are still all there.
         #expect(Self.printsLedger(lines.dropLast().joined(separator: "\n"), id: "E-TEX-11"))
+    }
+
+    @Test func `E-HAR-6 a control's report carries its prefix on every line`() {
+        #expect(Self.controlReport("a: [1]\nb: [2]\nc", id: "E-TEX-11") == "E-TEX-11 control: a: [1]\nE-TEX-11 control: b: [2]\nE-TEX-11 control: c")
+        // One line, no line, and an empty line between two: each keeps its place behind the prefix.
+        #expect(Self.controlReport("a", id: "E-MEM-2") == "E-MEM-2 control: a")
+        #expect(Self.controlReport("", id: "E-MEM-2") == "E-MEM-2 control: ")
+        #expect(Self.controlReport("a\n\nb\n", id: "X") == "X control: a\nX control: \nX control: b\nX control: ")
+
+        // A whole report, with its step line: seven lines, each behind the prefix, and still read back as lists.
+        let stepped = Self.replaceRun(Self.series(20 * Self.mib, changes: [41: Int64(5 * Self.mib / 2)])) { (Int64($0), 0, 7, 1) }
+        let report = Self.replaceRunReport(stepped) ?? ""
+        let control = Self.controlReport(report, id: "E-TEX-11")
+        let lines = control.split(separator: "\n", omittingEmptySubsequences: false)
+        #expect(lines.count == 7 && lines.allSatisfy { $0.hasPrefix("E-TEX-11 control: E-TEX-11 ") })
+        #expect(lines.map { String($0.dropFirst("E-TEX-11 control: ".count)) }.joined(separator: "\n") == report)
+        #expect(Self.printsLedger(control, id: "E-TEX-11") && Self.listed(control, "E-TEX-11 census.live ")?.count == 100)
+        // The E-MEM-2 control that never settles: its last line is behind the prefix as well.
+        let unsettled = CycleRun(pageBytes: 8, unsettled: Unsettled(cycle: 1, allocated: 3, target: 1, yields: 2))
+        let cycle = Self.controlReport(Self.cycleReport(unsettled) ?? "", id: "E-MEM-2")
+        #expect(cycle.hasSuffix("\nE-MEM-2 control: E-MEM-2 unsettled after cycle 1: currentAllocatedSize 3 after 2 yields, 1 with the cycle's pages gone"))
+        #expect(Self.controlLines(cycle, id: "E-MEM-2") == 6)
+
+        // What a control child's output is held to: every line that names the id starts with the prefix.
+        #expect(Self.controlLines(control, id: "E-TEX-11") == 7)
+        #expect(Self.controlLines(report, id: "E-TEX-11") == nil)
+        // The form before HE-84's review, the prefix on the first line only: not a control's output.
+        #expect(Self.controlLines("E-TEX-11 control: " + report, id: "E-TEX-11") == nil)
+        // One bare line among the seven, wherever it stands, and a prefix that is not at the start of its line.
+        for bare in 0..<7 {
+            var mixed = lines.map(String.init)
+            mixed[bare] = String(mixed[bare].dropFirst("E-TEX-11 control: ".count))
+            #expect(Self.controlLines(mixed.joined(separator: "\n"), id: "E-TEX-11") == nil, "line \(bare) bare")
+        }
+        #expect(Self.controlLines(" E-TEX-11 control: a", id: "E-TEX-11") == nil)
+        // Lines that do not name the id are not the control's and are not counted; no line at all is none.
+        #expect(Self.controlLines("warning: x\n" + control + "\n\nMetal: y", id: "E-TEX-11") == 7)
+        #expect(Self.controlLines("", id: "E-TEX-11") == 0 && Self.controlLines("E-MEM-2 control: a", id: "E-TEX-11") == 0)
     }
 
     @Test func `E-HAR-6 the E-TEX-11 children print the readings, the ledger and the verdict`() {

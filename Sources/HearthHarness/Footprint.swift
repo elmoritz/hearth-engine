@@ -23,25 +23,37 @@ public struct FootprintReading: Equatable, Sendable {
 /// (E-MEM-2, E-MEM-3), and the ledgers beside it (E-HAR-6). Read through `task_info(TASK_VM_INFO)`, which iOS
 /// has as well as macOS.
 public enum Footprint {
-    /// Bytes, or `nil` when the kernel refuses the query: the `physFootprint` of `reading()`.
+    /// What asks the kernel: handed a struct and its size in `natural_t` words, it fills the one and answers
+    /// with the call's result.
+    typealias Query = (inout task_vm_info_data_t, inout mach_msg_type_number_t) -> kern_return_t
+
+    /// Bytes, or `nil` when the kernel refuses the query: the `physFootprint` of one `reading()`.
     public static func current() -> UInt64? {
-        reading()?.physFootprint
+        current(query: kernel)
     }
 
     /// The footprint and its ledgers from one call, or `nil` when the kernel refuses the query.
     public static func reading() -> FootprintReading? {
-        reading { info, count in
-            withUnsafeMutablePointer(to: &info) { pointer in
-                pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
-                    task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
-                }
+        reading(query: kernel)
+    }
+
+    /// The one `task_info(TASK_VM_INFO)` call both public readings make.
+    static func kernel(_ info: inout task_vm_info_data_t, _ count: inout mach_msg_type_number_t) -> kern_return_t {
+        withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
             }
         }
     }
 
+    /// `current()` with the kernel's call handed in: the `phys_footprint` of `reading(query:)`, and `nil` with it.
+    static func current(query: Query) -> UInt64? {
+        reading(query: query)?.physFootprint
+    }
+
     /// `reading()` with the kernel's call handed in: `query` is asked once, with an empty struct and its size in
     /// `natural_t` words, and a result other than `KERN_SUCCESS` gives no reading, whatever it left in the struct.
-    static func reading(query: (inout task_vm_info_data_t, inout mach_msg_type_number_t) -> kern_return_t) -> FootprintReading? {
+    static func reading(query: Query) -> FootprintReading? {
         var info = task_vm_info_data_t()
         var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
         return query(&info, &count) == KERN_SUCCESS ? reading(from: info) : nil
