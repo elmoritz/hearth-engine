@@ -17,8 +17,9 @@ it is neither killed nor survived, and it is counted and listed apart. The limit
 the unmutated test run this script makes first is timed, and a mutant's run, which is the same
 command with the same --filter, gets --case-factor times that, and --case-floor seconds at least.
 --baseline-seconds (above 0) limits the unmutated test run and each mutant's build; an unmutated run
-it stops ends the script like a red one, with a line that says it was stopped. A run in which no
-mutant was killed or survived says so in its last line, whatever its exit code.
+it stops ends the script like a red one, with a line that says it was stopped. A run that planned
+mutants and in which none was killed or survived says so in a line after its TIMEOUT lines, whatever
+its exit code.
 
 The mutants are taken across the diff, not from its start (E-GATE-7): the changed mutable lines, in
 file and line order, are visited middle first, then the middles of the two halves, and so on, each
