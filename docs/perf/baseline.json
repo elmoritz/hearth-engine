@@ -481,6 +481,26 @@
    "unit": "ms",
    "value": 0.235458
   },
+  "staging.allocations_two_loads_apart": {
+   "kind": "count",
+   "unit": "n",
+   "value": 2.0
+  },
+  "staging.allocations_two_loads_beside_one_in_flight": {
+   "kind": "count",
+   "unit": "n",
+   "value": 1.0
+  },
+  "staging.idle_bytes_after_preload": {
+   "kind": "count",
+   "unit": "n",
+   "value": 0.0
+  },
+  "staging.preload_largest_side": {
+   "kind": "count",
+   "unit": "n",
+   "value": 8192.0
+  },
   "textures.live_pages_after_20_cycles": {
    "kind": "count",
    "unit": "n",

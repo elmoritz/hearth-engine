@@ -49,6 +49,35 @@ import Testing
         #expect(perMember == 1 && backend.uploads.count == 5 && after == 0)
     }
 
+    @Test(.requiresGPU) func `Perf E-MEM-5 idle staging bytes after a preload of the largest page`() async throws {
+        let left = try await TextureMemoryTests.preloadLargest()
+        Self.probe("staging.preload_largest_side", left.side)
+        Self.probe("staging.idle_bytes_after_preload", left.idle)
+        #expect(left.side == 8192 && left.idle == 0 && left.resident == 3)
+    }
+
+    @Test(.requiresGPU) func `Perf E-MEM-5 staging buffers made by two equal loads`() async throws {
+        // With nothing in flight each load makes its buffer.
+        let apart = try await TextureGPUTests.renderer()
+        _ = try await apart.textures.load("a", from: try TextureMemoryTests.mid(.red))
+        _ = try await apart.textures.load("b", from: try TextureMemoryTests.mid(.blue))
+        Self.probe("staging.allocations_two_loads_apart", apart.pages.stagingAllocations)
+        // Beside an upload held in flight the second takes the buffer the first returned.
+        let hold = UploadHold()
+        let beside = try await TextureGPUTests.renderer(controls: .init(beforeCommit: hold.beforeCommit))
+        hold.arm()
+        let held = Task { [textures = beside.textures] in try await textures.load("held", from: try TextureGPUTests.flat(.green)) }
+        await hold.gate.arrived(1)
+        let before = beside.pages.stagingAllocations
+        _ = try await beside.textures.load("a", from: try TextureMemoryTests.mid(.red))
+        _ = try await beside.textures.load("b", from: try TextureMemoryTests.mid(.blue))
+        let made = beside.pages.stagingAllocations - before
+        hold.gate.open()
+        _ = try await held.value
+        Self.probe("staging.allocations_two_loads_beside_one_in_flight", made)
+        #expect(apart.pages.stagingAllocations == 2 && made == 1 && before == 1)
+    }
+
     @Test(.requiresGPU) func `Perf E-TEX-11 live pages after 100 replaces`() async throws {
         let renderer = try await TextureGPUTests.renderer()
         _ = try await renderer.textures.load("a", from: try TextureGPUTests.flat(.red))
