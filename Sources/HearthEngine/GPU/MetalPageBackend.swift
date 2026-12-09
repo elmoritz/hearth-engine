@@ -25,7 +25,7 @@ final class MetalPage: TexturePage {
 }
 
 /// Pages on a Metal device: private storage, sampled only, filled by a blit from a shared staging buffer on the
-/// loader's own command queue. `replace(region:)` is never used (it writes uncompressed) and mips are never
+/// loader's own command queue. A staging buffer is reused only beside an upload in flight (`StagingReuse`). `replace(region:)` is never used (it writes uncompressed) and mips are never
 /// generated (E-TEX-2, E-TEX-6, E-TEX-7).
 final class MetalPageBackend: PageBackend {
     /// Test switches. The defaults are the product.
@@ -36,6 +36,8 @@ final class MetalPageBackend: PageBackend {
         var refuseStaging = false
         /// Awaited after the staging copy and before the commit, so a test can hold an upload (E-TEX-5).
         var beforeCommit: (@Sendable () async -> Void)?
+        /// Keep the largest staging buffer whatever is in flight, as before HE-69: the negative control of E-MEM-5.
+        var keepsIdleStaging = false
     }
 
     let door: TextureDoor
@@ -46,8 +48,9 @@ final class MetalPageBackend: PageBackend {
     private let queueHandle: MetalHandle<MTLCommandQueue>
     private let controls: Controls
     private let staged = OSAllocatedUnfairLock(initialState: 0)
-    /// One staging buffer kept for the next upload (the largest seen), so uploads do not churn allocations.
-    private let idleStaging = OSAllocatedUnfairLock<MetalHandle<MTLBuffer>?>(initialState: nil)
+    /// The staging buffer kept for the next upload, only while another upload is in flight (E-MEM-5): a burst of
+    /// loads does not churn allocations, and nothing is held once the last one ended.
+    private let stagingReuse: OSAllocatedUnfairLock<StagingReuse<MetalHandle<MTLBuffer>>>
 
     init(
         door: TextureDoor, maxTextureSide: Int = PixelImage.maximumDimension, controls: Controls = Controls()
@@ -55,6 +58,7 @@ final class MetalPageBackend: PageBackend {
         self.door = door
         self.maxTextureSide = maxTextureSide
         self.controls = controls
+        stagingReuse = OSAllocatedUnfairLock(initialState: StagingReuse(keepsWhenIdle: controls.keepsIdleStaging))
         let device = door.device
         queueHandle = MetalHandle(try requireGPU("loader command queue") { device.makeCommandQueue() })
         let probe = TextureSpec(
@@ -77,7 +81,7 @@ final class MetalPageBackend: PageBackend {
     }
 
     func upload(_ container: TextureContainer, to page: any TexturePage) async throws(EngineError) {
-        let (commands, staging) = try drained { () throws(EngineError) in try encode(container, to: page) }
+        let (commands, buffer) = try drained { () throws(EngineError) in try begin(container, to: page) }
         if let hold = controls.beforeCommit {
             await hold()
         }
@@ -87,9 +91,9 @@ final class MetalPageBackend: PageBackend {
             }
             commands.commit()
         }
-        // The staging buffer is free again once the blit ran. Released here, after the continuation, rather than
+        // The staging buffer is free again once the blit ran. Returned here, after the continuation, rather than
         // in the completion handler: the handler runs on Metal's thread, ordered by nothing Swift can see.
-        releaseStaging(staging)
+        finish(buffer)
         if let failure {
             // cov:allow - a committed blit cannot be made to fail from a test
             throw failure
@@ -98,10 +102,10 @@ final class MetalPageBackend: PageBackend {
 
     func uploadAndWait(_ container: TextureContainer, to page: any TexturePage) throws(EngineError) {
         try drained { () throws(EngineError) in
-            let (commands, staging) = try encode(container, to: page)
+            let (commands, buffer) = try begin(container, to: page)
             commands.commit()
             commands.waitUntilCompleted()
-            releaseStaging(staging)
+            finish(buffer)
             if let failure = MetalPageBackend.failure(of: commands) {
                 // cov:allow - a committed blit cannot be made to fail from a test
                 throw failure
@@ -112,6 +116,26 @@ final class MetalPageBackend: PageBackend {
     private static func failure(of commands: MTLCommandBuffer) -> EngineError? {
         commands.status == .completed
             ? nil : .gpuFailure("texture upload: \(commands.error.map { "\($0)" } ?? "not completed")")
+    }
+
+    /// Counts an upload in flight and encodes it. The upload is in flight until `finish`, on both upload paths;
+    /// one whose encode throws ends here, without a buffer.
+    private func begin(
+        _ container: TextureContainer, to page: any TexturePage
+    ) throws(EngineError) -> (MTLCommandBuffer, MetalHandle<MTLBuffer>) {
+        stagingReuse.withLock { $0.begin() }
+        do {
+            return try encode(container, to: page)
+        } catch {
+            stagingReuse.withLock { $0.end(returning: nil) }
+            throw error
+        }
+    }
+
+    /// Ends an upload and returns its staging buffer: kept while another upload is in flight, dropped otherwise.
+    private func finish(_ buffer: MetalHandle<MTLBuffer>) {
+        let length = buffer.object.length
+        stagingReuse.withLock { $0.end(returning: (buffer: buffer, length: length)) }
     }
 
     /// One staging buffer holding every level, one blit per level with that level's own row and image strides.
@@ -157,32 +181,28 @@ final class MetalPageBackend: PageBackend {
     }
 
     private func acquireStaging(length: Int) throws(EngineError) -> MTLBuffer {
-        if let idle = idleStaging.withLock({ slot -> MetalHandle<MTLBuffer>? in
-            guard let buffer = slot, buffer.object.length >= length else { return nil }
-            slot = nil
-            return buffer
-        }) {
+        if let idle = stagingReuse.withLock({ $0.take(length: length) }) {
             return idle.object
         }
         let device = door.device
         let refuse = controls.refuseStaging
-        return try requireGPU("staging buffer") { refuse ? nil : device.makeBuffer(length: length, options: .storageModeShared) }
+        let made = try requireGPU("staging buffer") { refuse ? nil : device.makeBuffer(length: length, options: .storageModeShared) }
+        stagingReuse.withLock { $0.allocated() }
+        return made
     }
 
     func purgeCaches() {
-        idleStaging.withLock { $0 = nil }
+        stagingReuse.withLock { $0.purge() }
     }
 
-    /// Bytes held by the idle staging buffer.
-    var idleStagingBytes: Int { idleStaging.withLock { $0?.object.length ?? 0 } }
+    /// Bytes held by the idle staging buffer: 0 whenever no upload is in flight (E-MEM-5).
+    var idleStagingBytes: Int { stagingReuse.withLock { $0.idleBytes } }
 
-    private func releaseStaging(_ buffer: MetalHandle<MTLBuffer>) {
-        idleStaging.withLock { slot in
-            if (slot?.object.length ?? 0) < buffer.object.length {
-                slot = buffer
-            }
-        }
-    }
+    /// Staging buffers made so far; an upload that took the idle one made none.
+    var stagingAllocations: Int { stagingReuse.withLock { $0.allocations } }
+
+    /// Uploads that have started and not yet returned their staging buffer.
+    var uploadsInFlight: Int { stagingReuse.withLock { $0.inFlight } }
 
     /// The bytes of one level of `page`, read back through a blit: texel rows for RGBA8, block rows for ASTC.
     func readBack(_ page: any TexturePage, level: Int, encoding: TextureEncoding) throws(EngineError) -> [UInt8] {

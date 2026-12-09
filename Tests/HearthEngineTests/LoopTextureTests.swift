@@ -274,7 +274,8 @@ struct ScreenRig {
         let bytes = try await textures.load("used", from: try Self.flat(.green)).bytes
         rig.source.quads = [Self.textured("used")]
         #expect(await rig.draw() == .completed)
-        #expect(rig.pages.idleStagingBytes > 0)
+        // No upload is in flight, so no staging buffer is idle (E-MEM-5): until HE-69 the largest was kept here.
+        #expect(rig.pages.idleStagingBytes == 0 && rig.pages.stagingAllocations == 1)
         rig.warnings.deliver(.critical)
         #expect(textures.usage.bytes == 0 && textures.usage.residentCount == 0)
         #expect(rig.pages.census.live == 0 && rig.pages.idleStagingBytes == 0)
@@ -284,6 +285,28 @@ struct ScreenRig {
         // Purged textures come back through the loop's library.
         _ = try await textures.load("used", from: try Self.flat(.green))
         #expect(textures.usage.bytes == bytes)
+    }
+
+    @Test(.requiresGPU) func `E-MEM-3 on screen critical pressure drops the staging buffer kept beside an upload in flight`() async throws {
+        let hold = UploadHold()
+        let rig = try await ScreenRig(controls: MetalPageBackend.Controls(beforeCommit: hold.beforeCommit))
+        let textures = rig.loop.textures
+        hold.arm()
+        let source = try Self.flat(.green)
+        let held = Task { try await textures.load("held", from: source) }
+        await hold.gate.arrived(1)
+        let other = try await textures.load("other", from: try Self.flat(.red)).bytes
+        // Kept for the next upload, since one is in flight: 4 x 4 texels of one level.
+        #expect(rig.pages.idleStagingBytes == 64 && rig.pages.uploadsInFlight == 1)
+        rig.warnings.deliver(.critical)
+        #expect(rig.pages.idleStagingBytes == 0 && rig.pages.uploadsInFlight == 1)
+        #expect(rig.events == [.texturesPurged(.all, bytes: other)])
+        #expect(textures.usage.residentCount == 0 && textures.usage.pendingCount == 1)
+        hold.gate.open()
+        _ = try await held.value
+        // The held upload lands after the purge, and as the last in flight leaves nothing idle.
+        #expect(rig.pages.idleStagingBytes == 0 && rig.pages.uploadsInFlight == 0)
+        #expect(textures.info("held") != nil && textures.usage.residentCount == 1)
     }
 
     @Test(.requiresGPU) func `E-MEM-3 on screen a warning during a frame in flight keeps its page until it completes`() async throws {

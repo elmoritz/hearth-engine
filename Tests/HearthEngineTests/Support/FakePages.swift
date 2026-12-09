@@ -89,6 +89,33 @@ final class Gate: Sendable {
     }
 }
 
+/// Holds one upload of a `MetalPageBackend` before its commit, in flight, while the others run through: the
+/// first to reach `beforeCommit` after `arm()` waits at `gate` (E-MEM-5).
+final class UploadHold: Sendable {
+    let gate = Gate()
+    private let armed = OSAllocatedUnfairLock(initialState: false)
+
+    init() {}
+
+    /// The next upload to reach its commit is held; the ones after it are not.
+    func arm() {
+        armed.withLock { $0 = true }
+    }
+
+    /// What `MetalPageBackend.Controls.beforeCommit` is set to.
+    var beforeCommit: @Sendable () async -> Void {
+        { [self] in
+            let held = armed.withLock { armed -> Bool in
+                defer { armed = false }
+                return armed
+            }
+            if held {
+                await gate.pass()
+            }
+        }
+    }
+}
+
 /// The hand-driven `PageBackend` of the library tests.
 final class FakePageBackend: PageBackend {
     struct Upload: Sendable {

@@ -745,8 +745,16 @@ The engine imports nothing of the harness or the host view, and `HearthGrid` not
   other renderer is refused by the frozen set. The id pass is the same in both pass layouts and counts nothing in
   `GPUCounters`.
 - **`GPU/PageBackend`** is the texture half of the boundary; **`GPU/MetalPageBackend`** fills private pages from a
-  shared staging buffer (one kept idle for reuse, released by `purge`) with one blit per level, on its own queue,
-  and refuses a side past a probed limit below 8192 (`textureTooLarge`). **`GPU/DescribedPages`** (HE-27) is a
+  shared staging buffer with one blit per level, on its own queue, and refuses a side past a probed limit below
+  8192 (`textureTooLarge`). **`GPU/StagingReuse`** (HE-69, E-MEM-5; internal, pure, generic over the buffer) is
+  the rule for that buffer: an upload is in flight from its start until it returns its buffer, on the
+  asynchronous path and on `setTexture`'s synchronous one; a returned buffer is kept idle only while another
+  upload is in flight (the larger of it and the one already idle), for the next upload to take when it is large
+  enough; the last upload to end leaves nothing idle, and `purge` drops an idle buffer at once. So a burst of
+  overlapping loads reuses a buffer, loads one after another (a preload's members) make one each, and after a
+  preload the engine holds its pages and no scratch memory: the staging buffer is never counted in
+  `TextureUsage`, since a budget must not evict pages for memory the host cannot release, and for the same
+  reason it is not kept (341 MiB after one 8192-square RGBA8 page with mips, before HE-69). **`GPU/DescribedPages`** (HE-27) is a
   second `PageBackend` with no Metal: pages are audited and accounted (the sum of their level bytes) and hold no
   texture. `TextureLibrary.described(budget:)` is a library over it, which can feed a `DrawList` and nothing
   else: the Metal back end refuses a page that is not its own. **`GPU/TexturePolicy`** (pure) audits

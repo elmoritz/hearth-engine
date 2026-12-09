@@ -47,8 +47,8 @@ import Testing
 
     /// The figure of `MTLDevice.currentAllocatedSize` at which a cycle's pages are gone: its value before the
     /// cycle's loads. Cycle 1 cannot return there, since the first load and the first frame make what the
-    /// engine keeps (the idle staging buffer, the renderer's buffers), so its target is the figure with the
-    /// pages resident and the frame drawn (`peak`), less the pages' accounted bytes.
+    /// engine keeps (the renderer's buffers; until HE-69 the idle staging buffer too), so its target is the
+    /// figure with the pages resident and the frame drawn (`peak`), less the pages' accounted bytes.
     static func settleTarget(cycle: Int, before: Int, peak: Int, pageBytes: Int) -> Int {
         cycle == 1 ? peak - pageBytes : before
     }
@@ -326,7 +326,8 @@ import Testing
         try autoreleasepool {
             _ = try renderer.render(Self.frame, target: Self.target)
         }
-        #expect(renderer.pages.idleStagingBytes > 0)
+        // No upload is in flight, so no staging buffer is idle (E-MEM-5): until HE-69 the largest was kept here.
+        #expect(renderer.pages.idleStagingBytes == 0 && renderer.pages.stagingAllocations == 4)
         renderer.textures.purge(.all)
         #expect(renderer.pages.idleStagingBytes == 0)
         #expect(renderer.textures.usage.bytes == 0)
@@ -360,6 +361,203 @@ import Testing
             exit(accounted >= 64 << 20 && drop > 0 ? 0 : 1)
         }
         print(String(decoding: result?.standardOutputContent ?? [], as: UTF8.self))
+    }
+
+    @Test(.requiresGPU) func `E-MEM-3 a purge drops the staging buffer kept beside an upload in flight`() async throws {
+        let hold = UploadHold()
+        let renderer = try await TextureGPUTests.renderer(controls: .init(beforeCommit: hold.beforeCommit))
+        let pages = renderer.pages
+        hold.arm()
+        let held = Task { [textures = renderer.textures] in try await textures.load("held", from: try TextureGPUTests.flat(.green)) }
+        await hold.gate.arrived(1)
+        let other = try await renderer.textures.load("other", from: try TextureGPUTests.flat(.red)).bytes
+        // Kept for the next upload, since one is in flight: 4 x 4 texels of one level.
+        #expect(pages.idleStagingBytes == 64 && pages.uploadsInFlight == 1)
+        // No frame has named a page, so the warning's level finds none to release; the cache goes all the same.
+        #expect(renderer.textures.purge(.unused) == 0)
+        #expect(pages.idleStagingBytes == 0 && pages.uploadsInFlight == 1)
+        #expect(renderer.textures.info("other")?.bytes == other)
+        hold.gate.open()
+        _ = try await held.value
+        #expect(pages.idleStagingBytes == 0 && pages.uploadsInFlight == 0)
+        #expect(renderer.textures.info("held") != nil && renderer.textures.usage.residentCount == 2)
+    }
+
+    // MARK: E-MEM-5
+
+    /// The level bytes of a `side`-square RGBA8 page with its full mip chain.
+    static func chainBytes(_ side: Int) -> Int {
+        (0..<TextureContainer.maximumLevelCount(width: side, height: side)).reduce(0) { total, level in
+            total + max(1, side >> level) * max(1, side >> level) * 4
+        }
+    }
+
+    /// A `side`-square RGBA8 file with its full mip chain, opaque white. Built a level at a time, not a texel
+    /// at a time: at 8192 it holds 357,913,940 bytes of levels.
+    static func whitePage(_ side: Int) -> Data {
+        let levels = (0..<TextureContainer.maximumLevelCount(width: side, height: side)).map { level in
+            [UInt8](repeating: 255, count: max(1, side >> level) * max(1, side >> level) * 4)
+        }
+        return KTX2File(encoding: .rgba8, colorSpace: .sRGB, alpha: .premultiplied, width: side, height: side, levels: levels).encode()
+    }
+
+    /// What a preload of three members, the second the largest page, left behind.
+    struct PreloadStaging: Equatable {
+        /// The side of the largest member.
+        var side: Int
+        var resident: Int
+        var failures: Int
+        /// Bytes that went through staging buffers.
+        var staged: Int
+        var idle: Int
+        var inFlight: Int
+        var allocations: Int
+        /// Whether `TextureUsage.bytes` is the sum of the three pages and nothing else.
+        var usageIsPages: Bool
+    }
+
+    /// Preloads a 4-square page, the largest page and a 64-square page with its mips, in that order. The largest
+    /// is 8192 square: pages stop there (D18) and no device the suite runs on has a lower limit (the Simulator's
+    /// is 8192); one that had would be given the largest page it takes.
+    static func preloadLargest(controls: MetalPageBackend.Controls = .init()) async throws -> PreloadStaging {
+        let renderer = try await TextureGPUTests.renderer(controls: controls)
+        let side = min(8192, renderer.pages.maxTextureSide)
+        let members = [
+            TextureSet.Member("small", try TextureGPUTests.flat(.red)),
+            TextureSet.Member("largest", .bytes(whitePage(side))),
+            TextureSet.Member("mid", .bytes(try TextureFixtures.flatLevels(width: 64, height: 64) { _ in .blue })),
+        ]
+        let result = await renderer.textures.preload(TextureSet(name: "largest", members: members)) { _ in }
+        let pageBytes = members.compactMap { renderer.textures.info($0.id)?.bytes }
+        return PreloadStaging(
+            side: side, resident: result.resident.count, failures: result.failures.count, staged: renderer.pages.stagedBytes,
+            idle: renderer.pages.idleStagingBytes, inFlight: renderer.pages.uploadsInFlight,
+            allocations: renderer.pages.stagingAllocations,
+            usageIsPages: pageBytes.count == 3 && renderer.textures.usage.bytes == pageBytes.reduce(0, +))
+    }
+
+    /// The two preloads of an 8192-square page run one after the other: each holds the file, the staging buffer
+    /// and the page at once, about a gigabyte.
+    @Suite(.serialized) struct LargestPage {
+        @Test(.requiresGPU) func `E-MEM-5 after a preload whose largest member is an 8192-square page no staging buffer is idle`() async throws {
+            let left = try await TextureMemoryTests.preloadLargest()
+            #expect(left.side == 8192 && TextureMemoryTests.chainBytes(8192) == 357_913_940)
+            // The members load one after another, so each made its buffer, and the last to end left none.
+            #expect(left == PreloadStaging(
+                side: 8192, resident: 3, failures: 0, staged: 64 + 357_913_940 + 21_844, idle: 0, inFlight: 0, allocations: 3,
+                usageIsPages: true))
+        }
+
+        @Test(.requiresGPU) func `E-MEM-5 control a buffer kept unconditionally is idle after the preload`() async throws {
+            // The rule before HE-69: the largest buffer stays, 341 MiB the registry does not count, and the
+            // third member took it instead of making one.
+            let left = try await TextureMemoryTests.preloadLargest(controls: .init(keepsIdleStaging: true))
+            #expect(left == PreloadStaging(
+                side: 8192, resident: 3, failures: 0, staged: 64 + 357_913_940 + 21_844, idle: 357_913_940, inFlight: 0,
+                allocations: 2, usageIsPages: true))
+        }
+    }
+
+    /// A 64-square RGBA8 file with its full mip chain in one colour: 21,844 bytes of levels.
+    static func mid(_ color: RGBA8) throws -> TextureSource {
+        .bytes(try TextureFixtures.flatLevels(width: 64, height: 64) { _ in color })
+    }
+
+    /// Level 0 of the page of `id`, read back.
+    static func topLevel(_ renderer: OffscreenRenderer, _ id: TextureID) throws -> [UInt8] {
+        try renderer.pages.readBack(try #require(TextureGPUTests.page(renderer, id)), level: 0, encoding: .rgba8)
+    }
+
+    @Test(.requiresGPU) func `E-MEM-5 two equal loads beside an upload in flight share one staging buffer`() async throws {
+        let hold = UploadHold()
+        let renderer = try await TextureGPUTests.renderer(controls: .init(beforeCommit: hold.beforeCommit))
+        let pages = renderer.pages
+        hold.arm()
+        let held = Task { [textures = renderer.textures] in try await textures.load("held", from: try TextureGPUTests.flat(.green)) }
+        await hold.gate.arrived(1)
+        #expect(pages.uploadsInFlight == 1 && pages.stagingAllocations == 1 && pages.idleStagingBytes == 0)
+        _ = try await renderer.textures.load("a", from: try Self.mid(.red))
+        // The first of the two made its buffer, and it is idle between them at its length.
+        #expect(pages.stagingAllocations == 2 && pages.idleStagingBytes == 21_844 && pages.uploadsInFlight == 1)
+        _ = try await renderer.textures.load("b", from: try Self.mid(.blue))
+        // The second took it: one buffer for the two.
+        #expect(pages.stagingAllocations == 2 && pages.idleStagingBytes == 21_844 && pages.uploadsInFlight == 1)
+        // Each page holds its own file: the reused buffer was the second's alone while its blit ran.
+        #expect(try Self.topLevel(renderer, "a") == [UInt8]((0..<64 * 64).flatMap { _ in [255, 0, 0, 255] as [UInt8] }))
+        #expect(try Self.topLevel(renderer, "b") == [UInt8]((0..<64 * 64).flatMap { _ in [0, 0, 255, 255] as [UInt8] }))
+        hold.gate.open()
+        _ = try await held.value
+        // The held upload was the last in flight: nothing stays idle.
+        #expect(pages.idleStagingBytes == 0 && pages.uploadsInFlight == 0 && pages.stagingAllocations == 2)
+    }
+
+    @Test(.requiresGPU) func `E-MEM-5 two equal loads with nothing in flight make a buffer each`() async throws {
+        let renderer = try await TextureGPUTests.renderer()
+        let pages = renderer.pages
+        #expect(pages.stagingAllocations == 0 && pages.idleStagingBytes == 0 && pages.uploadsInFlight == 0)
+        _ = try await renderer.textures.load("a", from: try Self.mid(.red))
+        #expect(pages.stagingAllocations == 1 && pages.idleStagingBytes == 0 && pages.uploadsInFlight == 0)
+        _ = try await renderer.textures.load("b", from: try Self.mid(.blue))
+        #expect(pages.stagingAllocations == 2 && pages.idleStagingBytes == 0 && pages.uploadsInFlight == 0)
+        #expect(try Self.topLevel(renderer, "b") == [UInt8]((0..<64 * 64).flatMap { _ in [0, 0, 255, 255] as [UInt8] }))
+    }
+
+    @Test(.requiresGPU) func `E-MEM-5 beside an upload in flight a larger load makes its own buffer and a smaller one takes it`() async throws {
+        let hold = UploadHold()
+        let renderer = try await TextureGPUTests.renderer(controls: .init(beforeCommit: hold.beforeCommit))
+        let pages = renderer.pages
+        hold.arm()
+        let held = Task { [textures = renderer.textures] in try await textures.load("held", from: try TextureGPUTests.flat(.green)) }
+        await hold.gate.arrived(1)
+        _ = try await renderer.textures.load("a", from: try Self.mid(.red))
+        #expect(pages.stagingAllocations == 2 && pages.idleStagingBytes == 21_844)
+        // 128 square with its mips is 87,380 bytes: more than the idle buffer holds, so it makes its own, and
+        // the larger of the two is the one kept.
+        _ = try await renderer.textures.load("large", from: .bytes(try TextureFixtures.flatLevels(width: 128, height: 128) { _ in .blue }))
+        #expect(Self.chainBytes(128) == 87_380)
+        #expect(pages.stagingAllocations == 3 && pages.idleStagingBytes == 87_380)
+        // A smaller load takes the larger buffer and returns it.
+        _ = try await renderer.textures.load("b", from: try Self.mid(.magenta))
+        #expect(pages.stagingAllocations == 3 && pages.idleStagingBytes == 87_380 && pages.uploadsInFlight == 1)
+        #expect(try Self.topLevel(renderer, "b") == [UInt8]((0..<64 * 64).flatMap { _ in [255, 0, 255, 255] as [UInt8] }))
+        hold.gate.open()
+        _ = try await held.value
+        #expect(pages.idleStagingBytes == 0 && pages.uploadsInFlight == 0)
+    }
+
+    @Test(.requiresGPU) func `E-MEM-5 setTexture follows the rule`() async throws {
+        let hold = UploadHold()
+        let renderer = try await TextureGPUTests.renderer(controls: .init(beforeCommit: hold.beforeCommit))
+        let pages = renderer.pages
+        // Alone, the synchronous upload leaves nothing idle.
+        try renderer.setTexture("first", image: try PixelImage(width: 4, height: 4, filledWith: .red))
+        #expect(pages.stagingAllocations == 1 && pages.idleStagingBytes == 0 && pages.uploadsInFlight == 0)
+        // Beside a load in flight its buffer is kept: 8 x 8 texels of one level.
+        hold.arm()
+        let held = Task { [textures = renderer.textures] in try await textures.load("held", from: try TextureGPUTests.flat(.green)) }
+        await hold.gate.arrived(1)
+        try renderer.setTexture("second", image: try PixelImage(width: 8, height: 8, filledWith: .blue))
+        #expect(pages.stagingAllocations == 3 && pages.idleStagingBytes == 256 && pages.uploadsInFlight == 1)
+        // And the next synchronous upload takes it.
+        try renderer.setTexture("third", image: try PixelImage(width: 8, height: 8, filledWith: .green))
+        #expect(pages.stagingAllocations == 3 && pages.idleStagingBytes == 256)
+        hold.gate.open()
+        _ = try await held.value
+        #expect(pages.idleStagingBytes == 0 && pages.uploadsInFlight == 0)
+    }
+
+    @Test(.requiresGPU) func `E-MEM-5 a refused staging buffer leaves no upload in flight`() async throws {
+        let renderer = try await TextureGPUTests.renderer(controls: .init(refuseStaging: true))
+        let pages = renderer.pages
+        await #expect(throws: EngineError.gpuFailure("staging buffer: the device returned nothing")) {
+            try await renderer.textures.load("a", from: try TextureGPUTests.flat(.red))
+        }
+        #expect(pages.uploadsInFlight == 0 && pages.stagingAllocations == 0 && pages.idleStagingBytes == 0)
+        // The synchronous path ends its upload the same way.
+        #expect(throws: EngineError.gpuFailure("staging buffer: the device returned nothing")) {
+            try renderer.setTexture("b", image: try PixelImage(width: 4, height: 4, filledWith: .red))
+        }
+        #expect(pages.uploadsInFlight == 0 && pages.stagingAllocations == 0 && pages.idleStagingBytes == 0)
     }
 
     // MARK: E-TEX-11
