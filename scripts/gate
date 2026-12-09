@@ -47,7 +47,9 @@ full (once per review round, started by the loop) adds:
               A mutant whose tests were stopped by the case limit (twice the unmutated run's time, 60
               seconds at least) is a TIMEOUT, not a kill: the step warns and lists it, as it does a
               survivor, and fails when mutants were stopped and none was killed or survived, because
-              such a run judged nothing (E-GATE-7). summary.json lists both (`survivors`, `timeouts`)
+              such a run judged nothing (E-GATE-7). summary.json lists both (`survivors`, `timeouts`).
+              A run whose mutants were all invalid (none built, or a build was stopped) judged nothing
+              either: the step warns with the line that says so
   perf        scripts/perf.py check: probes against docs/perf/baseline.json
 
 Before Package.swift exists only lint and selftest run and the rest report `skip`.
@@ -687,7 +689,8 @@ def mutation_note(code, out):
     """(status, detail, lines, survivors, timeouts) of the mutation step from mutate.py's exit code and output. A
     mutant the case limit stopped is no kill (E-GATE-7): its TIMEOUT line is shown like a survivor's and the step
     warns, and a run in which mutants were stopped and none was judged (exit 2) fails, with those lines and the
-    line that says so. A run that failed shows what follows its head line: for a red baseline (E-GATE-2) the
+    line that says so. A run that exits 0 and says that it judged no mutant (every one invalid) warns with that
+    line: it is not `ok` without a word. A run that failed shows what follows its head line: for a red baseline (E-GATE-2) the
     tests that failed, which are twelve lines at most, the number a step prints. Of more than twelve the last
     are shown: a tree that was not restored is said at the end, after the survivors."""
     all_lines = out.strip().splitlines()
@@ -695,7 +698,9 @@ def mutation_note(code, out):
     surv = [l for l in all_lines if l.startswith("SURVIVED")]
     stopped = [l for l in all_lines if l.startswith("TIMEOUT")]
     if code == 0:
-        return ("warn" if surv or stopped else "ok"), head.split(": ", 1)[-1], surv + stopped, surv, stopped
+        unjudged = [l for l in all_lines if l.startswith("mutate: no mutant was judged")]
+        shown = surv + stopped + unjudged
+        return ("warn" if shown else "ok"), head.split(": ", 1)[-1], shown, surv, stopped
     rest = all_lines[all_lines.index(head) + 1:] if head else all_lines
     return "FAIL", head.split(": ", 1)[-1], rest[-12:], surv, stopped
 
@@ -1069,6 +1074,15 @@ def self_test():
          == ("FAIL", "1 of 1 possible mutants run (1 planned, 9s): 0 killed, 0 survived, 1 timed out, 0 invalid; case limit 60.0s (2 x the unmutated run's 4.0s)",
              ["TIMEOUT a.swift:2 [x] `a` -> `b`", "mutate: no mutant was judged: every one that built was stopped"], [],
              ["TIMEOUT a.swift:2 [x] `a` -> `b`"])),
+        ("E-GATE-7 a run of only invalid mutants warns with the line that says none was judged, and lists no survivor or timeout",
+         mutation_note(
+            0, "mutation: 1 of 1 possible mutants run (1 planned, 9s): 0 killed, 0 survived, 0 timed out, 1 invalid; case limit 60.0s (2 x the unmutated run's 4.0s)\n"
+               "mutate: no mutant was judged: none got as far as its tests, so this run shows nothing about the changed lines\n")
+         == ("warn", "1 of 1 possible mutants run (1 planned, 9s): 0 killed, 0 survived, 0 timed out, 1 invalid; case limit 60.0s (2 x the unmutated run's 4.0s)",
+             ["mutate: no mutant was judged: none got as far as its tests, so this run shows nothing about the changed lines"], [], [])),
+        ("E-GATE-7 a diff with no mutable line is ok: there was nothing to judge", mutation_note(
+            0, "mutate: 0 mutants (no mutable changed line under Sources/)\n")
+         == ("ok", "0 mutants (no mutable changed line under Sources/)", [], [], [])),
         ("the mutation step keeps a red baseline in the run directory", after(
             mutation_command("abc123", "/runs/r1", {}), "--baseline-out") == "/runs/r1/mutation-baseline.log"),
         ("the mutation step's command is mutate.py over the base with its results in the run directory",

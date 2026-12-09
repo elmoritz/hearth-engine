@@ -79,7 +79,8 @@ The catalogue says what must be true. These rules say what a test has to look li
    answered: a new test, or one line in the ticket's Evidence saying why the change is equivalent. A mutant the
    case limit stopped (`TIMEOUT`, E-GATE-7) was judged by no test and is no kill: the step warns and lists it,
    Evidence names it with what is known about why its tests did not end, and a run in which mutants were stopped
-   and none was killed or survived fails the step. The step's head line says how many mutants it judged; a step
+   and none was killed or survived fails the step. A run whose mutants were all invalid (none built) judged
+   nothing either: the step warns with the line that says so. The step's head line says how many mutants it judged; a step
    that is `ok` on three of ninety says that much and no more.
 10. **Numbers the catalogue states get a probe.** A row that names a count (draws per frame, pipelines, bytes)
     gets a `PERF` count probe (`scripts/perf.py`), so the next ticket cannot raise it unnoticed. A `time` probe
