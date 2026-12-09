@@ -9,13 +9,16 @@ For each line the branch added or changed under Sources/ (Swift and Metal), it m
 change at a time (a comparison, an operator, a blend factor, a constant), rebuilds, and runs the
 tests. A mutant the tests fail on is killed. One they pass on SURVIVED: either no test asserts
 that line's behaviour, or the change is equivalent. The reviewer decides which; this script only
-reports. A mutant that does not compile is discarded (invalid).
+reports. A mutant that does not compile is discarded (invalid), and so is one whose build was
+stopped by --baseline-seconds: `invalid` counts both.
 
 A mutant whose test run is stopped by the case limit is a TIMEOUT (E-GATE-7): no test judged it, so
 it is neither killed nor survived, and it is counted and listed apart. The limit is not a constant:
 the unmutated test run this script makes first is timed, and a mutant's run, which is the same
 command with the same --filter, gets --case-factor times that, and --case-floor seconds at least.
---baseline-seconds limits the unmutated test run and each mutant's build.
+--baseline-seconds (above 0) limits the unmutated test run and each mutant's build; an unmutated run
+it stops ends the script like a red one, with a line that says it was stopped. A run in which no
+mutant was killed or survived says so in its last line, whatever its exit code.
 
 The mutants are taken across the diff, not from its start (E-GATE-7): the changed mutable lines, in
 file and line order, are visited middle first, then the middles of the two halves, and so on, each
@@ -30,10 +33,12 @@ it prints one line per test that failed, with the test's first issue (the first 
 count of the rest), and writes every baseline command with its whole output to --baseline-out; a
 build that fails prints its error lines. A green baseline writes nothing there.
 
-Exit codes: 0 ran (survivors or not), 1 could not run (dirty tree, no package, a limit that is no
-limit, the unmutated tests fail), 2 ran and judged nothing: at least one mutant was stopped by the
-case limit and none was killed or survived, 3 the tree was not restored (never seen; the file names
-are printed).
+Exit codes: 0 ran (survivors or not; also a run whose mutants were all invalid, which says that it
+judged nothing), 1 could not run (dirty tree, no package, a limit that is no limit, the unmutated
+tests fail or do not end within --baseline-seconds), 2 ran and judged nothing: at least one mutant
+was stopped by the case limit and none was killed or survived, 3 the tree was not restored (never
+seen; the file names are printed). 2 is also what argparse exits with on an option it cannot read
+(`--case-factor abc`), with its usage and no `mutation:` line; the gate fails the step on either.
 """
 import argparse
 import json
@@ -92,12 +97,15 @@ def outcome(code):
     return "timeout" if code == TIMED_OUT else "killed"
 
 
-def limits_error(factor, floor):
-    """Why these two are no case limit, or None. A factor below 1 would stop an unmutated run."""
+def limits_error(factor, floor, baseline_limit):
+    """Why these three are no limits, or None. A factor below 1 would stop an unmutated run, and so would a
+    baseline limit of no seconds, which would then read as a red baseline."""
     if not (math.isfinite(factor) and factor >= 1):
         return "mutate: --case-factor must be a number of at least 1 (the case limit is that many times the unmutated run)"
     if not (math.isfinite(floor) and floor >= 0):
         return "mutate: --case-floor must be a number of seconds, 0 or more"
+    if not baseline_limit > 0:
+        return "mutate: --baseline-seconds must be a number of seconds above 0 (it limits the unmutated test run and each mutant's build)"
     return None
 
 
@@ -223,8 +231,10 @@ def baseline_report(stage, out, kept):
     then one line per failed test (the first eight, then a count of the rest) and the run's closing line. A run
     that has no closing line died before its end: its last `error:` line, or else its last line, stands there
     instead, so it does not read as an ordinary failure. An output that names no test (a build failure, a crash)
-    gives its `error:` lines, and without those its last eight lines. At most 13 lines."""
-    lines = ["mutate: the unmutated tests do not %s; fix that first" % ("build" if stage == "build" else "pass"), kept]
+    gives its `error:` lines, and without those its last eight lines. At most 13 lines. A test run the baseline
+    limit stopped (stage `limit`, E-GATE-7) is not said to have failed: its head line says it did not end."""
+    verb = {"build": "build", "limit": "end within --baseline-seconds"}.get(stage, "pass")
+    lines = ["mutate: the unmutated tests do not %s; fix that first" % verb, kept]
     tests = failed_tests(out)
     if not tests:
         errors = list(dict.fromkeys(l.strip() for l in out.splitlines() if re.search(r"\berror:", l)))
@@ -265,7 +275,8 @@ BUILD = ["swift", "build", "--build-tests", "--enable-code-coverage"]
 def run_mutants(picked, originals, test, limit, budget, build_limit, root=ROOT, shell=sh, clock=time.monotonic):
     """Builds and tests each mutant of `picked` in turn and returns their results. A mutant is started while no
     more than `budget` seconds have passed since the first; its test run may take `limit` seconds. Every file is
-    put back after its mutant; `originals` holds the text of each file touched, for the caller's restore."""
+    put back after its mutant; `originals` holds the text of each file touched, for the caller's restore. A
+    build that fails and a build `build_limit` stopped are both `invalid`: the mutant's tests are not run."""
     results, started = [], clock()
     for path, n, name, new in picked:
         if clock() - started > budget:
@@ -290,6 +301,19 @@ def run_mutants(picked, originals, test, limit, budget, build_limit, root=ROOT, 
 
 NOTHING_JUDGED = ("mutate: no mutant was judged: every one that built was stopped by the case limit, "
                   "so this run shows nothing about the changed lines")
+NONE_TESTED = ("mutate: no mutant was judged: none got as far as its tests, "
+               "so this run shows nothing about the changed lines")
+BASELINE_STOPPED = "mutate: the unmutated test run was stopped after %s s"
+
+
+def closing(results):
+    """The last line of a run in which no mutant was killed or survived, or None (E-GATE-7): one wording when the
+    case limit stopped mutants, which is the run `verdict` fails, another when none was tested at all (every one
+    invalid, or none started)."""
+    states = {r["state"] for r in results}
+    if states & {"killed", "survived"}:
+        return None
+    return NOTHING_JUDGED if "timeout" in states else NONE_TESTED
 
 
 def verdict(results):
@@ -302,7 +326,7 @@ def verdict(results):
 def summary(results, total, planned, elapsed, limit, factor, baseline):
     """What a run prints: the head line with the four states counted apart and the case limit beside the time it
     was derived from, one SURVIVED line per survivor, one TIMEOUT line per mutant the limit stopped, and the
-    closing line of a run that judged nothing."""
+    closing line of a run that judged nothing (`closing`)."""
     count = lambda s: sum(1 for r in results if r["state"] == s)
     lines = ["mutation: %d of %d possible mutants run (%d planned, %ds): %d killed, %d survived, %d timed out, %d invalid; "
              "case limit %.1fs (%g x the unmutated run's %.1fs)" % (
@@ -311,11 +335,12 @@ def summary(results, total, planned, elapsed, limit, factor, baseline):
     for label, state in (("SURVIVED", "survived"), ("TIMEOUT", "timeout")):
         lines += ["%s %s:%d [%s] `%s` -> `%s`" % (label, r["file"], r["line"], r["operator"], r["was"], r["became"])
                   for r in results if r["state"] == state]
-    return lines + ([NOTHING_JUDGED] if verdict(results) else [])
+    last = closing(results)
+    return lines + ([last] if last else [])
 
 
 def run(a):
-    refused = limits_error(a.case_factor, a.case_floor)
+    refused = limits_error(a.case_factor, a.case_floor, a.baseline_seconds)
     if refused:
         print(refused)
         return 1
@@ -332,15 +357,19 @@ def run(a):
         print("mutate: 0 mutants (no mutable changed line under Sources/)")
         return 0
     test = ["swift", "test", "--skip-build"] + (["--filter", a.filter] if a.filter else [])
-    runs, baseline = [(BUILD,) + sh(BUILD)], 0.0
+    runs, baseline, stage = [(BUILD,) + sh(BUILD)], 0.0, "build"
     if runs[-1][1] == 0:
         # E-GATE-7: the unmutated run of the command every mutant gets is timed; the case limit follows it.
         before = time.monotonic()
-        runs.append((test,) + sh(test, timeout=a.baseline_seconds))
-        baseline = time.monotonic() - before
+        code, out = sh(test, timeout=a.baseline_seconds)
+        baseline, stage = time.monotonic() - before, "test"
+        if code == TIMED_OUT:
+            # Stopped, not failed: said as that, so the report does not claim a test went red.
+            out, stage = BASELINE_STOPPED % a.baseline_seconds, "limit"
+        runs.append((test, code, out))
     if runs[-1][1] != 0:
         kept = keep_baseline(a.baseline_out, runs)
-        print("\n".join(baseline_report("build" if len(runs) == 1 else "test", runs[-1][2], kept)))
+        print("\n".join(baseline_report(stage, runs[-1][2], kept)))
         return 1
     limit = case_limit(baseline, a.case_factor, a.case_floor)
     originals, results, started = {}, [], time.monotonic()
@@ -435,6 +464,10 @@ def baseline_checks():
         ("no test and no error: the last eight lines", baseline_report("test", plain, "K")
          == ["mutate: the unmutated tests do not pass; fix that first", "K"] + ["line %d" % i for i in range(5, 13)]),
         ("a timeout keeps what there is", baseline_report("test", "timeout", "K")[2:] == ["timeout"]),
+        ("E-GATE-7 an unmutated run the baseline limit stopped is said to be stopped, not red",
+         baseline_report("limit", BASELINE_STOPPED % 900, "K")
+         == ["mutate: the unmutated tests do not end within --baseline-seconds; fix that first", "K",
+             "mutate: the unmutated test run was stopped after 900 s"]),
         ("no path, nothing kept", keep_baseline(None, [(["x"], 1, "o")])
          == "mutate: the whole output was not kept; pass --baseline-out FILE to keep it"),
     ]
@@ -459,6 +492,8 @@ def timeout_checks():
     nan, inf = float("nan"), float("inf")
     factor_said = "mutate: --case-factor must be a number of at least 1 (the case limit is that many times the unmutated run)"
     floor_said = "mutate: --case-floor must be a number of seconds, 0 or more"
+    baseline_said = ("mutate: --baseline-seconds must be a number of seconds above 0 "
+                     "(it limits the unmutated test run and each mutant's build)")
     result = lambda state, line=2: {"file": "Sources/E/A.swift", "line": line, "operator": "< to <=", "state": state,
                                     "was": "a < b", "became": "a <= b"}
     said = lambda states: summary([result(s, i + 2) for i, s in enumerate(states)], 9, 4, 607.9, 380.4, 2.0, 190.2)
@@ -495,9 +530,13 @@ def timeout_checks():
          and case_limit(30.5, 2.0, 60.0) == 61.0),
         ("a factor of one and no floor is the unmutated time", case_limit(190.0, 1.0, 0.0) == 190.0
          and case_limit(0.0, 1.0, 0.0) == 0.0),
-        ("the defaults and the least of each are limits", limits_error(2.0, 60.0) is None and limits_error(1.0, 0.0) is None),
-        ("a factor below one, or none, is refused", [limits_error(f, 60.0) for f in (0.99, 0.0, -2.0, nan, inf)] == [factor_said] * 5),
-        ("a floor below zero, or none, is refused", [limits_error(2.0, f) for f in (-0.01, nan, inf)] == [floor_said] * 3),
+        ("the defaults and the least of each are limits", limits_error(2.0, 60.0, 900) is None and limits_error(1.0, 0.0, 1) is None),
+        ("a factor below one, or none, is refused", [limits_error(f, 60.0, 900) for f in (0.99, 0.0, -2.0, nan, inf)] == [factor_said] * 5),
+        ("a floor below zero, or none, is refused", [limits_error(2.0, f, 900) for f in (-0.01, nan, inf)] == [floor_said] * 3),
+        ("a baseline limit of no seconds, below none, or no number is refused",
+         [limits_error(2.0, 60.0, s) for s in (0, -1, -900, nan)] == [baseline_said] * 4),
+        ("the factor is said before the floor, the floor before the baseline limit",
+         limits_error(0.5, -1.0, 0) == factor_said and limits_error(2.0, -1.0, 0) == floor_said),
         ("nothing and one line spread to themselves", spread(0) == [] and spread(1) == [0] and spread(2) == [1, 0]),
         ("twelve lines: the middle, the middles of the halves, and on", spread(12) == [6, 3, 9, 1, 5, 8, 11, 0, 2, 4, 7, 10]),
         ("the spread is every index once", all(sorted(spread(n)) == list(range(n)) for n in range(201))),
@@ -515,7 +554,13 @@ def timeout_checks():
              row("TIMEOUT", 2), row("TIMEOUT", 4)]),
         ("a run of only timeouts says that it judged nothing", said(["timeout", "timeout"])
          == [head((2, "0 killed, 0 survived, 2 timed out, 0 invalid")), row("TIMEOUT", 2), row("TIMEOUT", 3), NOTHING_JUDGED]),
-        ("a run with no result is its head line", said([]) == [head((0, "0 killed, 0 survived, 0 timed out, 0 invalid"))]),
+        ("a run with no result says that none was tested", said([])
+         == [head((0, "0 killed, 0 survived, 0 timed out, 0 invalid")), NONE_TESTED]),
+        ("a run of only invalid mutants says that none was tested", said(["invalid", "invalid"])
+         == [head((2, "0 killed, 0 survived, 0 timed out, 2 invalid")), NONE_TESTED]),
+        ("a kill or a survivor leaves the closing line out, beside whatever else",
+         [closing([result(s), result("invalid"), result("timeout")]) for s in ("killed", "survived")] == [None, None]
+         and closing([result("timeout"), result("invalid")]) == NOTHING_JUDGED and NONE_TESTED != NOTHING_JUDGED),
         ("only timeouts, or timeouts and invalid mutants, judged nothing: exit 2",
          verdict([result("timeout")]) == 2 and verdict([result("timeout"), result("invalid")]) == 2),
         ("a kill or a survivor beside a timeout is a run: exit 0", verdict([result("timeout"), result("killed")]) == 0
@@ -577,6 +622,10 @@ def timeout_checks():
              on_disk() == texts and originals == texts),
             ("a result names the line as it was and as it became", results[0] == {
                 "file": b, "line": 1, "operator": "< to <=", "state": "killed", "was": "let b20 = c < 20", "became": "let b20 = c <= 20"}),
+            ("a build the build limit stopped is invalid like one that fails, and its tests are not run",
+             loop([TIMED_OUT, 0, 0, 0, 0], [0, 0, 0, 0])[:2]
+             == (["invalid", "survived", "survived"],
+                 [("build", 900, [b]), ("build", 900, [a]), ("test", 380.5, [a]), ("build", 900, [b]), ("test", 380.5, [b])])),
             ("a mutant is started at the budget and not after it",
              loop([0, 0, 0, 0, 0, 0], [0, 0, 10, 10.5], budget=10)[0] == ["survived", "survived"]
              and loop([0, 0, 0, 0, 0, 0], [0, 0, 0, 0], budget=0)[0] == ["survived"] * 3

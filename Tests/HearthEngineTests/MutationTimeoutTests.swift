@@ -11,6 +11,8 @@ import Testing
     static let nothingJudged =
         "mutate: no mutant was judged: every one that built was stopped by the case limit, "
         + "so this run shows nothing about the changed lines"
+    static let noneTested =
+        "mutate: no mutant was judged: none got as far as its tests, so this run shows nothing about the changed lines"
     static let timeoutOfTheOneLine =
         "TIMEOUT Sources/E/A.swift:2 [< to <=] `if x < lo { return lo }` -> `if x <= lo { return lo }`"
 
@@ -119,8 +121,8 @@ import Testing
         #expect(!result.output.contains("FAIL"))
         #expect(counts.count == 2)
         #expect(counts.first == counts.last)
-        // 72 checks as of this row: the 40 there were and the 32 of `timeout_checks`.
-        #expect((counts.first.flatMap { $0 } ?? 0) >= 72)
+        // 78 checks as of this row: the 40 there were, one more on a stopped baseline and the 37 of `timeout_checks`.
+        #expect((counts.first.flatMap { $0 } ?? 0) >= 78)
     }
 
     // MARK: unhappy
@@ -157,7 +159,10 @@ import Testing
             ])
         defer { repo.remove() }
 
-        // Five seconds: the limit must stop the run that hangs and never the one that fails at once.
+        // Five seconds: the limit must stop the run that hangs and never the one that fails at once. The margin is
+        // the five seconds less what a `sh` that greps one file and exits takes, some milliseconds on an idle
+        // machine. A machine loaded enough to stretch that past five seconds turns this test red (the kill
+        // would read `2 timed out` and exit 2), never green by accident; a longer floor is that much test time.
         let result = try repo.mutate(["--case-floor", "5"])
 
         let lines = Self.lines(result.output)
@@ -172,8 +177,10 @@ import Testing
         (["--case-factor", "0.5"], "mutate: --case-factor must be a number of at least 1 (the case limit is that many times the unmutated run)"),
         (["--case-factor", "nan"], "mutate: --case-factor must be a number of at least 1 (the case limit is that many times the unmutated run)"),
         (["--case-floor", "-1"], "mutate: --case-floor must be a number of seconds, 0 or more"),
+        (["--baseline-seconds", "0"], "mutate: --baseline-seconds must be a number of seconds above 0 (it limits the unmutated test run and each mutant's build)"),
+        (["--baseline-seconds", "-5"], "mutate: --baseline-seconds must be a number of seconds above 0 (it limits the unmutated test run and each mutant's build)"),
     ])
-    func `E-GATE-7 a factor below one and a floor below zero are refused before anything is built`(
+    func `E-GATE-7 a factor below one, a floor below zero and a baseline limit of no seconds are refused before anything is built`(
         options: [String], said: String
     ) throws {
         let repo = try MutationRepo("refused\(options[1])", test: Self.green)
@@ -184,6 +191,47 @@ import Testing
         #expect(result.code == 1)
         #expect(result.output == said + "\n")
         #expect(repo.calls == [])
+    }
+
+    @Test func `E-GATE-7 an unmutated run that outlasts the baseline limit ends the script, said as stopped and not as red`() throws {
+        // The unmutated tests take three seconds and may take one.
+        let repo = try MutationRepo("baseline-limit", test: Self.green, testSeconds: 3)
+        defer { repo.remove() }
+
+        let result = try repo.mutate(["--baseline-seconds", "1"])
+
+        #expect(result.code == 1)
+        #expect(
+            Self.lines(result.output) == [
+                "mutate: the unmutated tests do not end within --baseline-seconds; fix that first",
+                "mutate: the whole output was not kept; pass --baseline-out FILE to keep it",
+                "mutate: the unmutated test run was stopped after 1 s",
+            ])
+        // No mutant was built: the stand-in saw the unmutated build and the run that was stopped.
+        #expect(repo.calls == ["build", "test"])
+        #expect(try repo.text("Sources/E/A.swift") == MutationRepo.Change.oneLine.head)
+    }
+
+    @Test func `E-GATE-7 a mutant whose build the baseline limit stopped is invalid and the run says that none was tested`() throws {
+        let repo = try MutationRepo(
+            "build-limit", test: Self.green, rules: [.init(command: "build", needle: "x <= lo", answer: .hang)])
+        defer { repo.remove() }
+
+        let result = try repo.mutate(["--baseline-seconds", "2"])
+
+        let lines = Self.lines(result.output)
+        #expect(result.code == 0)
+        #expect(lines.count == 2)
+        #expect(lines.first?.contains("s): 0 killed, 0 survived, 0 timed out, 1 invalid; case limit 60.0s ") == true)
+        #expect(lines.last == Self.noneTested)
+        // The mutant's tests were not run.
+        #expect(repo.calls == ["build", "test", "build", "build"])
+        // The build's limit is `--baseline-seconds`, two seconds, and not the case limit of sixty: the head line's
+        // own time for the mutants says which of the two stopped it.
+        let took = (lines.first ?? "").components(separatedBy: "(1 planned, ").last?.components(separatedBy: "s): ").first
+        let seconds = Int(took ?? "") ?? -1
+        #expect(seconds >= 2)
+        #expect(seconds < 30)
     }
 
     // MARK: edge
@@ -202,6 +250,10 @@ import Testing
         let numbers = said.components(separatedBy: "s (3 x the unmutated run's ")
         let limit = Double(numbers.first ?? "") ?? -1
         let unmutated = Double((numbers.last ?? "").replacingOccurrences(of: "s)", with: "")) ?? -1
+        // The mutant's run takes the one second of the unmutated one and its limit is three: it ends and passes.
+        // Stopped at the limit it would read `1 timed out` and exit 2.
+        #expect(followed.code == 0)
+        #expect(Self.lines(followed.output).first?.contains("s): 0 killed, 1 survived, 0 timed out, 0 invalid; case limit ") == true)
         #expect(numbers.count == 2)
         #expect(unmutated >= 1.0)
         #expect(limit >= 3.0)
@@ -232,7 +284,7 @@ import Testing
         #expect(!result.output.contains("TIMEOUT"))
     }
 
-    @Test func `E-GATE-7 a mutant that does not build is invalid and a run of only those exits 0`() throws {
+    @Test func `E-GATE-7 a mutant that does not build is invalid and a run of only those exits 0 and says that none was tested`() throws {
         let repo = try MutationRepo(
             "invalid", test: Self.green, rules: [.init(command: "build", needle: "x <= lo", answer: .exit(1))])
         defer { repo.remove() }
@@ -241,8 +293,9 @@ import Testing
 
         let lines = Self.lines(result.output)
         #expect(result.code == 0)
-        #expect(lines.count == 1)
+        #expect(lines.count == 2)
         #expect(lines.first?.contains("s): 0 killed, 0 survived, 0 timed out, 1 invalid; case limit 60.0s ") == true)
+        #expect(lines.last == Self.noneTested)
         // The unmutated build and tests, the mutant's build, which fails, and the build that follows the last mutant.
         #expect(repo.calls == ["build", "test", "build", "build"])
     }
