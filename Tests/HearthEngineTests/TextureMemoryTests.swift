@@ -61,14 +61,65 @@ import Testing
         var yields: Int
     }
 
+    /// What stood beside each footprint reading of a series (E-HAR-6, HE-84): the two ledgers of the reading
+    /// and the engine's live page count. Printed, not judged: the Metal driver's own step is graphics ledger
+    /// with the device's figure and the live pages unchanged (HE-62), and so far only a print can show one.
+    struct LedgerSeries: Equatable {
+        var graphics = [Int64]()
+        var purgeable = [Int64]()
+        var live = [Int]()
+
+        /// Room for `count` readings, so that a series does not grow its own arrays between two readings.
+        init(capacity count: Int = 0) {
+            graphics.reserveCapacity(count)
+            purgeable.reserveCapacity(count)
+            live.reserveCapacity(count)
+        }
+
+        mutating func append(_ reading: FootprintReading, live count: Int) {
+            graphics.append(reading.graphicsFootprint)
+            purgeable.append(reading.purgeableNonvolatile)
+            live.append(count)
+        }
+
+        /// The three lines a child prints for the series under `id`, each ended by a newline; `when` says what
+        /// a reading follows ("after each replace").
+        func lines(id: String, when: String) -> String {
+            "\(id) ledger_tag_graphics_footprint \(when): \(graphics)\n"
+                + "\(id) ledger_purgeable_nonvolatile \(when): \(purgeable)\n"
+                + "\(id) census.live \(when): \(live)\n"
+        }
+    }
+
+    /// The values of the first line of `output` that holds `label` and a list in brackets after it, or `nil`
+    /// when no line does.
+    static func listed(_ output: String, _ label: String) -> [Substring]? {
+        for line in output.split(separator: "\n") {
+            guard let found = line.range(of: label), let open = line[found.upperBound...].firstIndex(of: "["),
+                  let close = line[open...].firstIndex(of: "]")
+            else { continue }
+            return line[line.index(after: open)..<close].split(separator: ",")
+        }
+        return nil
+    }
+
+    /// Whether a child's output lists, under `id`, the two ledgers, the device's figure and the live pages
+    /// beside each footprint reading: four lines, each with as many values as the `phys_footprint` line (E-HAR-6).
+    static func printsLedger(_ output: String, id: String) -> Bool {
+        guard let footprints = listed(output, "\(id) phys_footprint ") else { return false }
+        return ["ledger_tag_graphics_footprint", "ledger_purgeable_nonvolatile", "currentAllocatedSize", "census.live"]
+            .allSatisfy { listed(output, "\(id) \($0) ")?.count == footprints.count }
+    }
+
     /// What the cycles of E-MEM-2 left: the footprint after each unload, the device's figure at each of those
-    /// readings, the accounted bytes of the pages one cycle loads, and the cycle the series ended at because the
-    /// device did not let its pages go.
+    /// readings, the accounted bytes of the pages one cycle loads, the cycle the series ended at because the
+    /// device did not let its pages go, and what stood beside each reading (E-HAR-6).
     struct CycleRun: Equatable {
         var footprints = [UInt64]()
         var allocated = [Int]()
         var pageBytes = 0
         var unsettled: Unsettled?
+        var ledger = LedgerSeries()
     }
 
     /// Twenty load, draw, unload cycles, or `nil` without a device. Each footprint is read once the device has
@@ -79,7 +130,7 @@ import Testing
         guard let renderer = try? await TextureGPUTests.renderer(), let members = try? fixtureSet() else { return nil }
         let device = renderer.pages.door.device
         var retained = [any TexturePage]()
-        var run = CycleRun()
+        var run = CycleRun(ledger: LedgerSeries(capacity: 20))
         for cycle in 1...20 {
             let before = device.currentAllocatedSize
             for member in members {
@@ -104,19 +155,22 @@ import Testing
                 run.unsettled = Unsettled(cycle: cycle, allocated: found.allocated, target: target, yields: found.yields)
                 break
             }
-            guard let reading = Footprint.current() else { return nil }
-            run.footprints.append(reading)
+            guard let reading = Footprint.reading() else { return nil }
+            run.footprints.append(reading.physFootprint)
             run.allocated.append(found.allocated)
+            run.ledger.append(reading, live: renderer.pages.census.live)
         }
         _ = retained.count
         return run
     }
 
-    /// The lines the E-MEM-2 child prints for `run`: the readings, the device's figures beside them, and the
-    /// verdict or the cycle that did not settle. `nil` when a settled run has fewer readings than a verdict needs.
+    /// The lines the E-MEM-2 child prints for `run`: the readings, the device's figures, the ledgers and the
+    /// live pages beside them (E-HAR-6), and the verdict or the cycle that did not settle. `nil` when a settled
+    /// run has fewer readings than a verdict needs.
     static func cycleReport(_ run: CycleRun) -> String? {
         let readings = "E-MEM-2 phys_footprint after each unload: \(run.footprints)\n"
             + "E-MEM-2 currentAllocatedSize at each reading: \(run.allocated), \(run.pageBytes) bytes of pages per cycle\n"
+            + run.ledger.lines(id: "E-MEM-2", when: "at each reading")
         if let unsettled = run.unsettled {
             return readings + "E-MEM-2 unsettled after cycle \(unsettled.cycle): currentAllocatedSize \(unsettled.allocated) after "
                 + "\(unsettled.yields) yields, \(unsettled.target) with the cycle's pages gone"
@@ -173,6 +227,8 @@ import Testing
         print(output)
         #expect(output.contains("E-MEM-2 median of cycles 5 to 7 to cycle 20: "))
         #expect(output.contains(" within 2% or 2 MiB"))
+        // E-HAR-6: the ledgers, the device's figure and the live pages stand beside each of the 20 readings.
+        #expect(Self.printsLedger(output, id: "E-MEM-2") && Self.listed(output, "E-MEM-2 census.live ")?.count == 20)
     }
 
     @Test(.requiresGPU) func `E-MEM-2 control a retained page is seen`() async throws {
@@ -201,7 +257,9 @@ import Testing
             print("E-MEM-2 control: \(report)")
             exit(run.footprints.count == 20 && TextureMemoryTests.cycleVerdict(run.footprints) == .outside ? 1 : 0)
         }
-        print(String(decoding: result?.standardOutputContent ?? [], as: UTF8.self))
+        let output = String(decoding: result?.standardOutputContent ?? [], as: UTF8.self)
+        print(output)
+        #expect(Self.printsLedger(output, id: "E-MEM-2") && Self.listed(output, "E-MEM-2 census.live ")?.count == 20)
     }
 
     @Test(.requiresGPU) func `E-MEM-2 control a retained page never settles`() async {
@@ -215,7 +273,10 @@ import Testing
             let seen = run.unsettled.map { $0.cycle == 1 && $0.allocated == $0.target + kept && $0.yields == TextureMemoryTests.settleBound }
             exit(seen == true && run.footprints.isEmpty ? 1 : 0)
         }
-        print(String(decoding: result?.standardOutputContent ?? [], as: UTF8.self))
+        let output = String(decoding: result?.standardOutputContent ?? [], as: UTF8.self)
+        print(output)
+        // The series ended before its first reading: the lines are there, and as empty as the footprints.
+        #expect(Self.printsLedger(output, id: "E-MEM-2") && Self.listed(output, "E-MEM-2 census.live ")?.isEmpty == true)
     }
 
     // MARK: E-MEM-3
@@ -413,17 +474,59 @@ import Testing
         footprintReport(readings, rule: replaceRule)
     }
 
-    /// The footprint after each of 100 replaces of one 256 x 256 page, or `nil` without a device. `retaining`
-    /// keeps every replaced page alive: the negative control.
-    static func replaceFootprints(retaining: Bool) async -> [UInt64]? {
+    /// What the replaces of E-TEX-11 left: the footprint after each replace, and beside each reading the
+    /// device's figure, the two ledgers and the live pages (E-HAR-6).
+    struct ReplaceRun: Equatable {
+        var footprints = [UInt64]()
+        var allocated = [Int]()
+        var ledger = LedgerSeries()
+    }
+
+    /// The line an E-TEX-11 child adds when its verdict set the rise in reading `reading` (counted from 1)
+    /// aside: the footprint and everything read beside it, at the reading before and at that reading. `nil`
+    /// when the run holds no such pair of readings. A print for whoever reads the log (E-HAR-6): the driver's
+    /// step moved the graphics ledger and neither the device's figure nor the live pages (HE-62).
+    static func stepLine(_ run: ReplaceRun, reading: Int) -> String? {
+        let index = reading - 1
+        let counts = [run.footprints.count, run.allocated.count, run.ledger.graphics.count, run.ledger.purgeable.count, run.ledger.live.count]
+        guard index >= 1, counts.allSatisfy({ $0 > index }) else { return nil }
+        return "E-TEX-11 replace \(reading - 1) to the step at replace \(reading): phys_footprint \(run.footprints[index - 1]) to \(run.footprints[index]), "
+            + "ledger_tag_graphics_footprint \(run.ledger.graphics[index - 1]) to \(run.ledger.graphics[index]), "
+            + "ledger_purgeable_nonvolatile \(run.ledger.purgeable[index - 1]) to \(run.ledger.purgeable[index]), "
+            + "currentAllocatedSize \(run.allocated[index - 1]) to \(run.allocated[index]), "
+            + "census.live \(run.ledger.live[index - 1]) to \(run.ledger.live[index])"
+    }
+
+    /// The lines an E-TEX-11 child prints for `run`: the readings, what stood beside each (E-HAR-6), the verdict
+    /// line of `replaceReport`, and after a verdict that set a step aside its `stepLine`. `nil` when the run has
+    /// fewer readings than a verdict needs.
+    static func replaceRunReport(_ run: ReplaceRun) -> String? {
+        guard let verdict = replaceReport(run.footprints) else { return nil }
+        var report = "E-TEX-11 phys_footprint after each replace: \(run.footprints)\n"
+            + "E-TEX-11 currentAllocatedSize after each replace: \(run.allocated)\n"
+            + run.ledger.lines(id: "E-TEX-11", when: "after each replace")
+            + verdict
+        if case .step(let reading, _)? = replaceVerdict(run.footprints), let beside = stepLine(run, reading: reading) {
+            report += "\n" + beside
+        }
+        return report
+    }
+
+    /// 100 replaces of one 256 x 256 page with the footprint read after each, or `nil` without a device.
+    /// `retaining` keeps every replaced page alive: the negative control.
+    static func replaceFootprints(retaining: Bool) async -> ReplaceRun? {
         guard let renderer = try? await TextureGPUTests.renderer() else { return nil }
+        let device = renderer.pages.door.device
         // Fixtures are made before the first reading: the measurement is of the engine, not of the test's arrays.
         guard let red = try? TextureFixtures.flatLevels(width: 256, height: 256, { _ in .red }),
               let blue = try? TextureFixtures.flatLevels(width: 256, height: 256, { _ in .blue })
         else { return nil }
         guard (try? await renderer.textures.load("a", from: .bytes(red))) != nil else { return nil }
         var retained = [any TexturePage]()
-        var readings = [UInt64]()
+        // Room for every reading before the first: the series does not measure its own arrays growing.
+        var run = ReplaceRun(ledger: LedgerSeries(capacity: 100))
+        run.footprints.reserveCapacity(100)
+        run.allocated.reserveCapacity(100)
         for cycle in 1...100 {
             if retaining, let page = renderer.textures.registry.resident("a")?.page {
                 retained.append(page)
@@ -432,37 +535,42 @@ import Testing
             autoreleasepool {
                 _ = try? renderer.render(FrameDescription(quads: [Quad(x: 0, y: 0, width: 4, height: 4, texture: "a")]), target: RenderTarget(width: 4, height: 4))
             }
-            guard let reading = Footprint.current() else { return nil }
-            readings.append(reading)
+            guard let reading = Footprint.reading() else { return nil }
+            run.footprints.append(reading.physFootprint)
+            run.allocated.append(device.currentAllocatedSize)
+            run.ledger.append(reading, live: renderer.pages.census.live)
         }
         _ = retained.count
-        return readings
+        return run
     }
 
     @Test(.requiresGPU) func `E-TEX-11 100 replaces leave the footprint at baseline`() async {
         // The child always exits cleanly and prints its verdict, so the readings reach the log when it fails too.
         let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) {
-            guard let readings = await TextureMemoryTests.replaceFootprints(retaining: false),
-                  let report = TextureMemoryTests.replaceReport(readings)
+            guard let run = await TextureMemoryTests.replaceFootprints(retaining: false),
+                  let report = TextureMemoryTests.replaceRunReport(run)
             else { exit(2) }
-            print("E-TEX-11 phys_footprint after each replace: \(readings)")
             print(report)
             exit(0)
         }
         let output = String(decoding: result?.standardOutputContent ?? [], as: UTF8.self)
         print(output)
         #expect(output.contains(" within 2% or 2 MiB"))
+        // E-HAR-6: the ledgers, the device's figure and the live pages stand beside each of the 100 readings.
+        #expect(Self.printsLedger(output, id: "E-TEX-11") && Self.listed(output, "E-TEX-11 census.live ")?.count == 100)
     }
 
     @Test(.requiresGPU) func `E-TEX-11 control a page retained per replace is seen`() async {
         let result = await #expect(processExitsWith: .failure, observing: [\.standardOutputContent]) {
-            guard let readings = await TextureMemoryTests.replaceFootprints(retaining: true),
-                  let report = TextureMemoryTests.replaceReport(readings)
+            guard let run = await TextureMemoryTests.replaceFootprints(retaining: true),
+                  let report = TextureMemoryTests.replaceRunReport(run)
             else { exit(0) }
             print("E-TEX-11 control: \(report)")
-            exit(TextureMemoryTests.replaceVerdict(readings) == .outside ? 1 : 0)
+            exit(TextureMemoryTests.replaceVerdict(run.footprints) == .outside ? 1 : 0)
         }
-        print(String(decoding: result?.standardOutputContent ?? [], as: UTF8.self))
+        let output = String(decoding: result?.standardOutputContent ?? [], as: UTF8.self)
+        print(output)
+        #expect(Self.printsLedger(output, id: "E-TEX-11") && Self.listed(output, "E-TEX-11 census.live ")?.count == 100)
     }
 
     @Test func `E-TEX-11 the footprint baseline is the median of the readings after replaces 5 to 7`() throws {
@@ -657,6 +765,160 @@ import Testing
         // No baseline, no line.
         #expect(Self.replaceReport([1, 2, 3, 4]) == nil && Self.replaceReport([1, 2, 3, 4, 5, 6]) == nil)
         #expect(Self.replaceReport([1, 2, 3, 4, 5, 6, 7]) == "E-TEX-11 median of replaces 5 to 7 to replace 7: 6 to 7, within 2% or 2 MiB")
+    }
+
+    // MARK: E-HAR-6, the ledger beside each reading
+
+    /// A run with `footprints` and, beside reading `n` (counted from 1), what `beside(n)` names.
+    static func replaceRun(_ footprints: [UInt64], beside: (Int) -> (graphics: Int64, purgeable: Int64, allocated: Int, live: Int)) -> ReplaceRun {
+        var run = ReplaceRun(footprints: footprints)
+        for (index, footprint) in footprints.enumerated() {
+            let values = beside(index + 1)
+            run.allocated.append(values.allocated)
+            run.ledger.append(FootprintReading(physFootprint: footprint, graphicsFootprint: values.graphics, purgeableNonvolatile: values.purgeable), live: values.live)
+        }
+        return run
+    }
+
+    @Test func `E-HAR-6 the ledger lines print each field beside its readings`() {
+        var series = LedgerSeries(capacity: 2)
+        // Empty, with or without room: three empty lists.
+        #expect(series == LedgerSeries() && series.graphics.isEmpty && series.purgeable.isEmpty && series.live.isEmpty)
+        #expect(
+            series.lines(id: "E-TEX-11", when: "after each replace")
+                == "E-TEX-11 ledger_tag_graphics_footprint after each replace: []\n"
+                + "E-TEX-11 ledger_purgeable_nonvolatile after each replace: []\n"
+                + "E-TEX-11 census.live after each replace: []\n")
+        // One reading: its two ledgers and the count beside it, each on its own line, not the footprint.
+        series.append(FootprintReading(physFootprint: 9, graphicsFootprint: 5, purgeableNonvolatile: 3), live: 1)
+        #expect(
+            series.lines(id: "E-MEM-2", when: "at each reading")
+                == "E-MEM-2 ledger_tag_graphics_footprint at each reading: [5]\n"
+                + "E-MEM-2 ledger_purgeable_nonvolatile at each reading: [3]\n"
+                + "E-MEM-2 census.live at each reading: [1]\n")
+        // More, in the order read; a ledger below zero and at its largest are printed as they are.
+        series.append(FootprintReading(physFootprint: 9, graphicsFootprint: -6, purgeableNonvolatile: .max), live: 0)
+        #expect(series.graphics == [5, -6] && series.purgeable == [3, .max] && series.live == [1, 0])
+        #expect(
+            series.lines(id: "E-MEM-2", when: "at each reading")
+                == "E-MEM-2 ledger_tag_graphics_footprint at each reading: [5, -6]\n"
+                + "E-MEM-2 ledger_purgeable_nonvolatile at each reading: [3, 9223372036854775807]\n"
+                + "E-MEM-2 census.live at each reading: [1, 0]\n")
+    }
+
+    @Test func `E-HAR-6 a child's output is read back as the lists it printed`() {
+        // The values of a labelled list: three, none, and no list at all.
+        #expect(Self.listed("a x: [1, 2, 3]\nb x: []", "a ") == ["1", " 2", " 3"])
+        #expect(Self.listed("a x: [1, 2, 3]\nb x: []", "b ") == [])
+        #expect(Self.listed("a x: [1, 2, 3]\nb x: []", "c ") == nil && Self.listed("", "a ") == nil)
+        // A line that names the label without a whole list is passed over; the first line with one is taken.
+        #expect(Self.listed("a x: 7\na y: [4\na z: [5]\na w: [6, 7]", "a ") == ["5"])
+        #expect(Self.listed("a x: 7\na y: [4", "a ") == nil)
+        // The list is the one after the label, and ends at its bracket.
+        #expect(Self.listed("[9, 9] a: [1], 40 bytes [2, 3]", "a") == ["1"])
+        #expect(Self.listed("control: a: [1, 2]", "a") == ["1", " 2"])
+
+        let run = Self.replaceRun(Self.series(20 * Self.mib, count: 8)) { (Int64($0), 0, 7, 1) }
+        let report = Self.replaceRunReport(run) ?? ""
+        #expect(Self.printsLedger(report, id: "E-TEX-11") && Self.printsLedger("E-TEX-11 control: " + report, id: "E-TEX-11"))
+        #expect(Self.listed(report, "E-TEX-11 census.live ")?.count == 8)
+        // Under another id, without the footprints, without any one of the four lines, or with a line that has
+        // one value fewer than there are readings: not printed.
+        #expect(!Self.printsLedger(report, id: "E-MEM-2") && !Self.printsLedger("", id: "E-TEX-11"))
+        let lines = report.split(separator: "\n").map(String.init)
+        #expect(lines.count == 6 && lines[0].hasPrefix("E-TEX-11 phys_footprint "))
+        for dropped in 0..<5 {
+            var rest = lines
+            rest.remove(at: dropped)
+            #expect(!Self.printsLedger(rest.joined(separator: "\n"), id: "E-TEX-11"), "without line \(dropped)")
+        }
+        for shortened in 1..<5 {
+            var rest = lines
+            rest[shortened] = rest[shortened].components(separatedBy: ", ").dropLast().joined(separator: ", ") + "]"
+            #expect(Self.listed(rest[shortened], "E-TEX-11 ")?.count == 7)
+            #expect(!Self.printsLedger(rest.joined(separator: "\n"), id: "E-TEX-11"), "line \(shortened) one short")
+        }
+        // The verdict line is not one of them: without it the lists are still all there.
+        #expect(Self.printsLedger(lines.dropLast().joined(separator: "\n"), id: "E-TEX-11"))
+    }
+
+    @Test func `E-HAR-6 the E-TEX-11 children print the readings, the ledger and the verdict`() {
+        let run = Self.replaceRun([1, 2, 3, 4, 6, 6, 7]) { (Int64($0) * 10, -Int64($0), 100 + $0, $0 % 2) }
+        #expect(run.footprints == [1, 2, 3, 4, 6, 6, 7] && run.allocated == [101, 102, 103, 104, 105, 106, 107])
+        #expect(
+            Self.replaceRunReport(run)
+                == "E-TEX-11 phys_footprint after each replace: [1, 2, 3, 4, 6, 6, 7]\n"
+                + "E-TEX-11 currentAllocatedSize after each replace: [101, 102, 103, 104, 105, 106, 107]\n"
+                + "E-TEX-11 ledger_tag_graphics_footprint after each replace: [10, 20, 30, 40, 50, 60, 70]\n"
+                + "E-TEX-11 ledger_purgeable_nonvolatile after each replace: [-1, -2, -3, -4, -5, -6, -7]\n"
+                + "E-TEX-11 census.live after each replace: [1, 0, 1, 0, 1, 0, 1]\n"
+                + "E-TEX-11 median of replaces 5 to 7 to replace 7: 6 to 7, within 2% or 2 MiB")
+        // An outside run ends with its verdict line, which the GPU test does not take for a pass.
+        let climbing = Self.replaceRun(Self.series(20 * Self.mib, changes: [30: Int64(3 * Self.mib / 2), 70: Int64(3 * Self.mib / 2)])) { (0, 0, 0, $0) }
+        let outside = Self.replaceRunReport(climbing)
+        #expect(outside?.hasSuffix("\nE-TEX-11 median of replaces 5 to 7 to replace 100: 20971520 to 24117248, outside 2% or 2 MiB") == true)
+        #expect(outside?.contains(" within 2% or 2 MiB") == false && outside?.contains("the step at") == false)
+        // Fewer readings than a baseline needs: no verdict, no report, whatever stood beside them.
+        #expect(Self.replaceRunReport(ReplaceRun()) == nil)
+        #expect(Self.replaceRunReport(Self.replaceRun([1, 2, 3, 4, 5, 6]) { _ in (1, 1, 1, 1) }) == nil)
+        // The footprints alone: the lists beside them are printed as empty as they are.
+        #expect(
+            Self.replaceRunReport(ReplaceRun(footprints: [1, 2, 3, 4, 6, 6, 7]))
+                == "E-TEX-11 phys_footprint after each replace: [1, 2, 3, 4, 6, 6, 7]\n"
+                + "E-TEX-11 currentAllocatedSize after each replace: []\n"
+                + "E-TEX-11 ledger_tag_graphics_footprint after each replace: []\n"
+                + "E-TEX-11 ledger_purgeable_nonvolatile after each replace: []\n"
+                + "E-TEX-11 census.live after each replace: []\n"
+                + "E-TEX-11 median of replaces 5 to 7 to replace 7: 6 to 7, within 2% or 2 MiB")
+    }
+
+    @Test func `E-HAR-6 a step set aside is printed with what stood beside it`() {
+        let mib = Self.mib
+        // The driver's step as HE-62 saw it: 2.5 MiB in the reading after replace 41, all of it graphics ledger,
+        // the device's figure and the live pages as they were.
+        let stepped = Self.replaceRun(Self.series(20 * mib, changes: [41: Int64(5 * mib / 2)])) { replace in
+            (replace < 41 ? 3_000_000 : 3_000_000 + Int64(5 * mib / 2), 16_384, 2_146_304, 1)
+        }
+        #expect(Self.replaceVerdict(stepped.footprints) == .step(reading: 41, bytes: 5 * mib / 2))
+        let line = "E-TEX-11 replace 40 to the step at replace 41: phys_footprint 20971520 to 23592960, "
+            + "ledger_tag_graphics_footprint 3000000 to 5621440, ledger_purgeable_nonvolatile 16384 to 16384, "
+            + "currentAllocatedSize 2146304 to 2146304, census.live 1 to 1"
+        #expect(Self.stepLine(stepped, reading: 41) == line)
+        let report = Self.replaceRunReport(stepped)
+        #expect(
+            report?.hasSuffix(
+                "\nE-TEX-11 median of replaces 5 to 7 to replace 100: 20971520 to 23592960, within 2% or 2 MiB beside one step of 2621440 at replace 41\n" + line) == true)
+        // The lists are still read back with the line after them.
+        #expect(report.map { Self.printsLedger($0, id: "E-TEX-11") } == true)
+
+        // Any two neighbouring readings, values that fall and values below zero, as they are.
+        let falling = Self.replaceRun([9, 5, 7]) { (Int64(4 - $0 * 3), Int64.min + Int64($0), 10 - $0, 3 - $0) }
+        #expect(
+            Self.stepLine(falling, reading: 2)
+                == "E-TEX-11 replace 1 to the step at replace 2: phys_footprint 9 to 5, ledger_tag_graphics_footprint 1 to -2, "
+                + "ledger_purgeable_nonvolatile -9223372036854775807 to -9223372036854775806, currentAllocatedSize 9 to 8, census.live 2 to 1")
+        #expect(Self.stepLine(falling, reading: 3)?.hasPrefix("E-TEX-11 replace 2 to the step at replace 3: phys_footprint 5 to 7, ") == true)
+        // No reading before the first, none after the last, and none at 0 or below.
+        #expect(Self.stepLine(falling, reading: 1) == nil && Self.stepLine(falling, reading: 4) == nil)
+        #expect(Self.stepLine(falling, reading: 0) == nil && Self.stepLine(falling, reading: -1) == nil)
+        #expect(Self.stepLine(ReplaceRun(), reading: 2) == nil)
+
+        // A run in which one list does not reach the step has no line; its report ends with the verdict.
+        var cuts = [ReplaceRun](repeating: stepped, count: 5)
+        cuts[0].footprints.removeLast(60)
+        cuts[1].allocated.removeLast(60)
+        cuts[2].ledger.graphics.removeLast(60)
+        cuts[3].ledger.purgeable.removeLast(60)
+        cuts[4].ledger.live.removeLast(60)
+        for (index, cut) in cuts.enumerated() {
+            #expect(Self.stepLine(cut, reading: 41) == nil && Self.stepLine(cut, reading: 40) != nil, "list \(index)")
+        }
+        #expect(Self.replaceRunReport(cuts[1])?.hasSuffix(" within 2% or 2 MiB beside one step of 2621440 at replace 41") == true)
+        #expect(Self.replaceRunReport(ReplaceRun(footprints: stepped.footprints))?.hasSuffix(" at replace 41") == true)
+
+        // A flat run set nothing aside: no line.
+        let flat = Self.replaceRun(Self.series(20 * mib)) { _ in (0, 0, 0, 0) }
+        #expect(Self.replaceRunReport(flat)?.contains("the step at") == false)
     }
 
     @Test func `E-TEX-11 the step rule's boundaries`() {
@@ -1123,17 +1385,31 @@ import Testing
 
     @Test func `E-MEM-2 the report names the baseline, the last reading and the verdict, or the cycle that did not settle`() {
         let mib = Self.mib
-        let flat = CycleRun(footprints: Self.series(20 * mib, count: 20), allocated: Array(repeating: 2_146_304, count: 20), pageBytes: 5_701_632)
+        var flat = CycleRun(footprints: Self.series(20 * mib, count: 20), allocated: Array(repeating: 2_146_304, count: 20), pageBytes: 5_701_632)
+        for footprint in flat.footprints {
+            flat.ledger.append(FootprintReading(physFootprint: footprint, graphicsFootprint: 3_000_000, purgeableNonvolatile: 16_384), live: 0)
+        }
+        // The ledgers and the live pages stand between the device's figures and the verdict (E-HAR-6).
         #expect(
             Self.cycleReport(flat)
                 == "E-MEM-2 phys_footprint after each unload: \(flat.footprints)\n"
                 + "E-MEM-2 currentAllocatedSize at each reading: \(flat.allocated), 5701632 bytes of pages per cycle\n"
+                + "E-MEM-2 ledger_tag_graphics_footprint at each reading: \(Array(repeating: 3_000_000, count: 20))\n"
+                + "E-MEM-2 ledger_purgeable_nonvolatile at each reading: \(Array(repeating: 16_384, count: 20))\n"
+                + "E-MEM-2 census.live at each reading: \(Array(repeating: 0, count: 20))\n"
                 + "E-MEM-2 median of cycles 5 to 7 to cycle 20: 20971520 to 20971520, within 2% or 2 MiB")
-        let short = CycleRun(footprints: [1, 2, 3, 4, 9, 9, 8], allocated: [7, 7, 7, 7, 7, 7, 6], pageBytes: 40)
+        #expect(Self.cycleReport(flat).map { Self.printsLedger($0, id: "E-MEM-2") } == true)
+        var short = CycleRun(footprints: [1, 2, 3, 4, 9, 9, 8], allocated: [7, 7, 7, 7, 7, 7, 6], pageBytes: 40)
+        for (footprint, live) in zip(short.footprints, [0, 0, 1, 0, 0, 2, 0]) {
+            short.ledger.append(FootprintReading(physFootprint: footprint, graphicsFootprint: Int64(footprint) - 5, purgeableNonvolatile: -Int64(footprint)), live: live)
+        }
         #expect(
             Self.cycleReport(short)
                 == "E-MEM-2 phys_footprint after each unload: [1, 2, 3, 4, 9, 9, 8]\n"
                 + "E-MEM-2 currentAllocatedSize at each reading: [7, 7, 7, 7, 7, 7, 6], 40 bytes of pages per cycle\n"
+                + "E-MEM-2 ledger_tag_graphics_footprint at each reading: [-4, -3, -2, -1, 4, 4, 3]\n"
+                + "E-MEM-2 ledger_purgeable_nonvolatile at each reading: [-1, -2, -3, -4, -9, -9, -8]\n"
+                + "E-MEM-2 census.live at each reading: [0, 0, 1, 0, 0, 2, 0]\n"
                 + "E-MEM-2 median of cycles 5 to 7 to cycle 7: 9 to 8, within 2% or 2 MiB")
         // What the GPU test looks for is in the passing line only.
         let held = Self.cycleReport(CycleRun(footprints: Self.recordedHeldPages, allocated: [], pageBytes: 0))
@@ -1147,6 +1423,9 @@ import Testing
             stopped
                 == "E-MEM-2 phys_footprint after each unload: [1, 2]\n"
                 + "E-MEM-2 currentAllocatedSize at each reading: [7, 7], 40 bytes of pages per cycle\n"
+                + "E-MEM-2 ledger_tag_graphics_footprint at each reading: []\n"
+                + "E-MEM-2 ledger_purgeable_nonvolatile at each reading: []\n"
+                + "E-MEM-2 census.live at each reading: []\n"
                 + "E-MEM-2 unsettled after cycle 3: currentAllocatedSize 4997120 after 10000 yields, 3571712 with the cycle's pages gone")
         #expect(stopped?.contains(" within 2% or 2 MiB") == false)
         var late = flat
