@@ -66,6 +66,12 @@ public enum EngineEvent: Sendable, Equatable {
     /// warning, with 0 bytes when the level found nothing to release: a warning while a preload runs and before
     /// a frame has named what it loaded releases none of it (E-MEM-6).
     case texturesPurged(PurgeLevel, bytes: Int)
+    /// Loads into `FrameLoop.textures` did not fit its budget, and these textures, the least recently used, were
+    /// evicted to make room (E-MEM-7). They are non-resident until the host loads them again. Sent once per
+    /// eviction, with the ids in name order, when the loop next draws a frame and before it asks the host for
+    /// that frame; evictions of several loads since the frame before are one event. An id the host has started
+    /// to load or replace again, or has unloaded, by then is left out. A purge is not reported here.
+    case texturesEvicted([TextureID])
 }
 
 /// Which display link drives the loop (D9).
@@ -420,6 +426,12 @@ public final class FrameLoop {
         var ambience = false
         if case .running(_, let on) = rate {
             ambience = on && !isPaused
+        }
+        // What the budget evicted since the frame before, told before the host builds this one (E-MEM-7). Only a
+        // tick that draws takes it: the library keeps it meanwhile, and a loop that draws nothing shows nothing.
+        let evicted = textures.takeEvictions()
+        if !evicted.isEmpty {
+            emit(.texturesEvicted(evicted))
         }
         let frame = source.frame(for: FrameContext(clock: clock, ambience: ambience, pixelsPerPoint: pixelsPerPoint))
         stats.sourceCalls += 1

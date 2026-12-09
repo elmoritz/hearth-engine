@@ -675,6 +675,218 @@ struct ScreenRig {
         #expect(!released.isObserving)
     }
 
+    // MARK: E-MEM-7
+
+    /// Loads `ids` in order into `textures`, each a 4x4 page (64 bytes on the fake).
+    static func load(_ ids: [TextureID], into textures: TextureLibrary) async throws {
+        for id in ids {
+            _ = try await textures.load(id, from: try flat(.red))
+        }
+    }
+
+    @Test func `E-MEM-7 a load beyond the budget is reported once at the next frame`() async throws {
+        let rig = LoopRig(textureBudget: 128)
+        let textures = rig.loop.textures
+        try await Self.load(["a", "b"], into: textures)
+        rig.source.quads = [Self.textured("b")]
+        rig.settle()
+        #expect(rig.frames == 1 && rig.events.isEmpty)
+        try await Self.load(["c"], into: textures)
+        // The eviction happened in the load; nothing reaches the host between frames.
+        #expect(textures.info("a") == nil && textures.info("b") != nil && rig.events.isEmpty)
+        Self.tick(rig.loop, rig)
+        #expect(rig.frames == 2 && rig.events == [.texturesEvicted(["a"])])
+        // A second frame, naming the evicted id, and a third that does not: nothing further.
+        rig.source.quads = [Self.textured("a"), Self.textured("c")]
+        Self.tick(rig.loop, rig)
+        rig.source.quads = [Self.blue]
+        Self.tick(rig.loop, rig)
+        #expect(rig.frames == 4 && rig.events == [.texturesEvicted(["a"])])
+        #expect(textures.registry.evictedUnreported.isEmpty)
+    }
+
+    @Test func `E-MEM-7 a load that evicts nothing emits nothing`() async throws {
+        // Two pages in a budget of exactly two.
+        let exact = LoopRig(textureBudget: 128)
+        try await Self.load(["a", "b"], into: exact.loop.textures)
+        exact.source.quads = [Self.textured("a"), Self.textured("b")]
+        exact.settle()
+        Self.tick(exact.loop, exact)
+        #expect(exact.frames == 2 && exact.events.isEmpty && exact.loop.textures.usage.residentCount == 2)
+        // The default budget, and a library nothing was loaded into.
+        let open = LoopRig()
+        open.settle()
+        try await Self.load(["a", "b", "c"], into: open.loop.textures)
+        Self.tick(open.loop, open)
+        Self.tick(open.loop, open)
+        #expect(open.frames == 3 && open.events.isEmpty && open.loop.textures.usage.residentCount == 3)
+    }
+
+    @Test func `E-MEM-7 an evicted id reloaded before the frame is not reported`() async throws {
+        let rig = LoopRig(textureBudget: 128)
+        rig.settle()
+        let textures = rig.loop.textures
+        try await Self.load(["a", "b", "c"], into: textures)
+        #expect(textures.info("a") == nil)
+        // The host brings "a" back itself, which takes "b": only "b" is news at the next frame.
+        try await Self.load(["a"], into: textures)
+        #expect(textures.info("a") != nil && textures.info("b") == nil)
+        Self.tick(rig.loop, rig)
+        #expect(rig.events == [.texturesEvicted(["b"])])
+        // Unloaded before the frame: forgotten, and nothing to report.
+        try await Self.load(["b"], into: textures)
+        #expect(textures.info("c") == nil)
+        textures.unload("c")
+        Self.tick(rig.loop, rig)
+        #expect(rig.frames == 3 && rig.events == [.texturesEvicted(["b"])])
+    }
+
+    @Test func `E-MEM-7 a purge emits only texturesPurged`() async throws {
+        let rig = LoopRig(layout: false, textureBudget: 128)
+        let warnings = MemoryWarnings(observingSystem: false)
+        let recorder = EventRecorder()
+        let loop = Self.fakeLoop(rig, warnings, recorder)
+        loop.layoutChanged(size: CGSize(width: 10, height: 10), scale: 1)
+        let textures = loop.textures
+        try await Self.load(["a", "b"], into: textures)
+        rig.source.quads = [Self.textured("a"), Self.textured("b")]
+        Self.tick(loop, rig)
+        rig.source.quads = [Self.textured("a")]
+        Self.tick(loop, rig)
+        warnings.deliver(.warning)
+        #expect(textures.info("b") == nil)
+        Self.tick(loop, rig)
+        warnings.deliver(.critical)
+        #expect(textures.usage.residentCount == 0)
+        Self.tick(loop, rig)
+        #expect(rig.frames == 4)
+        #expect(recorder.events == [.texturesPurged(.unused, bytes: 64), .texturesPurged(.all, bytes: 64)])
+        // What the budget evicted before a critical purge is still reported, once, and the purged pages are not.
+        try await Self.load(["a", "b", "c"], into: textures)
+        warnings.deliver(.critical)
+        Self.tick(loop, rig)
+        Self.tick(loop, rig)
+        #expect(recorder.events == [
+            .texturesPurged(.unused, bytes: 64), .texturesPurged(.all, bytes: 64), .texturesPurged(.all, bytes: 128),
+            .texturesEvicted(["a"]),
+        ])
+        loop.invalidate()
+    }
+
+    @Test func `E-MEM-7 a refused frame has still reported the eviction`() async throws {
+        let rig = LoopRig(textureBudget: 128)
+        rig.settle()
+        try await Self.load(["a", "b", "c"], into: rig.loop.textures)
+        rig.submitter.refusal = .missingTexture("absent")
+        Self.tick(rig.loop, rig)
+        #expect(rig.frames == 1)
+        #expect(rig.events == [.texturesEvicted(["a"]), .frameRefused(.missingTexture("absent"))])
+        rig.submitter.refusal = nil
+        Self.tick(rig.loop, rig)
+        #expect(rig.frames == 2 && rig.events.count == 2)
+    }
+
+    @Test func `E-MEM-7 a tick that draws nothing keeps the eviction for the next frame`() async throws {
+        let rig = LoopRig(textureBudget: 128)
+        rig.settle()
+        try await Self.load(["a", "b", "c"], into: rig.loop.textures)
+        // Nothing asked for a frame: the link fires and the loop draws nothing.
+        rig.link.fire()
+        #expect(rig.frames == 1 && rig.events.isEmpty)
+        // A frame is asked for and the layer has no drawable, then one of a stale size.
+        rig.layer.vends = false
+        rig.loop.setNeedsFrame()
+        rig.link.fire()
+        rig.layer.vends = true
+        rig.layer.stale = CGSize(width: 1, height: 1)
+        rig.link.fire()
+        rig.layer.stale = nil
+        #expect(rig.loop.stats.staleDrawablesSkipped == 1)
+        // In the background.
+        rig.loop.lifecycle = .background
+        rig.link.fire()
+        #expect(rig.frames == 1 && rig.source.contexts.count == 1 && rig.events.isEmpty)
+        #expect(rig.loop.textures.registry.evictedUnreported == ["a"])
+        // The next frame the loop draws reports it, once.
+        rig.loop.lifecycle = .active
+        rig.link.fire()
+        rig.submitter.completeAll()
+        #expect(rig.frames == 2 && rig.events == [.texturesEvicted(["a"])])
+        Self.tick(rig.loop, rig)
+        #expect(rig.frames == 3 && rig.events == [.texturesEvicted(["a"])])
+    }
+
+    /// What a loop reported and how many frames the host had been asked for when each event arrived.
+    @MainActor
+    final class EventOrder {
+        var events: [EngineEvent] = []
+        var asked: [Int] = []
+    }
+
+    @Test func `E-MEM-7 the host is told before it is asked for the frame, and several loads are one event`() async throws {
+        let rig = LoopRig(layout: false, textureBudget: 128)
+        let order = EventOrder()
+        let source = rig.source
+        let loop = FrameLoop(
+            link: rig.link, layer: rig.layer, submitter: rig.submitter, source: source,
+            configuration: FrameLoopConfiguration(idiom: .mac), info: nil,
+            events: {
+                order.events.append($0)
+                order.asked.append(source.contexts.count)
+            })
+        loop.layoutChanged(size: CGSize(width: 10, height: 10), scale: 1)
+        Self.tick(loop, rig)
+        #expect(source.contexts.count == 1 && order.events.isEmpty)
+        // Two loads, each evicting one page: "b" goes first, then "a".
+        let textures = loop.textures
+        try await Self.load(["b", "a", "c"], into: textures)
+        #expect(textures.info("b") == nil && textures.info("a") != nil)
+        try await Self.load(["d"], into: textures)
+        #expect(textures.info("a") == nil)
+        Self.tick(loop, rig)
+        // One event, in name order, and it arrived before the second frame was asked for.
+        #expect(order.events == [.texturesEvicted(["a", "b"])])
+        #expect(order.asked == [1] && source.contexts.count == 2)
+        loop.invalidate()
+    }
+
+    @Test func `E-MEM-7 control without clearing the second frame repeats the event`() async throws {
+        let rig = LoopRig(textureBudget: 128, textureControls: TextureRegistry.Controls(clearsEvictions: false))
+        rig.settle()
+        try await Self.load(["a", "b", "c"], into: rig.loop.textures)
+        Self.tick(rig.loop, rig)
+        Self.tick(rig.loop, rig)
+        #expect(rig.frames == 3)
+        #expect(rig.events == [.texturesEvicted(["a"]), .texturesEvicted(["a"])])
+        // The same loads and frames on the product's library: one event.
+        let product = LoopRig(textureBudget: 128)
+        product.settle()
+        try await Self.load(["a", "b", "c"], into: product.loop.textures)
+        Self.tick(product.loop, product)
+        Self.tick(product.loop, product)
+        #expect(product.frames == 3 && product.events == [.texturesEvicted(["a"])])
+    }
+
+    @Test(.requiresGPU) func `E-MEM-7 on screen a budget eviction is reported once`() async throws {
+        let page = try await Self.pageBytes()
+        let rig = try await ScreenRig(budget: 2 * page)
+        let textures = rig.loop.textures
+        try await Self.load(["a", "b", "c"], into: textures)
+        #expect(textures.info("a") == nil && textures.usage.bytes == 2 * page && rig.events.isEmpty)
+        rig.source.quads = [Self.textured("a"), Self.blue]
+        #expect(await rig.draw() == .completed)
+        #expect(rig.events == [.texturesEvicted(["a"])])
+        // The frame drew without the evicted texture; a second one naming it reports nothing further.
+        #expect(rig.instances == 1)
+        #expect(await rig.draw() == .completed)
+        #expect(rig.events == [.texturesEvicted(["a"])])
+        // The host loads it again, which takes "b": the texture is drawn, and "b" is the next frame's news.
+        try await Self.load(["a"], into: textures)
+        #expect(await rig.draw() == .completed)
+        #expect(rig.instances == 2)
+        #expect(rig.events == [.texturesEvicted(["a"]), .texturesEvicted(["b"])])
+    }
+
     /// Four 2048 x 2048 pages through the loop's library, critical pressure, then the next frame: the drop in
     /// `phys_footprint` and the bytes accounted before the purge, or `nil` without a device.
     static func loopPurgeDrop() async -> (drop: Int64, accounted: Int)? {

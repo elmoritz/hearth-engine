@@ -76,8 +76,9 @@ final class FakeSubmitter: FrameSubmitter {
 
     var lastID: SubmissionID? { next == 0 ? nil : SubmissionID(value: next - 1) }
 
-    init() {
-        (textures, pages) = TextureLibrary.fake()
+    /// `budget` bounds the fake library; `controls` are its registry's switches for a negative control.
+    init(budget: Int = .max, controls: TextureRegistry.Controls = TextureRegistry.Controls()) {
+        (textures, pages) = TextureLibrary.fake(budget: budget, controls: controls)
     }
 
     func submit(_ frame: FrameDescription, to drawable: any FrameDrawable, presentAfter: Double?) throws(EngineError) -> SubmissionID {
@@ -142,14 +143,16 @@ final class FakeSource: FrameSource {
 struct LoopRig {
     let link = FakeLink()
     let layer = FakeLayer()
-    let submitter = FakeSubmitter()
+    let submitter: FakeSubmitter
     let source = FakeSource()
     var events: [EngineEvent] { recorder.events }
     let recorder = EventRecorder()
     let loop: FrameLoop
 
     init(configuration: FrameLoopConfiguration = FrameLoopConfiguration(idiom: .mac), info: [String: Any]? = nil,
-         layout: Bool = true) {
+         layout: Bool = true, textureBudget: Int = .max,
+         textureControls: TextureRegistry.Controls = TextureRegistry.Controls()) {
+        submitter = FakeSubmitter(budget: textureBudget, controls: textureControls)
         let recorder = self.recorder
         loop = FrameLoop(
             link: link, layer: layer, submitter: submitter, source: source, configuration: configuration, info: info,

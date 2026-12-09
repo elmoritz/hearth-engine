@@ -37,7 +37,8 @@ tile, with the ground's draws untouched. Since HE-15 a frame may hold bars: anch
 points, filled to a fraction by a branch of the sprite shader, in a band over every world sprite and under screen
 space. Since HE-138 the package has a second library a simulation imports without the renderer, `HearthGrid`
 (D26): the grid's positions, which moved there and which the engine re-exports, the level model as a value,
-exact line of sight over terraces and a sight table with a stable digest.
+exact line of sight over terraces and a sight table with a stable digest. Since HE-68 the frame loop tells the
+host which textures a load evicted for the budget (`EngineEvent.texturesEvicted`).
 
 ## Invariants
 
@@ -797,7 +798,9 @@ The engine imports nothing of the harness or the host view, and `HearthGrid` not
   the suite runs on cannot add a purge to it; one test makes the adapter with the source and asserts that it
   installs and is cancelled. A test of the public loop initialiser still has the source. The loop purges in any
   lifecycle
-  state, reports `texturesPurged(level, bytes:)` and requests no frame. `FrameLoop.presented` (HE-8, E-CAM-6)
+  state, reports `texturesPurged(level, bytes:)` and requests no frame. What the budget evicted since the frame
+  before is reported at the start of each frame the loop draws, as `texturesEvicted` (HE-68, E-MEM-7;
+  *Evictions reach the host*, below). `FrameLoop.presented` (HE-8, E-CAM-6)
   is the frame the loop last handed to the display, as a `PresentedFrame`: its time and its camera. It is
   written when a submit succeeds and at no other time, so a refused frame, a completion and a host that has
   since moved its own camera leave it; a host overlay pinned to the world asks
@@ -849,7 +852,23 @@ Texture rules the code holds:
 - **Non-resident on screen (HE-47).** The frame loop draws a frame naming a pending, evicted, purged or failed
   texture at once, as `FrameLoopConfiguration.options.nonResident` says; it never waits for a load and never reloads
   on its own. The host owns its sources: it reloads through `FrameLoop.textures`, and learns of a purge from
-  `EngineEvent.texturesPurged`. An id the library never knew is still `missingTexture` (`frameRefused`).
+  `EngineEvent.texturesPurged` and of a budget eviction from `EngineEvent.texturesEvicted` (below). An id the
+  library never knew is still `missingTexture` (`frameRefused`).
+- **Evictions reach the host (HE-68, E-MEM-7).** `TextureRegistry.admit` keeps each id it evicts in
+  `evictedUnreported`; `takeEvictions()` hands the set out in name order and clears it, so an eviction is
+  reported once. An id leaves the set unreported when the host has overtaken the news: a load, replace or
+  install of it starts (`begin`), a replace that was running when it was evicted lands (`complete`), or it is
+  unloaded. A replace that fails after its id was evicted leaves it listed. A purge neither adds to the set
+  nor takes from it: a purge has its own event, which names a level and bytes and no ids, and an id the budget
+  evicted before a purge is still reported. The library has no event sink and `admit` runs on a loader's task,
+  so nothing is pushed: `FrameLoop.tick` takes the evictions once it is going to draw a frame, before it asks
+  the source for it, and emits one `texturesEvicted([TextureID])` when there are any. Evictions of several
+  loads between two frames are one event; a tick that draws nothing (nothing asked, no drawable, a stale
+  one, not active) takes nothing and the library keeps them for the next frame that is drawn; a frame that is
+  then refused has still reported. Until that frame a host that reads `info(_:)` sees the id non-resident
+  before it is told. Offscreen nothing takes them: `OffscreenRenderer` has no event sink, and its host reads
+  `info(_:)` (not built: no consumer). `TextureRegistry.Controls.clearsEvictions` (internal) is what E-MEM-7's
+  negative control turns off.
 - **Frame boundary (D20).** A frame pins the table when its plan is built. Replace, eviction and purge publish a new
   table; a pinned one keeps its pages alive until its frame completes. `TextureLibrary.pin()` records nothing;
   once the plan exists `recordUse(plan.used, of: table)` marks the ids of the used slots as most recently used,
@@ -865,8 +884,9 @@ Texture rules the code holds:
   draws stays through every warning. `purge(.all)`, critical pressure, releases every resident, and the
   budget still evicts unnamed pages in LRU order. A purge that releases nothing publishes no table, still
   releases the back end's caches, and on the loop is still reported, as `texturesPurged(.unused, bytes: 0)`.
-  `TextureRegistry.Controls.keepsUnnamed` (internal) is what E-MEM-6's negative control turns off; the
-  library never sets it.
+  `TextureRegistry.Controls.keepsUnnamed` (internal) is what E-MEM-6's negative control turns off. The
+  library sets no control of its own: its internal initialiser hands on the ones it is given (HE-68), and
+  only a test gives any.
 - **Accounting (E-MEM-1).** Bytes are `MTLTexture.allocatedSize`, counted from admission (before the upload) until
   release; a load that does not fit evicts least-recently-used residents, or throws `textureOverBudget` and evicts
   nothing. The registry keeps a file source's URL only, never a `.bytes` payload. Tile layers made with the
@@ -1319,7 +1339,8 @@ Inside `HearthHarness`:
   `textureBudget`, default `.max`). `FrameSource` (the host: `motion` and
   `frame(for: FrameContext)`), `FrameContext` (`clock`, `time`, `ambience`, `pixelsPerPoint`), `FrameClock`. `FramePolicy`, `FrameConditions`, `FrameRate`,
   `FrameRateRange`, `ContentMotion`, `ThermalLevel`, `Lifecycle`, `DisplayLinkKind`, `DeviceIdiom`.
-  `EngineEvent` (`warning`, `commandBufferFailed`, `frameRefused`, `texturesPurged`), `EngineWarning`
+  `EngineEvent` (`warning`, `commandBufferFailed`, `frameRefused`, `texturesPurged`, `texturesEvicted`),
+  `EngineWarning`
   (`highRateWithoutPlistKey`, `sortCycle`), `CommandBufferFailure`,
   `FrameLoopStats`.
 - `SceneFile` (`layers`, `views`, `init(data:)`, `encoded()`, `view(named:)`, `format`, `version`,
