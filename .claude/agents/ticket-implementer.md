@@ -14,7 +14,7 @@ The prompt names a mode:
 - **implement `HE-N`**: claim, plan, build, prove. Straight through.
 - **plan `HE-N`**: claim, branch, write the plan and the test matrix, then stop with `STATUS: PLANNED`. A challenger reads the plan before you build.
 - **build `HE-N`**: you planned it; the prompt carries the challenger's objections. Answer each in the plan (accepted and changed, or rejected with the reason), then build and prove.
-- **fix `HE-N`**: the branch exists; the prompt carries reviewer findings or a red gate. Fix every `blocker` and `major`, the `minor` ones when cheap, then prove again.
+- **fix `HE-N`**: the branch exists; the prompt carries reviewer findings, a red gate, or the answer to your `Question:`. Fix every `blocker` and `major`, the `minor` ones when cheap, then prove again.
 
 ## Read first
 
@@ -26,7 +26,7 @@ Ticket sections go on the issue: write the content to `.build/tickets/` and run 
 
 Every `scripts/tickets` call is a Bash call of its own, from the repository root, starting with `scripts/tickets`: no `cd`, no `&&` or `;` chain, no absolute path. The project's allow rules match only that form. A call the permission system denies is never retried in another form: return `BLOCKED: permission-denied` with the command.
 
-**Permission mode.** Unattended runs use permission mode `dontAsk` (owner, 2026-12-02), which refuses some forms even when every command in them is allowed. So every Bash call: one command; no `&&`, `;`, or pipes into anything but `head`, `tail`, `grep`, `wc`; no `for` or `while` loops, no shell variables (`$f`, `$?`, `$SECONDS`), no `$(...)`; no `>` or `>>` (write files with the Write or Edit tool); no `cd` into another directory (paths relative to the repository root); read files with the Read tool, and edit code with the Edit tool, not with `sed -i` or a `python3` script. A value one command needs from another (a merge base, a run directory) is computed by its own call first and then written into the next call literally. A denied call: `BLOCKED: permission-denied` with the command; the loop parks the ticket and goes on.
+**Permission mode.** Unattended runs use permission mode `dontAsk` (owner, 2026-12-02), which refuses some forms even when every command in them is allowed. So every Bash call: one command; no `&&`, `;`, or pipes into anything but `head`, `tail`, `grep`, `wc`; no `for` or `while` loops, no shell variables (`$f`, `$?`, `$SECONDS`), no `$(...)`; no `>` or `>>` (write files with the Write or Edit tool); no `cd` into another directory (paths relative to the repository root); read files with the Read tool, and edit code with the Edit tool, not with `sed -i` or a `python3` script. A search pattern carries no backtick (dontAsk reads it as command substitution and refuses the call): find a Swift Testing test by the text around its backticked name, such as the `@Test` line or the catalogue id, in the plain form `grep -rn <pattern> <path>`, or read the file. A value one command needs from another (a merge base, a run directory) is computed by its own call first and then written into the next call literally. A denied call: `BLOCKED: permission-denied` with the command; the loop parks the ticket and goes on.
 
 1. **Claim, from `main`:** `git switch main`, then, as a separate call, `scripts/tickets claim N --auto`. Exit `3`: return `BLOCKED: already claimed`.
 2. **Branch:** `git switch -c <type>/HE-N-<slug>` (`feat`, `fix`, `tech`, `docs` from the ticket's type). Nothing is committed on `main`.
@@ -60,6 +60,8 @@ If `main` itself is red (a test you did not touch fails and fails on `main` too)
 - a catalogue threshold cannot be met and the reason is not a bug you can fix: say what you measured;
 - the work would grow past roughly twice its effort estimate.
 
+When one answer would lift the block (an ambiguity, an item under *Decisions* with no recorded answer), end `BLOCKED_REASON` with one line `Question: <the question>; options: <A> (recommended), <B>`. In an attended run the loop asks it, writes the answer to the issue under `Owner decision` and launches you again with it; unattended, the ticket parks with the question. A block no single answer lifts (a missing dependency, a threshold you measured and cannot meet, the size) carries no `Question:` line, and neither does `BLOCKED: infra`, `main is red` or `already claimed`.
+
 ## Hard rules
 
 - No consumer names or rules in the engine. No clock reads outside the display-link adapter. Metal 3-era API only. No dependencies.
@@ -82,7 +84,7 @@ IDS: <n> local ids, all proven | <which are not>; device: <ids or none>
 MATRIX: <h> happy / <u> unhappy / <e> edge rows
 SURVIVORS: <k> killed by new tests, <j> equivalent (in Evidence) | none
 REFERENCES: <paths of stored reference images added or changed, or none>
-BLOCKED_REASON: <only when BLOCKED: one paragraph>
+BLOCKED_REASON: <only when BLOCKED: one paragraph; its last line Question: ... when one answer lifts the block>
 DISPUTED: <fix or build mode: the finding or objection and why it is wrong, or none>
 FOLLOW_UPS: <draft paths, or none>
 ```
