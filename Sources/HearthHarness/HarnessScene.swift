@@ -62,7 +62,178 @@ public struct HarnessScene: Sendable {
         for projection in CorpusProjection.allCases {
             scenes.append(try grid(projection))
         }
+        scenes += [try tilesFlat(), try tilesTerrace()]
         return scenes
+    }
+
+    /// The projection of the tile scenes: the 2:1 diamond. The three test projections have their tile tests
+    /// (E-TILE-1..5, E-ELEV-1..3); a scene is there to be rendered by hand and looked at, one picture each.
+    public static let tilesProjection = CorpusProjection.diamond2to1
+    /// The clear colour of the tile scenes, the catalogue's usual one. No tile surface of either scene has it.
+    public static let tilesGround = RGBA8(24, 32, 56)
+
+    /// Where lattice (0, 0) lies in the target of a tile scene of `side` by `side` tiles, and the target: the
+    /// map on the ground 16 pixels inside every edge. A tile raised by `level` stays under the top edge while
+    /// `level` is at most `i + j`, which the terrace's map keeps.
+    static func tilesLayout(side: Int) -> (origin: (x: Int, y: Int), target: RenderTarget) {
+        let kind = tilesProjection
+        return ((side * kind.tileWidth / 2 + 16, 16), RenderTarget(width: side * kind.tileWidth + 32, height: side * kind.tileHeight + 32))
+    }
+
+    /// The side of `tiles-flat`'s ground, in tiles.
+    public static let tilesFlatSide = 4
+    /// The overlay of `tiles-flat`: a colour at alpha 0.5, premultiplied.
+    public static let tilesFlatOverlay = RGBA8(255, 220, 60, 128).premultiplied()
+    /// The tiles of `tiles-flat` that carry the overlay. No two of them touch, not even at a corner.
+    public static let tilesFlatOverlaid = [LatticePoint(i: 0, j: 0), LatticePoint(i: 3, j: 1), LatticePoint(i: 1, j: 3)]
+    /// The tile of `tiles-flat` that is in a crossfade, and the number of the tile it fades to.
+    public static let tilesFlatFading = LatticePoint(i: 1, j: 1)
+    public static let tilesFlatFadeTo = 16
+    /// The tile of `tiles-flat` that is dimmed, and by how much.
+    public static let tilesFlatDimmed = LatticePoint(i: 2, j: 2)
+    public static let tilesFlatDim: Float = 0.5
+
+    /// How far `tiles-flat`'s crossfade is at `time`: a triangle wave of four seconds that is half way at time
+    /// 0, at its target at 1, half way back at 2 and at its own ground at 3.
+    public static func tilesFlatProgress(at time: EngineTime) -> Float {
+        // The distance round the loop from the quarter where the wave peaks, at most a half, doubled.
+        Float(2 * abs(0.5 - abs(time.phase(period: 4) - 0.25)))
+    }
+
+    /// The name of the page of numbered tile `number` in `tiles-flat`.
+    public static func tilesFlatPage(_ number: Int) -> String {
+        "tiles/flat/\(number)"
+    }
+
+    /// The first tiles of the catalogue: a 4x4 ground of numbered tiles on the 2:1 diamond, tile (i, j) the
+    /// frame's tile `j * 4 + i` with that number. Three tiles that do not touch carry a colour overlay at alpha
+    /// 0.5, one is dimmed and one is in a crossfade to another numbered tile, its progress a function of the
+    /// time (`tilesFlatProgress(at:)`). Tiles only: no quad, sprite, bar or layer.
+    ///
+    /// Sixteen pages are one bound set, so the ground is one opaque draw; the crossfade's target and the
+    /// overlays are a second.
+    public static func tilesFlat() throws(EngineError) -> HarnessScene {
+        let kind = tilesProjection
+        let side = tilesFlatSide
+        let (origin, target) = tilesLayout(side: side)
+        let lattice = try kind.grid(origin: WorldPoint(x: Double(origin.x), y: Double(origin.y)))
+        var textures = [CorpusEntry]()
+        for number in Array(0..<side * side) + [tilesFlatFadeTo] {
+            textures.append(CorpusEntry(name: tilesFlatPage(number), image: try SyntheticCorpus.numberedTile(number, projection: kind)))
+        }
+        var ground = [Tile]()
+        var intent = [IntentStatement]()
+        for j in 0..<side {
+            for i in 0..<side {
+                let at = LatticePoint(i: i, j: j)
+                let number = j * side + i
+                let overlaid = tilesFlatOverlaid.contains(at)
+                ground.append(
+                    Tile(
+                        at: at, fill: .texture(TextureID(tilesFlatPage(number))), overlay: overlaid ? .color(tilesFlatOverlay) : nil,
+                        dim: at == tilesFlatDimmed ? tilesFlatDim : 0))
+                if overlaid {
+                    // The overlay over the tile's own colour, where the tile shows nothing else: on its centre
+                    // line, between its top corner and its digits.
+                    let region = tilesFlatRegion(of: at)
+                    let shown = tilesFlatOverlay.composited(over: SyntheticCorpus.muted[number % SyntheticCorpus.muted.count])
+                    intent.append(.regionColor(x: region.x, y: region.y, width: region.width, height: region.height, shown, tolerance: 1))
+                }
+            }
+        }
+        intent += ground.indices.map { IntentStatement.visible("tile:\($0)") }
+        intent.append(.draws(atMost: 2))
+        let fading = tilesFlatFading.j * side + tilesFlatFading.i
+        let budget = Budget(draws: 3, textureBinds: 17, pipelineBinds: 3)
+        return HarnessScene(name: "tiles-flat", target: target, textures: textures, budget: budget, intent: intent) { [ground] time in
+            var tiles = ground
+            tiles[fading].crossfade = Tile.Crossfade(
+                to: .texture(TextureID(tilesFlatPage(tilesFlatFadeTo))), progress: tilesFlatProgress(at: time))
+            return FrameDescription(clearColor: tilesGround, projection: lattice, tiles: tiles)
+        }
+    }
+
+    /// The rectangle of `tiles-flat`'s target in which the tile at `at` shows its ground colour and nothing
+    /// else: eight by four pixels on the tile's vertical centre line, four rows under its top corner, inside
+    /// the outline and above the digits of its number.
+    public static func tilesFlatRegion(of at: LatticePoint) -> (x: Int, y: Int, width: Int, height: Int) {
+        let kind = tilesProjection
+        let origin = tilesLayout(side: tilesFlatSide).origin
+        return (origin.x + at.i * kind.axisI.x + at.j * kind.axisJ.x - 4, origin.y + at.i * kind.axisI.y + at.j * kind.axisJ.y + 4, 8, 4)
+    }
+
+    /// The levels of `tiles-terrace`, `terraceLevels[j][i]` that of tile (i, j): a 6x6 map with steps of one
+    /// to three levels in every direction, a pit, a ridge and single raised tiles. E-ELEV-2 judges the same map.
+    public static let terraceLevels: [[Int]] = [
+        [0, 0, 1, 1, 3, 0],
+        [0, 2, 2, 1, 3, 0],
+        [1, 2, 0, 0, 0, 1],
+        [3, 3, 0, 2, 1, 1],
+        [0, 3, 1, 2, 0, 0],
+        [1, 0, 0, 3, 2, 1],
+    ]
+
+    /// The colour of the top of the terrace's tile (i, j). No two surfaces of the map share a colour, so a
+    /// pixel of a render names the surface it shows. Outside the map the bytes wrap.
+    public static func terraceTopColor(_ i: Int, _ j: Int) -> RGBA8 {
+        RGBA8(UInt8(truncatingIfNeeded: 60 &+ 30 &* i), UInt8(truncatingIfNeeded: 250 &- 30 &* j), 200)
+    }
+
+    /// The colour of the cliff of the terrace's tile (i, j), every face of it.
+    public static func terraceCliffColor(_ i: Int, _ j: Int) -> RGBA8 {
+        RGBA8(UInt8(truncatingIfNeeded: 40 &+ 20 &* i), UInt8(truncatingIfNeeded: 40 &+ 20 &* j), 30)
+    }
+
+    /// The terrace's 36 tiles row by row, tile (i, j) the `j * 6 + i`th: its top in its colour at its level,
+    /// and with `cliffs` its cliff in its own colour (without them the steps show what is behind, the controls').
+    public static func terraceTiles(cliffs: Bool = true) -> [Tile] {
+        var tiles = [Tile]()
+        for (j, row) in terraceLevels.enumerated() {
+            for (i, level) in row.enumerated() {
+                tiles.append(
+                    Tile(
+                        at: LatticePoint(i: i, j: j), fill: .color(terraceTopColor(i, j)), level: level,
+                        cliff: cliffs ? .color(terraceCliffColor(i, j)) : nil))
+            }
+        }
+        return tiles
+    }
+
+    /// The tile of `tiles-terrace` whose light follows the time: the nearest one.
+    public static let terraceLit = LatticePoint(i: 5, j: 5)
+
+    /// How much `terraceLit` is dimmed at `time`: nothing at time 0, rising to a half over four seconds.
+    public static func terraceDim(at time: EngineTime) -> Float {
+        Float(0.5 * time.phase(period: 4))
+    }
+
+    /// A terrace to look at: the 6x6 map of `terraceLevels` on the 2:1 diamond, every top and every cliff in a
+    /// colour of its own, tile (i, j) the frame's tile `j * 6 + i`. Tiles only, so nothing blended stands
+    /// behind a raised tile. Tops and faces are colours: one opaque draw.
+    ///
+    /// The map stands still. A catalogue scene is a function of its time (E-HAR-2), so one tile's `dim`
+    /// follows it (`terraceLit`, `terraceDim(at:)`), and is 0 at time 0: the picture of time 0 is the map in
+    /// its colours and nothing else.
+    public static func tilesTerrace() throws(EngineError) -> HarnessScene {
+        let side = terraceLevels.count
+        let (origin, target) = tilesLayout(side: side)
+        let lattice = try tilesProjection.grid(origin: WorldPoint(x: Double(origin.x), y: Double(origin.y)))
+        let ground = terraceTiles()
+        let lit = terraceLit.j * side + terraceLit.i
+        // A tile three levels up hides the tile a step behind it on both axes: the whole top of one that is one
+        // level up, part of the cliff of one as high as itself. By their places in the frame: tile (4, 1) over
+        // (3, 0), (1, 4) over (0, 3) and (3, 5) over (2, 4). The far corner tile is not among the visible ones:
+        // the top of (1, 1), two levels up, lies exactly over it.
+        let intent: [IntentStatement] = [
+            .inFront("tile:10", of: "tile:3"), .inFront("tile:25", of: "tile:18"), .inFront("tile:33", of: "tile:26"),
+            .visible("tile:5"), .visible("tile:10"), .visible("tile:35"), .draws(atMost: 1),
+        ]
+        let budget = Budget(draws: 2, textureBinds: 0, pipelineBinds: 2)
+        return HarnessScene(name: "tiles-terrace", target: target, textures: [], budget: budget, intent: intent) { [ground] time in
+            var tiles = ground
+            tiles[lit].dim = terraceDim(at: time)
+            return FrameDescription(clearColor: tilesGround, projection: lattice, tiles: tiles)
+        }
     }
 
     /// A box of the grid scenes: its footprint and height (one of `SyntheticCorpus.boxes`), the grid point its

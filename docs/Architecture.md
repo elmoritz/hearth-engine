@@ -38,7 +38,8 @@ points, filled to a fraction by a branch of the sprite shader, in a band over ev
 space. Since HE-138 the package has a second library a simulation imports without the renderer, `HearthGrid`
 (D26): the grid's positions, which moved there and which the engine re-exports, the level model as a value,
 exact line of sight over terraces and a sight table with a stable digest. Since HE-68 the frame loop tells the
-host which textures a load evicted for the budget (`EngineEvent.texturesEvicted`).
+host which textures a load evicted for the budget (`EngineEvent.texturesEvicted`). Since HE-148 the scene
+catalogue holds tiles: a flat tile scene and a terraced one, each held to a stored reference of its own.
 
 ## Invariants
 
@@ -1178,11 +1179,35 @@ Inside `HearthHarness`:
   must be able to tell which box covers which and how tall each is, which one colour for every box did not
   allow (the owner's review of the first references). No two colours of a scene are one, so a pixel of a
   render names what it shows.
-  Their renders at time 0 are the engine's first stored references (E-GOLD-9). A scene carries its `budget` (`HarnessScene.Budget`: draws, texture
+  Their renders at time 0 are the engine's first stored references (E-GOLD-9).
+  `tilesFlat()` and `tilesTerrace()` (HE-148) are the catalogue's tiles, `tiles-flat` and `tiles-terrace`, the
+  last two scenes of `catalogue()`: tiles only (no quad, sprite, bar or layer), on the 2:1 diamond
+  (`tilesProjection`) at a whole-pixel origin, the map on the ground 16 pixels inside the target
+  (`tilesLayout(side:)`), over the catalogue's usual clear colour. `tiles-flat` is a 4x4 ground of numbered
+  tiles, tile (i, j) the frame's `tile:<j * 4 + i>` on a page of its own (`tiles/flat/<n>`): three tiles that
+  do not touch carry a colour overlay at alpha 0.5 (`tilesFlatOverlaid`, `tilesFlatOverlay`), one is dimmed by
+  a half (`tilesFlatDimmed`) and one is in a crossfade to numbered tile 16 (`tilesFlatFading`), its progress
+  `tilesFlatProgress(at:)`: a triangle wave of four seconds, half way at time 0, at the target at 1, at the
+  ground at 3. Sixteen ground pages are exactly one bound set, so the ground is one opaque draw and the
+  fade's target with the overlays a second. `tiles-terrace` is the 6x6 map E-ELEV-2 judges, which lives here
+  as `terraceLevels`, `terraceTopColor`, `terraceCliffColor` and `terraceTiles(cliffs:)` and is read by that
+  test from here: steps of one to three levels, every top and every cliff in a colour of its own, tile
+  (i, j) the frame's `tile:<j * 6 + i>`, 36 tops and 80 faces in one opaque draw. The map stands still; the
+  `dim` of its nearest tile (`terraceLit`) follows the time (`terraceDim(at:)`) and is 0 at time 0, because
+  every catalogue scene is a function of its time (*Extension points*, Scenes). Their renders at time 0 are
+  stored references too (E-GOLD-11), candidates until the owner approves them; the terrace is also held
+  exactly to a composite from the test's own view-ray scan, and the flat scene to a composite of its tiles
+  in integers. Nothing blended stands behind a raised tile in either, so the picture *Elevation* lists as
+  not built is in neither reference. A scene carries its `budget` (`HarnessScene.Budget`: draws, texture
   binds, pipeline binds; `holds(_:)` checks a frame's `GPUCounters`), which is what the scene costs today
   (E-BATCH-2), and its `intent` (HE-28): the `IntentStatement`s that hold at every time. `depth` says which
   building is in front of which, what stays visible and that it is one draw; `bars` says the colour of two bars
-  above the slider's rows.
+  above the slider's rows; `tiles-flat` says the colour of a region on each overlaid tile (the overlay over
+  the tile's ground, within one step; `tilesFlatRegion(of:)`, above the tile's digits), that its sixteen tiles
+  are visible and that it is two draws; `tiles-terrace` says which tile three levels up is in front of which
+  tile behind it, and that it is one draw. A tile's statement names it by its place in the frame, and
+  `inFront` reads the report's order, which for tiles is the order given: the scenes list their tiles row by
+  row, so a nearer tile is a later one.
 - **`Report/`** (HE-27): the frame report of D22, `hearth.frame-report` version 3 (HE-22, version 2: a
   drawable's `grid` point, and an order key whose `depth` may be `null`; HE-24, version 3: a sprite's `sortBox`;
   versions 1 and 2 still read), described in
@@ -1410,7 +1435,12 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
 - The harness tool: `HarnessTool.run(_:gpu:)` and `HarnessResult`; `HarnessGPU.makeCapturingRenderer`.
 - `SyntheticCorpus`, `CorpusProjection`, `CorpusEntry`, `CorpusBox`, `BoxPaint`, `HarnessScene` (`catalogue()`, the scenes,
   and for the grid scenes `grid(_:)`, `GridBox`, `gridBoxes`, `gridMarker(at:)`, `gridMarkerID`,
-  `gridMarkerColor`, `gridGround`, `gridLine`, `gridGroundBand`), `SplitMix64`, `PixelImage.sha256`.
+  `gridMarkerColor`, `gridGround`, `gridLine`, `gridGroundBand`; for the tile scenes (HE-148) `tilesFlat()`,
+  `tilesTerrace()`, `tilesProjection`, `tilesGround`, `tilesFlatSide`, `tilesFlatOverlay`, `tilesFlatOverlaid`,
+  `tilesFlatFading`, `tilesFlatFadeTo`, `tilesFlatDimmed`, `tilesFlatDim`, `tilesFlatProgress(at:)`,
+  `tilesFlatPage(_:)`, `tilesFlatRegion(of:)`, `terraceLevels`, `terraceTopColor(_:_:)`,
+  `terraceCliffColor(_:_:)`, `terraceTiles(cliffs:)`, `terraceLit`, `terraceDim(at:)`), `SplitMix64`,
+  `PixelImage.sha256`.
 - `KTX2File`, `ASTCBlock`, `MipChain`, `TextureFixtures`, `Footprint` (`current()`, `reading()`,
   `reading(from:)`) with `FootprintReading`.
 - The device run (HE-133): `DeviceRun` (`start(layer:device:trace:stopwatch:configuration:loop:)`, `Configuration`,
@@ -1505,9 +1535,13 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   An outline that is not four vertices needs a draw of its own (a fan per tile), not this
   instance. Under a camera (HE-8) the corner function maps each vertex; the shared vertices are held bit for
   bit across seeded cameras on the plan (E-CAM-3), and E-TILE-2's sweep of rendered offsets and zooms through
-  a camera is still to run. No scene of the scene catalogue holds tiles yet: the postcard still draws its numbered tiles
-  as quads, and the grid scenes (HE-106) stand their boxes on the clear colour with the lattice's lines as one
-  sprite over it. Tiles under them are a change of their stored references (E-GOLD-9).
+  a camera is still to run. The scene catalogue holds tiles in two scenes of their own (HE-148): `tiles-flat`
+  (overlays, a dim, a crossfade that follows the time) and `tiles-terrace` (levels and colour cliffs), both
+  loose tiles and nothing else, each with a stored reference (E-GOLD-11). The postcard still draws its
+  numbered tiles as quads, and the grid scenes (HE-106) stand their boxes on the clear colour with the
+  lattice's lines as one sprite over it: tiles under them are a change of their stored references (E-GOLD-9).
+  A retained layer in a scene (the layered twin of `tiles-flat`, held byte-identical to it), textured cliff
+  art in the terrace and a camera over either are not built.
 - **The grid** (HE-22): whatever needs the lattice reads `GridProjection` and nothing else. Elevation (HE-23) is
   the `k` vector, `cliffEdges` and `GridPadding.maxHeight`; the box sort (HE-24) reads `Sprite.grid` and the
   projection's three vectors (`BoxSort.View`: the view direction of `depth(of:)` and the screen functionals) inside
@@ -1555,14 +1589,17 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   their sprites carry no box and their order is the ground corner's depth, so their references did not change;
   E-SORT-3's named cases are frames of `BoxSortGPUTests`, held to a composite computed in the test and stored
   nowhere. Elevation (HE-23) left these scenes as they were, every box on the ground: its three ids are analytic,
-  and the references were candidates in the owner's review. A scene of terraces, with boxes raised through
-  `GridPoint.h` on raised tiles, is a scene of its own and a stored reference of its own when a ticket needs
-  a person to look at one; a box behind a raised tile in it shows the picture *Elevation* lists as not
-  built. A scene whose reference a person must
+  and the references were candidates in the owner's review. Tiles are scenes of their own (HE-148),
+  `tiles-flat` and `tiles-terrace`, added after the grid scenes so that no stored reference changed; both
+  hold tiles only. A terrace with boxes raised through `GridPoint.h` on its tiles is a further scene and a
+  stored reference of its own when a ticket needs a person to look at one; a box behind a raised tile in it
+  shows the picture *Elevation* lists as not built. A scene whose reference a person must
   read tells its parts apart in what the engine draws (a hue and an edge per box, lines on the ground) and
   leaves numbers, legends and second views to the reference's companion (*Engine references*). A catalogue scene is a function of time
   (E-HAR-2 renders every one at two times), so a scene of things that stand still carries something that
-  moves, as the grid scenes' marker. A new scene states its
+  moves, as the grid scenes' marker, or a value that follows the time and is neutral at time 0, as the
+  terrace's one dimmed tile (so its reference is the still picture). E-ELEV-3's walk of the flat scenes
+  leaves out a scene with a raised tile, by name. A new scene states its
   `Budget`; a scene that comes to cost more changes the number in the same diff. It also states its `intent`:
   what it shows at every time, in statements `verify` and E-PROOF-4's test hold every rendered report to.
 - **Engine references** (HE-106): a golden test whose expectation cannot be computed (grade, particles, fog)

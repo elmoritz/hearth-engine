@@ -592,23 +592,17 @@ import Testing
         }
     }
 
-    /// A 6x6 map with steps of every size in every direction, a pit, a ridge and single raised tiles.
-    static let small: [[Int]] = [
-        [0, 0, 1, 1, 3, 0],
-        [0, 2, 2, 1, 3, 0],
-        [1, 2, 0, 0, 0, 1],
-        [3, 3, 0, 2, 1, 1],
-        [0, 3, 1, 2, 0, 0],
-        [1, 0, 0, 3, 2, 1],
-    ]
+    /// A 6x6 map with steps of every size in every direction, a pit, a ridge and single raised tiles: the map of
+    /// the catalogue's `tiles-terrace` (HE-148), which the scene and this test read from one place.
+    static let small = HarnessScene.terraceLevels
 
     /// The colour of the top of tile (i, j) and of its cliff: no two surfaces of the map share one.
     static func topColor(_ i: Int, _ j: Int) -> RGBA8 {
-        RGBA8(UInt8(60 + 30 * i), UInt8(250 - 30 * j), 200)
+        HarnessScene.terraceTopColor(i, j)
     }
 
     static func cliffColor(_ i: Int, _ j: Int) -> RGBA8 {
-        RGBA8(UInt8(40 + 20 * i), UInt8(40 + 20 * j), 30)
+        HarnessScene.terraceCliffColor(i, j)
     }
 
     static func color(of surface: Surface?) -> RGBA8 {
@@ -626,10 +620,7 @@ import Testing
     }
 
     static func stepTiles(cliffs: Bool = true) -> [Tile] {
-        (0..<36).map { number in
-            let i = number % 6, j = number / 6
-            return Tile(at: LatticePoint(i: i, j: j), fill: .color(topColor(i, j)), level: small[j][i], cliff: cliffs ? .color(cliffColor(i, j)) : nil)
-        }
+        HarnessScene.terraceTiles(cliffs: cliffs)
     }
 
     /// How `image` compares with what the test's scan says each pixel shows: pixels the scan is sure of (the
@@ -730,8 +721,11 @@ import Testing
     }
 
     @Test(.requiresGPU) func `E-ELEV-3 every flat scene renders byte-identically`() async throws {
-        let scenes = try HarnessScene.catalogue()
-        #expect(scenes.count >= 8)
+        // Every scene but the one that is not flat: the terrace (HE-148), whose picture is the height vector's.
+        let catalogue = try HarnessScene.catalogue()
+        let scenes = catalogue.filter { scene in scene.frame(.zero).tiles.allSatisfy { $0.level == 0 } }
+        #expect(catalogue.filter { scene in !scenes.contains { $0.name == scene.name } }.map(\.name) == ["tiles-terrace"])
+        #expect(scenes.count == 9 && scenes.contains { $0.name == "tiles-flat" })
         let corpus = try CorpusProjection.allCases.map { try $0.grid(origin: GridGPUTests.origin) }
         for (restrictions, passCount) in bothPassLayouts {
             for scene in scenes {

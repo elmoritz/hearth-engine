@@ -219,8 +219,8 @@ public struct IntendedReport: Sendable, Equatable {
         public var layers: [Layer]
         /// Where the sprite stands on the frame's grid; nil for a quad and for a sprite placed in world points.
         /// With a grid point `rect` is relative to it, as the description holds it; `bounds` and every draw's
-        /// quad are where it is drawn. A tile's is its lattice point at height 0, and its `rect` the box of the
-        /// tile outline relative to that point.
+        /// quad are where it is drawn. A tile's is its lattice point at the height of its level (0 on the
+        /// ground), and its `rect` the box of the tile outline relative to the lattice point.
         public var grid: GridPoint?
         /// The sprite's sort box as the description holds it, relative to `grid` as `rect` is (version 3, HE-24);
         /// nil for a sprite without one, a quad and a tile.

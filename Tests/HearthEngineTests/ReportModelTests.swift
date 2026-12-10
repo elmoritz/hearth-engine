@@ -57,7 +57,8 @@ import Testing
             for time in Self.times {
                 let report = try await ReportFixtures.catalogue(scene.name, time: time).report
                 #expect(report.observed == nil && report.scene.time == time && report.scene.name == scene.name)
-                #expect(report.intended.drawables.count == scene.frame(EngineTime(seconds: time)).quads.count + scene.frame(EngineTime(seconds: time)).sprites.count)
+                let frame = scene.frame(EngineTime(seconds: time))
+                #expect(report.intended.drawables.count == frame.tiles.count + frame.quads.count + frame.sprites.count)
                 try ReportSchema.validate(try report.encoded(), as: .report, schema: schema)
                 try ReportSchema.validate(try ReportFixtures.observed(report).encoded(), as: .report, schema: schema)
             }
@@ -670,10 +671,11 @@ import Testing
             "culledReason", "layers",
         ]
         var drawn = 0
-        var onGrid = 0, inWorld = 0
+        var onGrid = 0, inWorld = 0, raised = 0
         for scene in try HarnessScene.catalogue() {
-            // The grid scenes (#106) stand every sprite on a grid point; no other catalogue scene has one.
-            let standsOnGrid = scene.name.hasPrefix("grid-")
+            // The grid scenes (#106) stand every sprite on a grid point and the tile scenes (#148) are tiles,
+            // each on its lattice point; no other catalogue scene has a projection.
+            let standsOnGrid = scene.name.hasPrefix("grid-") || scene.name.hasPrefix("tiles-")
             #expect((scene.frame(EngineTime(seconds: 0.5)).projection != nil) == standsOnGrid, "\(scene.name)")
             let bytes = try await ReportFixtures.catalogue(scene.name, time: 0.5).report.encoded()
             guard case .object(let root) = try SceneJSON.parse([UInt8](bytes)), case .object(let intended)? = root["intended"],
@@ -689,7 +691,14 @@ import Testing
                 // numbers by key for a drawable of a grid scene and null for every other.
                 #expect(drawable["sortBox"] == .null)
                 if standsOnGrid, case .object(let point)? = drawable["grid"] {
-                    #expect(Set(point.keys) == ["h", "i", "j"] && point["h"] == .int(0) && point["j"] != .null, "\(scene.name)")
+                    // On the ground everywhere but on the terrace, where a tile's height is its level, 1 to 3.
+                    #expect(Set(point.keys) == ["h", "i", "j"] && point["j"] != .null, "\(scene.name)")
+                    if scene.name == "tiles-terrace", point["h"] != .int(0) {
+                        #expect([SceneJSON.int(1), .int(2), .int(3)].contains(point["h"] ?? .null))
+                        raised += 1
+                    } else {
+                        #expect(point["h"] == .int(0), "\(scene.name)")
+                    }
                     onGrid += 1
                 } else {
                     #expect(drawable["grid"] == .null && !standsOnGrid, "\(scene.name)")
@@ -706,8 +715,10 @@ import Testing
             }
         }
         #expect(drawn > 40)
-        // Eight drawables on each of the three grid scenes, and every drawable of the five flat ones.
-        #expect(onGrid == 24 && inWorld > 40)
+        // Eight drawables on each of the three grid scenes, the 16 tiles of `tiles-flat` and the 36 of
+        // `tiles-terrace`, of which the 22 that are not on the ground say their level; and every drawable of the
+        // five flat scenes.
+        #expect(onGrid == 24 + 16 + 36 && raised == 22 && inWorld > 40)
     }
 
     @Test func `E-RPT-3 with a nil device a grid scene lists its boxes by the projection's depth`() async throws {

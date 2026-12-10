@@ -73,6 +73,8 @@ import Testing
         #expect(all.contains { if case .draws = $0 { true } else { false } })
         #expect(scenes.first { $0.name == "depth" }?.intent.count == 5 && scenes.first { $0.name == "bars" }?.intent.count == 4)
         #expect(scenes.first { $0.name == "parts" }?.intent == [])
+        // The tile scenes (HE-148): three regions, sixteen tiles and the draws; three steps, three tiles and the draw.
+        #expect(scenes.first { $0.name == "tiles-flat" }?.intent.count == 20 && scenes.first { $0.name == "tiles-terrace" }?.intent.count == 7)
     }
 
     // MARK: unhappy

@@ -148,8 +148,9 @@ import Testing
 
     @Test func `E-GRID-5 the grid scenes hold the same points on every projection and fit their targets`() throws {
         let catalogue = try HarnessScene.catalogue()
-        #expect(catalogue.map(\.name).suffix(3) == ["grid-diamond48x28", "grid-diamond2to1", "grid-orthogonal"])
-        #expect(catalogue.count == 8)
+        // The three before the tile scenes (HE-148), which came after them and changed none of them.
+        #expect(catalogue.map(\.name).suffix(5) == ["grid-diamond48x28", "grid-diamond2to1", "grid-orthogonal", "tiles-flat", "tiles-terrace"])
+        #expect(catalogue.count == 10)
         // The boxes: the corpus's three, at the points of the named cases, submitted nearest first.
         let boxes = HarnessScene.gridBoxes
         #expect(boxes.map { [$0.i, $0.j, $0.height] } == [[1, 1, 1], [2, 2, 1], [1, 1, 1], [1, 1, 1], [1, 3, 2], [1, 1, 1]])
