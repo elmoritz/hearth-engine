@@ -56,6 +56,12 @@ enum EngineReference {
         "E-GOLD-9 grid-\(projection.rawValue)"
     }
 
+    /// The name of a tile scene's stored reference by the scene's name, `tiles-flat` or `tiles-terrace`
+    /// (E-GOLD-11): the file is `E-GOLD-11-<scene>.png`.
+    static func tileSceneName(_ scene: String) -> String {
+        "E-GOLD-11 \(scene)"
+    }
+
     /// Writes the annotated companion of every grid scene's stored reference in `store` (`GridSceneSheet`), as
     /// `<stem>.annotated.png` in the view folder, and returns the files in the order of the projections. Each
     /// is made from the stored files' own pixels: a picture for the person who reviews the reference, which the
