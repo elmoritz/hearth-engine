@@ -329,6 +329,38 @@ import Testing
         #expect(Files.failure(Files.current().replacingOccurrences(of: "\"masks\": [], ", with: "")) == .invalidSceneFile(path: "masks", reason: "missing"))
     }
 
+    @Test func `E-SER-6 the id and shape spellings a report shares are the scene file's`() throws {
+        // `SceneSpelling` hands a hit's id and shape to the harness's report as the file spells them.
+        for id: UInt64 in [0, 7, 1 << 53, .max] {
+            let json = SceneSpelling.hitID(PickID(id))
+            #expect(json == .string("\(id)"))
+            #expect(try SceneSpelling.hitID(SceneValue(json: json, path: "hit.id")) == PickID(id))
+        }
+        let rect = CanvasRect(x: 1, y: 2, width: 3, height: 4)
+        let shapes: [HitShape] = [.canvas, .rectangle(rect), .ellipse(rect), .diamond(rect), .polygon([CanvasPoint(x: 0, y: 0), CanvasPoint(x: 8, y: 0), CanvasPoint(x: 4, y: 6.5)])]
+        var spellings = [SceneJSON]()
+        for shape in shapes {
+            let json = SceneSpelling.hitShape(shape)
+            #expect(try SceneSpelling.hitShape(SceneValue(json: json, path: "hit.shape")) == shape)
+            spellings.append(json)
+        }
+        // Each is the scene file's own: a file of a quad with that hit holds the same value at that place.
+        for (shape, json) in zip(shapes, spellings) {
+            let root = try SceneJSON.parse(try Files.encode(Self.scene(quads: [Self.quad(Hit(id: PickID(.max), shape: shape))])))
+            let hit = try SceneValue(json: root, path: "").members().value("views").elements()[0].members().value("frame").members().value("quads").elements()[0]
+                .members().value("hit").members()
+            #expect(try hit.value("shape").json == json && hit.value("id").json == SceneSpelling.hitID(PickID(.max)))
+        }
+        // What they refuse they refuse at the path they were given.
+        let reason = "expected a whole number in 0...18446744073709551615 as a decimal string"
+        #expect(throws: EngineError.invalidSceneFile(path: "drawables[3].hit.id", reason: reason)) {
+            try SceneSpelling.hitID(SceneValue(json: .string("-1"), path: "drawables[3].hit.id"))
+        }
+        #expect(throws: EngineError.invalidSceneFile(path: "drawables[3].hit.shape", reason: "expected an object")) {
+            try SceneSpelling.hitShape(SceneValue(json: .string("canvas"), path: "drawables[3].hit.shape"))
+        }
+    }
+
     @Test func `E-SER-6 an id that is not a canonical decimal string is refused`() throws {
         let reason = "expected a whole number in 0...18446744073709551615 as a decimal string"
         // What `UInt64` would read and write back otherwise ("+5", "01"), and what it would not read at all.
