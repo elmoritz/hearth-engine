@@ -100,7 +100,10 @@ The catalogue says what must be true. These rules say what a test has to look li
     frame holds the layout chosen (`passLayout.passes.count`) and carries `// lint:allow pass-count - <why>`.
     The rule cannot read a test that makes its two renderers by name (`makeRenderer()` and
     `makeRenderer(restrictions: .floor)`): such a test asserts 1 pass on the first and 2 on the second itself,
-    and the reviewer reads that it does.
+    and the reviewer reads that it does. A test on one layout only needs no pass assertion when its renderer is
+    the default one (`HarnessGPU.makeRenderer()` or `makeCapturingRenderer()` with no restrictions): E-PASS-6
+    (HE-153) holds that renderer to the single pass on the gate's host, in `PipelineTests.swift`. A test on
+    `.floor` alone asserts 2 itself, as `E-TILE-2 the two-pass layout shows no magenta either` does.
 
 ## The gate
 
