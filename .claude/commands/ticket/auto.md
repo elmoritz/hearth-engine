@@ -82,6 +82,7 @@ Everything lives in `.build/auto-loop/` (gitignored):
    Read its report:
    - `BLOCKED: main is red`: log `halt main is red`, wrap up.
    - `BLOCKED: infra`: log `halt infra`, park nothing, wrap up (the ticket resumes next run).
+   - `DENIED:` lines in a report (a read-only call the implementer replaced with the Grep, Glob or Read tool; HE-93 B): log `denied <the command>` and write a loop draft with it; they never park, and the status line decides as usual.
    - `BLOCKED: permission-denied`: log `denied <the command>`, write a loop draft with the command, and **park** the ticket with the command as the reason; continue with the next. Never run the denied command for the implementer. (A denial of one of this session's own steps halts instead: `halt permission-denied <the command>`.)
    - `BLOCKED: already claimed`: add to `parked` without touching the ticket, continue.
    - a `BLOCKED` whose `BLOCKED_REASON` ends with a `Question:` line: attended, ask it via `AskUserQuestion` (the implementer's options, the recommended first), write the answer to the issue (`--heading "Owner decision" --event "owner decision"`), log `owner <question> <answer>`, and launch a new `ticket-implementer` in the foreground: `fix HE-N` with the branch and the answer as its one finding, or `implement HE-N` with the answer when the report names no branch. `--unattended`: park with the question as the reason.
