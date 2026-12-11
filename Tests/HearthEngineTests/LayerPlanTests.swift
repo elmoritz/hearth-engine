@@ -251,7 +251,7 @@ import Testing
         #expect(Self.failure(FrameDescription(projection: crossed, tiles: tiles)) == .invalidTile(index: 0, .outlineNotConvex))
     }
 
-    @Test func `E-LAYER-1 a layered frame's report and scene file are refused`() throws {
+    @Test func `E-LAYER-1 a layered frame's scene file holds its layers and its report is refused`() throws {
         let projection = try CorpusProjection.orthogonal.grid()
         let tiles = [Self.mapTile(0, 0, raised: false), Self.mapTile(1, 0, raised: false)].map { tile -> Tile in
             var plain = tile
@@ -263,14 +263,17 @@ import Testing
         let list = DrawList(plan: try Self.plan(layered, recording: true), frame: layered)
         #expect(throws: EngineError.layersNotDescribed) { try IntendedReport(list, target: Self.target) }
         #expect(EngineError.layersNotDescribed.description == "the frame draws tiles of a retained layer, which this format does not describe")
+        // The scene file holds the layer (version 11, E-SER-5): the frame comes back with a new layer of the same
+        // tiles, which plans the same draws.
         let scene = SceneFile(views: [SceneView(name: "main", target: Self.target, frame: layered)])
-        #expect(throws: EngineError.invalidSceneFile(
-            path: "views[0].frame.tileLayers", reason: "retained tile layers are not written by version 10; draw their tiles as frame.tiles")) {
-            try scene.encoded()
-        }
-        // An empty layer is refused too: the file would come back without it.
+        let read = try SceneFile(data: try scene.encoded()).views[0].frame
+        #expect(read.tileLayers.count == 1 && read.tileLayers != layered.tileLayers)
+        #expect(read.tileLayers[0].tileCount == 2 && tiles.allSatisfy { read.tileLayers[0].tile(at: $0.at) == $0 })
+        #expect(Self.same(try Self.plan(read), try Self.plan(layered)))
+        // An empty layer too: the file comes back with it.
         let empty = SceneFile(views: [SceneView(name: "main", target: Self.target, frame: FrameDescription(tileLayers: [try Self.snapshot([])]))])
-        #expect(throws: EngineError.self) { try empty.encoded() }
+        let bare = try SceneFile(data: try empty.encoded()).views[0].frame
+        #expect(bare.tileLayers.count == 1 && bare.tileLayers[0].tileCount == 0 && bare.tileLayers[0].bounds == empty.views[0].frame.tileLayers[0].bounds)
         // The same tiles loose report and encode.
         let report = try IntendedReport(DrawList(plan: try Self.plan(loose, recording: true), frame: loose), target: Self.target)
         #expect(report.drawables.map(\.id) == ["tile:0", "tile:1"])

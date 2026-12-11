@@ -15,15 +15,25 @@ public struct SceneView: Sendable, Hashable {
     }
 }
 
-/// A tile layer of a scene. Versions 1 and 2 of the format name their layers and hold nothing else: the list is
-/// there so that more than one layer is not a format break (D24); the layer's contents (D16) arrive as a later
-/// version.
+/// A tile layer of a scene: a name and, since version 11, the layer's content (D16) as one snapshot. The frames
+/// of the scene name the layers they draw, as ground (`FrameDescription.tileLayers`) or as an overlay
+/// (`overlayLayers`); one layer may be named by both lists and by several views.
+///
+/// A layer of versions 1 to 10 is a name alone (the list was there so that more than one layer is not a format
+/// break, D24), and so is one made without a snapshot: it is written without content and no frame can name it.
+///
+/// Two layers are equal when their names are and they hold the same version of the same `TileLayer`
+/// (`TileLayer.Snapshot` compares by identity). A layer that was decoded is a new layer, so a scene with layer
+/// content is never `==` the scene it was encoded from: compare tile by tile.
 public struct SceneTileLayer: Sendable, Hashable {
     /// Unique among a scene's layers and not empty.
     public var name: String
+    /// The layer's tiles and bounds; nil for a layer without content.
+    public var snapshot: TileLayer.Snapshot?
 
-    public init(name: String) {
+    public init(name: String, snapshot: TileLayer.Snapshot? = nil) {
         self.name = name
+        self.snapshot = snapshot
     }
 }
 
@@ -36,10 +46,21 @@ public struct SceneTileLayer: Sendable, Hashable {
 /// nothing the format does not define. Textures are named, never embedded.
 ///
 /// Encoding and decoding check the same rules, so whatever encodes decodes: names not empty and unique among the
-/// views and among the layers, target sides in `1...PixelImage.maximumDimension`, every quad's rectangle and every
-/// number of a sprite finite (JSON has no NaN or infinity). Anything else a frame holds is written as it is (a
-/// value outside `0...1`, a sprite's slots whether they resolve or not), so a replay meets the renderer's own
-/// clamp or refusal.
+/// views and among the layers, target sides in `1...PixelImage.maximumDimension`, every quad's rectangle, every
+/// number of a sprite, of a hit's shape and of a bar finite (JSON has no NaN or infinity), and every layer
+/// snapshot a frame names held by one of the scene's `layers`. Anything else a frame holds is written as it is (a
+/// value outside `0...1`, a sprite's slots whether they resolve or not, a bar on the grid in a frame without a
+/// projection), so a replay meets the renderer's own clamp or refusal.
+///
+/// Layer content, hits and bars are version 11's. A layer is written as a palette and runs
+/// (`TileLayer.Snapshot.content()`), so an empty place costs nothing and one set of tiles has one spelling. A
+/// decoded layer is a new `TileLayer` filled by one edit: its snapshot is version 1 (0 when it holds no tile)
+/// whatever the original's was, and it is in no `TextureLibrary`'s account. A hit's mask is embedded: the file's
+/// `masks` list holds each distinct mask once, in first-use order, and a hit names its mask by index. Finding a
+/// mask's place hashes its flags, so encoding is linear in the texels of every masked hit; that is accepted for a
+/// file written by tools. A reader takes any spelling that says the same thing (runs that touch, a palette in
+/// another order, an entry twice) and writes it back canonically, and refuses what a re-encode would lose or
+/// could not place (a palette entry or a mask nothing uses, runs out of order or overlapping).
 ///
 /// Names and texture names are `String`s, so equality, and the uniqueness of names, is Unicode canonical
 /// equivalence: `"\u{E9}"` and `"e\u{301}"` are one name. The bytes follow the scalars, so two scenes that are `==`
@@ -59,8 +80,11 @@ public struct SceneFile: Sendable, Hashable {
     /// (`FrameDescription.camera`, HE-8) and a sprite's `space` to version 7, whose frames read as they did: no
     /// camera, every sprite in the world; version 9 adds a tile's `level` and `cliff` (HE-23) to version 8, whose
     /// tiles read as they did: on the ground, without a cliff; version 10 adds a sprite's sort `box` (HE-24) to
-    /// version 9, whose sprites read as they did: without a box.
-    public static let version = 10
+    /// version 9, whose sprites read as they did: without a box; version 11 adds a layer's content (`bounds`,
+    /// `palette`, `runs`; HE-25), a frame's `tileLayers` and `overlayLayers` (HE-42) as lists of layer names, a
+    /// frame's `bars` (HE-15), a quad's and a sprite's `hit` (HE-26) and the file's `masks` to version 10, whose
+    /// files read as they did: layers that are names alone, frames without layers and bars, nothing with a hit.
+    public static let version = 11
     /// The versions this build reads (E-SER-2). Each has a fixture in the tests that must keep decoding.
     /// Colour bytes are read as written in every version and mean what an `RGBA8` means today: a file written
     /// before HE-3 is not converted on read (Decisions D18 amendment, E-SER-4).
@@ -69,12 +93,28 @@ public struct SceneFile: Sendable, Hashable {
     public var layers: [SceneTileLayer]
     public var views: [SceneView]
 
+    /// A scene of `layers` and `views`, and of every layer snapshot a view's frame names that none of `layers`
+    /// holds: each is appended to `layers` in the order first named (the views in order; in a frame its
+    /// `tileLayers`, then its `overlayLayers`), called `layer-0`, `layer-1` and so on, past any name `layers`
+    /// already has.
     public init(layers: [SceneTileLayer] = [], views: [SceneView] = []) {
         self.layers = layers
         self.views = views
+        var held = Set(layers.compactMap(\.snapshot))
+        var names = Set(layers.map(\.name))
+        var number = 0
+        for view in views {
+            for snapshot in view.frame.tileLayers + view.frame.overlayLayers where held.insert(snapshot).inserted {
+                while !names.insert("layer-\(number)").inserted {
+                    number += 1
+                }
+                self.layers.append(SceneTileLayer(name: "layer-\(number)", snapshot: snapshot))
+                number += 1
+            }
+        }
     }
 
-    /// A scene of one view and no layers.
+    /// A scene of one view and the layers its frame names.
     public init(view: SceneView) {
         self.init(views: [view])
     }
@@ -101,6 +141,7 @@ public struct SceneFile: Sendable, Hashable {
         try Self.checkNames(layers.map(\.name), list: "layers")
         try Self.checkNames(views.map(\.name), list: "views")
         let sides = 1...PixelImage.maximumDimension
+        let held = Set(layers.compactMap(\.snapshot))
         for (viewIndex, view) in views.enumerated() {
             let path = "views[\(viewIndex)]"
             guard sides.contains(view.target.width) else {
@@ -143,28 +184,33 @@ public struct SceneFile: Sendable, Hashable {
                     }
                 }
             }
-            // A retained layer's content is a later version's (D16): refused, never dropped.
-            guard view.frame.tileLayers.isEmpty else {
-                throw .invalidSceneFile(
-                    path: "\(path).frame.tileLayers",
-                    reason: "retained tile layers are not written by version \(SceneFile.version); draw their tiles as frame.tiles")
+            // A frame names its layers, so each snapshot must be one of the scene's: `init(layers:views:)` sees to
+            // it, and a scene whose `views` or `layers` were changed afterwards is refused, never written short.
+            let lists = [("tileLayers", view.frame.tileLayers), ("overlayLayers", view.frame.overlayLayers)]
+            for (list, snapshots) in lists {
+                for (index, snapshot) in snapshots.enumerated() where !held.contains(snapshot) {
+                    throw .invalidSceneFile(path: "\(path).frame.\(list)[\(index)]", reason: "the snapshot is not one of the scene's layers")
+                }
             }
-            guard view.frame.overlayLayers.isEmpty else {
-                throw .invalidSceneFile(
-                    path: "\(path).frame.overlayLayers",
-                    reason: "overlay tile layers are not written by version \(SceneFile.version)")
+            for (barIndex, bar) in view.frame.bars.enumerated() {
+                let rect = bar.rect
+                let values = [("rect.x", rect.x), ("rect.y", rect.y), ("rect.width", rect.width), ("rect.height", rect.height),
+                              ("fraction", bar.fraction)]
+                for (field, value) in values where !value.isFinite {
+                    throw .invalidSceneFile(path: "\(path).frame.bars[\(barIndex)].\(field)", reason: "not a finite number")
+                }
+                try bar.eachAnchorValue { (field, value) throws(EngineError) in
+                    guard value.isFinite else {
+                        throw .invalidSceneFile(path: "\(path).frame.bars[\(barIndex)].\(field)", reason: "not a finite number")
+                    }
+                }
             }
-            // Bars (E-SHAPE-1) are a later version's: refused, never dropped.
-            guard view.frame.bars.isEmpty else {
-                throw .invalidSceneFile(path: "\(path).frame.bars", reason: "bars are not written by version \(SceneFile.version)")
+            // A hit's id and mask are written as they are; the numbers of its shape must be ones JSON can hold.
+            if let quad = view.frame.quads.firstIndex(where: { $0.hit?.isFinite == false }) {
+                throw .invalidSceneFile(path: "\(path).frame.quads[\(quad)].hit.shape", reason: "not a finite number")
             }
-            // A consumer's id and hit shape (D17) are a later version's too: refused, never dropped.
-            let hit = "a hit is not written by version \(SceneFile.version)"
-            if let quad = view.frame.quads.firstIndex(where: { $0.hit != nil }) {
-                throw .invalidSceneFile(path: "\(path).frame.quads[\(quad)].hit", reason: hit)
-            }
-            if let sprite = view.frame.sprites.firstIndex(where: { $0.hit != nil }) {
-                throw .invalidSceneFile(path: "\(path).frame.sprites[\(sprite)].hit", reason: hit)
+            if let sprite = view.frame.sprites.firstIndex(where: { $0.hit?.isFinite == false }) {
+                throw .invalidSceneFile(path: "\(path).frame.sprites[\(sprite)].hit.shape", reason: "not a finite number")
             }
         }
     }
@@ -233,17 +279,49 @@ extension SpriteLayer.Kind {
 
 /// The mapping between `SceneFile` and its JSON, by version.
 enum SceneFileCodec {
+    /// What a scene's frames name by reference when they are written: the file's masks and its layers' names.
+    struct Encoding {
+        /// The distinct masks of the scene's hits, in first-use order: the views in order, in a frame its
+        /// quads and then its sprites.
+        var masks = [HitMask]()
+        var maskPlaces = [HitMask: Int]()
+        /// The name a frame writes for a snapshot: that of the first layer that holds it.
+        var layerNames = [TileLayer.Snapshot: String]()
+
+        init(_ scene: SceneFile) {
+            for layer in scene.layers.reversed() {
+                if let snapshot = layer.snapshot {
+                    layerNames[snapshot] = layer.name
+                }
+            }
+            for view in scene.views {
+                for mask in view.frame.quads.compactMap(\.hit?.mask) + view.frame.sprites.compactMap(\.hit?.mask)
+                where maskPlaces[mask] == nil {
+                    maskPlaces[mask] = masks.count
+                    masks.append(mask)
+                }
+            }
+        }
+    }
+
+    /// The JSON of a scene that passed `validate()`.
     static func encode(_ scene: SceneFile) -> SceneJSON {
-        .object([
+        let encoding = Encoding(scene)
+        return .object([
             "format": .string(SceneFile.format),
             "version": .int(SceneFile.version),
-            "layers": .array(scene.layers.map { .object(["name": .string($0.name)]) }),
-            "views": .array(scene.views.map(encode)),
+            "layers": .array(scene.layers.map(encode)),
+            "masks": .array(encoding.masks.map(encode)),
+            "views": .array(scene.views.map { encode($0, encoding) }),
         ])
     }
 
-    private static func encode(_ view: SceneView) -> SceneJSON {
-        .object([
+    private static func encode(_ view: SceneView, _ encoding: Encoding) -> SceneJSON {
+        // A frame names its layers; `validate()` has found each among the scene's.
+        func names(_ snapshots: [TileLayer.Snapshot]) -> SceneJSON {
+            .array(snapshots.map { .string(encoding.layerNames[$0, default: ""]) })
+        }
+        return .object([
             "name": .string(view.name),
             "target": .object([
                 "format": .string(view.target.format.sceneName),
@@ -251,11 +329,14 @@ enum SceneFileCodec {
                 "height": .int(view.target.height),
             ]),
             "frame": .object([
+                "bars": .array(view.frame.bars.map(encode)),
                 "camera": view.frame.camera.map(encode) ?? .null,
                 "clearColor": encode(view.frame.clearColor),
+                "overlayLayers": names(view.frame.overlayLayers),
                 "projection": view.frame.projection.map(encode) ?? .null,
-                "quads": .array(view.frame.quads.map(encode)),
-                "sprites": .array(view.frame.sprites.map(encode)),
+                "quads": .array(view.frame.quads.map { encode($0, encoding) }),
+                "sprites": .array(view.frame.sprites.map { encode($0, encoding) }),
+                "tileLayers": names(view.frame.tileLayers),
                 "tiles": .array(view.frame.tiles.map(encode)),
             ]),
         ])
@@ -273,22 +354,29 @@ enum SceneFileCodec {
     /// A tile: its lattice point as `[i, j]`, its fills spelled as a quad's, and `null` for the crossfade, the
     /// overlay or the cliff it does not have. Its level is written as it is, in the engine's range or not.
     private static func encode(_ tile: Tile) -> SceneJSON {
+        var members = lookMembers(TileLook(tile))
+        members["at"] = .array([.int(tile.at.i), .int(tile.at.j)])
+        members["level"] = .int(tile.level)
+        return .object(members)
+    }
+
+    /// What a tile shows, whatever its lattice point and level: the members a tile and a layer's palette entry
+    /// share.
+    static func lookMembers(_ look: TileLook) -> [String: SceneJSON] {
         let crossfade: SceneJSON =
-            if let fade = tile.crossfade {
+            if let fade = look.crossfade {
                 .object(["progress": .float(fade.progress), "to": encode(fade.to)])
             } else {
                 .null
             }
-        return .object([
-            "at": .array([.int(tile.at.i), .int(tile.at.j)]),
-            "cliff": tile.cliff.map(encode) ?? .null,
+        return [
+            "cliff": look.cliff.map(encode) ?? .null,
             "crossfade": crossfade,
-            "desaturate": .float(tile.desaturate),
-            "dim": .float(tile.dim),
-            "fill": encode(tile.fill),
-            "level": .int(tile.level),
-            "overlay": tile.overlay.map(encode) ?? .null,
-        ])
+            "desaturate": .float(look.desaturate),
+            "dim": .float(look.dim),
+            "fill": encode(look.fill),
+            "overlay": look.overlay.map(encode) ?? .null,
+        ]
     }
 
     /// A projection: each vector and the origin as `[x, y]`, the outline as a list of `[i, j]`. The numbers are
@@ -330,7 +418,7 @@ enum SceneFileCodec {
         }
     }
 
-    private static func encode(_ sprite: Sprite) -> SceneJSON {
+    private static func encode(_ sprite: Sprite, _ encoding: Encoding) -> SceneJSON {
         let mode = encode(sprite.mode)
         let canvas: SceneJSON =
             if let size = sprite.canvas {
@@ -362,6 +450,7 @@ enum SceneFileCodec {
             "box": box,
             "canvas": canvas,
             "grid": sprite.grid.map(encode) ?? .null,
+            "hit": sprite.hit.map { encode($0, encoding) } ?? .null,
             "order": order,
             "mirrorAxis": sprite.mirrorAxis.map { .float($0) } ?? .null,
             "inserts": .array(sprite.inserts.map { .object(["layer": encode($0.layer), "slot": .string($0.slot)]) }),
@@ -404,8 +493,44 @@ enum SceneFileCodec {
         .array([color.r, color.g, color.b, color.a].map { .int(Int($0)) })
     }
 
-    private static func encode(_ quad: Quad) -> SceneJSON {
-        .object(["blend": .string(quad.blend.sceneName), "fill": encode(quad.fill), "rect": encode(quad.rect)])
+    private static func encode(_ quad: Quad, _ encoding: Encoding) -> SceneJSON {
+        .object([
+            "blend": .string(quad.blend.sceneName), "fill": encode(quad.fill),
+            "hit": quad.hit.map { encode($0, encoding) } ?? .null, "rect": encode(quad.rect),
+        ])
+    }
+
+    /// A bar: its anchor as `{"world": [x, y]}` or `{"grid": <grid point>}`, `Double`s written whole, and its
+    /// rectangle, fraction and two colours as they are.
+    private static func encode(_ bar: Bar) -> SceneJSON {
+        let anchor: SceneJSON =
+            switch bar.anchor {
+            case .world(let point): .object(["world": .array([.double(point.x), .double(point.y)])])
+            case .grid(let point): .object(["grid": encode(point)])
+            }
+        return .object([
+            "anchor": anchor, "fill": encode(bar.fill), "fraction": .float(bar.fraction), "rect": encode(bar.rect),
+            "track": encode(bar.track),
+        ])
+    }
+
+    private static func decodeBar(_ value: SceneValue) throws(EngineError) -> Bar {
+        let members = try value.members(exactly: ["anchor", "fill", "fraction", "rect", "track"])
+        let anchorValue = try members.value("anchor")
+        let content = try anchorValue.members()
+        let anchor: Bar.Anchor
+        if content.members.count == 1, let world = content["world"] {
+            let elements = try world.elements()
+            guard elements.count == 2 else { throw world.failure("expected x and y") }
+            anchor = .world(WorldPoint(x: try elements[0].double(), y: try elements[1].double()))
+        } else if content.members.count == 1, let grid = content["grid"] {
+            anchor = .grid(try decodeGridPoint(grid))
+        } else {
+            throw anchorValue.failure("expected exactly one of \"world\" and \"grid\"")
+        }
+        return Bar(
+            anchor: anchor, rect: try decodeRect(try members.value("rect")), fraction: try members.value("fraction").float(),
+            fill: try decodeColor(try members.value("fill")), track: try decodeColor(try members.value("track")))
     }
 
     static func decode(_ bytes: [UInt8]) throws(EngineError) -> SceneFile {
@@ -427,19 +552,58 @@ enum SceneFileCodec {
     /// The versions share their shape; a fill of version 1 is a colour or a texture, version 2 adds a region, and
     /// version 3 a frame's sprites, version 4 a sprite's canvas and mirror axis and a layer's pose.
     private static func decodeBody(_ root: SceneValue, version: Int) throws(EngineError) -> SceneFile {
-        let members = try root.members(exactly: ["format", "version", "layers", "views"])
+        // A file of version 10 or earlier has no masks, and its layers are names alone.
+        let current = version >= 11
+        let members = try root.members(exactly: current ? ["format", "version", "layers", "masks", "views"] : ["format", "version", "layers", "views"])
+        var decoding = Decoding()
         var layers = [SceneTileLayer]()
         for layer in try members.value("layers").elements() {
-            layers.append(SceneTileLayer(name: try layer.members(exactly: ["name"]).value("name").string()))
+            let decoded = current ? try decodeTileLayer(layer, version: version) : SceneTileLayer(name: try layer.members(exactly: ["name"]).value("name").string())
+            // A name twice is refused by `validate()`, at the second; until then the first stands.
+            if decoding.layers[decoded.name] == nil {
+                decoding.layers[decoded.name] = .some(decoded.snapshot)
+            }
+            layers.append(decoded)
+        }
+        var maskValues = [SceneValue]()
+        if current {
+            maskValues = try members.value("masks").elements()
+            for mask in maskValues {
+                decoding.masks.append(try decodeMask(mask))
+            }
         }
         var views = [SceneView]()
         for view in try members.value("views").elements() {
-            views.append(try decodeView(view, version: version))
+            views.append(try decodeView(view, version: version, &decoding))
+        }
+        // A mask no hit names would not be written back.
+        for (index, mask) in maskValues.enumerated() where !decoding.usedMasks.contains(index) {
+            throw mask.failure("no hit uses this mask")
         }
         return SceneFile(layers: layers, views: views)
     }
 
-    private static func decodeView(_ value: SceneValue, version: Int) throws(EngineError) -> SceneView {
+    /// What a file's frames name by reference, as it was read: the masks, which of them a hit named, and the
+    /// layers by name (a layer without content as nil).
+    struct Decoding {
+        var masks = [HitMask]()
+        var usedMasks = Set<Int>()
+        var layers = [String: TileLayer.Snapshot?]()
+    }
+
+    /// The layers a frame of version 11 names in the list `key`: each a layer of the file that has content.
+    private static func decodeLayerNames(_ frame: SceneMembers, _ key: String, _ decoding: Decoding) throws(EngineError) -> [TileLayer.Snapshot] {
+        var snapshots = [TileLayer.Snapshot]()
+        for element in try frame.value(key).elements() {
+            let name = try element.string()
+            guard let layer = decoding.layers[name] else { throw element.failure("no layer is named \"\(name)\"") }
+            guard let snapshot = layer else { throw element.failure("the layer \"\(name)\" has no content") }
+            snapshots.append(snapshot)
+        }
+        return snapshots
+    }
+
+    private static func decodeView(_ value: SceneValue, version: Int, _ decoding: inout Decoding) throws(EngineError) -> SceneView {
         let members = try value.members(exactly: ["name", "target", "frame"])
         let target = try members.value("target").members(exactly: ["format", "width", "height"])
         let formatValue = try target.value("format")
@@ -459,7 +623,19 @@ enum SceneFileCodec {
         // A frame of version 7 or earlier has no camera.
         let filmed = version >= 8
         if filmed { frameKeys.insert("camera") }
+        // A frame of version 10 or earlier names no layer and has no bars.
+        let current = version >= 11
+        if current { frameKeys.formUnion(["bars", "overlayLayers", "tileLayers"]) }
         let frame = try members.value("frame").members(exactly: frameKeys)
+        var tileLayers = [TileLayer.Snapshot](), overlayLayers = [TileLayer.Snapshot]()
+        var bars = [Bar]()
+        if current {
+            tileLayers = try decodeLayerNames(frame, "tileLayers", decoding)
+            overlayLayers = try decodeLayerNames(frame, "overlayLayers", decoding)
+            for bar in try frame.value("bars").elements() {
+                bars.append(try decodeBar(bar))
+            }
+        }
         var camera: Camera?
         if filmed {
             let cameraValue = try frame.value("camera")
@@ -476,12 +652,12 @@ enum SceneFileCodec {
         }
         var quads = [Quad]()
         for quad in try frame.value("quads").elements() {
-            quads.append(try decodeQuad(quad, version: version))
+            quads.append(try decodeQuad(quad, version: version, &decoding))
         }
         var sprites = [Sprite]()
         if hasSprites {
             for sprite in try frame.value("sprites").elements() {
-                sprites.append(try decodeSprite(sprite, version: version))
+                sprites.append(try decodeSprite(sprite, version: version, &decoding))
             }
         }
         var tiles = [Tile]()
@@ -494,8 +670,8 @@ enum SceneFileCodec {
             name: try members.value("name").string(),
             target: RenderTarget(width: try target.value("width").int(), height: try target.value("height").int(), format: format),
             frame: FrameDescription(
-                clearColor: try decodeColor(try frame.value("clearColor")), quads: quads, sprites: sprites, projection: projection,
-                tiles: tiles, camera: camera))
+                clearColor: try decodeColor(try frame.value("clearColor")), quads: quads, sprites: sprites, bars: bars,
+                projection: projection, tiles: tiles, tileLayers: tileLayers, overlayLayers: overlayLayers, camera: camera))
     }
 
     /// A camera is read as it is written and then held to the engine's own rules: one the engine would refuse
@@ -520,18 +696,27 @@ enum SceneFileCodec {
         let raised = version >= 9
         let flatKeys: Set<String> = ["at", "crossfade", "desaturate", "dim", "fill", "overlay"]
         let members = try value.members(exactly: raised ? flatKeys.union(["cliff", "level"]) : flatKeys)
-        var level = 0
-        var cliff: Quad.Fill?
+        // Of a tile that lacks both, the cliff is the one named: the keys are asked for in their order.
         if raised {
+            _ = try members.value("cliff")
+        }
+        let level = raised ? try members.value("level").int() : 0
+        let atValue = try members.value("at")
+        let at = try atValue.elements()
+        guard at.count == 2 else { throw atValue.failure("expected i and j") }
+        return try decodeLook(members, version: version, at: LatticePoint(i: try at[0].int(), j: try at[1].int()), level: level)
+    }
+
+    /// The tile at `at` and `level` that shows what `members` say: the members a tile and a layer's palette
+    /// entry share (`lookMembers`).
+    static func decodeLook(_ members: SceneMembers, version: Int, at: LatticePoint, level: Int) throws(EngineError) -> Tile {
+        var cliff: Quad.Fill?
+        if version >= 9 {
             let cliffValue = try members.value("cliff")
             if !cliffValue.isNull {
                 cliff = try decodeFill(cliffValue, version: version)
             }
-            level = try members.value("level").int()
         }
-        let atValue = try members.value("at")
-        let at = try atValue.elements()
-        guard at.count == 2 else { throw atValue.failure("expected i and j") }
         var crossfade: Tile.Crossfade?
         let fadeValue = try members.value("crossfade")
         if !fadeValue.isNull {
@@ -541,8 +726,7 @@ enum SceneFileCodec {
         }
         let overlayValue = try members.value("overlay")
         return Tile(
-            at: LatticePoint(i: try at[0].int(), j: try at[1].int()),
-            fill: try decodeFill(try members.value("fill"), version: version), crossfade: crossfade,
+            at: at, fill: try decodeFill(try members.value("fill"), version: version), crossfade: crossfade,
             overlay: overlayValue.isNull ? nil : try decodeFill(overlayValue, version: version),
             desaturate: try members.value("desaturate").float(), dim: try members.value("dim").float(), level: level,
             cliff: cliff)
@@ -577,18 +761,24 @@ enum SceneFileCodec {
         return GridPoint(i: try members.value("i").double(), j: try members.value("j").double(), h: try members.value("h").double())
     }
 
-    private static func decodeQuad(_ value: SceneValue, version: Int) throws(EngineError) -> Quad {
-        let members = try value.members(exactly: ["blend", "fill", "rect"])
+    private static func decodeQuad(_ value: SceneValue, version: Int, _ decoding: inout Decoding) throws(EngineError) -> Quad {
+        // A quad of version 10 or earlier has no hit, and says so by not having the key.
+        let pickable = version >= 11
+        let members = try value.members(exactly: pickable ? ["blend", "fill", "hit", "rect"] : ["blend", "fill", "rect"])
         let blendValue = try members.value("blend")
         let blendName = try blendValue.string()
         guard let blend = Quad.Blend.allCases.first(where: { $0.sceneName == blendName }) else {
             throw blendValue.failure("unknown blend \"\(blendName)\"")
         }
         let fill = try decodeFill(try members.value("fill"), version: version)
-        return Quad(rect: try decodeRect(try members.value("rect")), fill: fill, blend: blend)
+        var quad = Quad(rect: try decodeRect(try members.value("rect")), fill: fill, blend: blend)
+        if pickable {
+            quad.hit = try decodeHit(try members.value("hit"), &decoding)
+        }
+        return quad
     }
 
-    private static func decodeSprite(_ value: SceneValue, version: Int) throws(EngineError) -> Sprite {
+    private static func decodeSprite(_ value: SceneValue, version: Int, _ decoding: inout Decoding) throws(EngineError) -> Sprite {
         // A sprite of version 3 has no canvas and no mirror axis, and says so by not having the keys.
         let placed = version >= 4
         // A sprite of version 3 or 4 has no order key: it is drawn in the order given.
@@ -605,7 +795,11 @@ enum SceneFileCodec {
         // A sprite of version 9 or earlier has no sort box.
         let boxed = version >= 10
         if boxed { keys.insert("box") }
+        // A sprite of version 10 or earlier has no hit.
+        let pickable = version >= 11
+        if pickable { keys.insert("hit") }
         let members = try value.members(exactly: keys)
+        let hit = pickable ? try decodeHit(try members.value("hit"), &decoding) : nil
         var box: SortBox?
         if boxed {
             let boxValue = try members.value("box")
@@ -680,7 +874,7 @@ enum SceneFileCodec {
             rect: try decodeRect(try members.value("rect")), stack: stack, inserts: inserts,
             tint: try decodeColor(try members.value("tint")), alpha: try members.value("alpha").float(),
             mode: try decodeMode(try members.value("mode")), canvas: canvas, mirrorAxis: mirrorAxis, order: order, grid: grid,
-            box: box, space: space)
+            box: box, space: space, hit: hit)
     }
 
     private static func decodeLayer(_ value: SceneValue, version: Int) throws(EngineError) -> SpriteLayer {
@@ -793,9 +987,21 @@ enum SceneFileCodec {
 
 /// The spellings a frame report shares with a scene file (#27): a report of version 1 writes and reads fills,
 /// poses, modes, rectangles and colours as a scene file of `version` does. A later scene version that spells one
-/// of them differently leaves these as they are, or the report gets a version of its own.
+/// of them differently leaves these as they are, or the report gets a version of its own. A hit's id and shape
+/// are scene version 11's (HE-145) and have had one spelling since.
 package enum SceneSpelling {
     package static let version = 5
+
+    package static func hitID(_ id: PickID) -> SceneJSON { SceneFileCodec.encode(id) }
+    package static func hitShape(_ shape: HitShape) -> SceneJSON { SceneFileCodec.encode(shape) }
+
+    package static func hitID(_ value: SceneValue) throws(EngineError) -> PickID {
+        try SceneFileCodec.decodeHitID(value)
+    }
+
+    package static func hitShape(_ value: SceneValue) throws(EngineError) -> HitShape {
+        try SceneFileCodec.decodeHitShape(value)
+    }
 
     package static func fill(_ fill: Quad.Fill) -> SceneJSON { SceneFileCodec.encode(fill) }
     package static func pose(_ pose: SpriteLayer.Pose) -> SceneJSON { SceneFileCodec.encode(pose) }

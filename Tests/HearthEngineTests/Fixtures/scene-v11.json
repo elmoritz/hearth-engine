@@ -1,0 +1,395 @@
+{
+  "format": "hearth-scene",
+  "layers": [
+    {
+      "bounds": {
+        "i": [-2, 17],
+        "j": [0, 1]
+      },
+      "name": "ground",
+      "palette": [
+        {
+          "cliff": null,
+          "crossfade": null,
+          "desaturate": 0,
+          "dim": 0,
+          "fill": {
+            "color": [128, 128, 128, 255]
+          },
+          "overlay": null
+        },
+        {
+          "cliff": {
+            "region": {"name": "cell1", "sampling": "nearest", "texture": "sheet"}
+          },
+          "crossfade": {
+            "progress": 0.5,
+            "to": {"texture": "flat/red-half"}
+          },
+          "desaturate": 0.25,
+          "dim": 0.75,
+          "fill": {
+            "region": {"name": "cell0", "sampling": "linear", "texture": "sheet"}
+          },
+          "overlay": {
+            "color": [0, 0, 64, 64]
+          }
+        }
+      ],
+      "runs": [
+        {
+          "at": [-2, 0],
+          "levels": [0, 2],
+          "looks": [0, 1]
+        },
+        {
+          "at": [1, 0],
+          "levels": [0],
+          "looks": [0]
+        },
+        {
+          "at": [15, 1],
+          "levels": [0, 0],
+          "looks": [0, 0]
+        }
+      ]
+    },
+    {
+      "bounds": {
+        "i": [0, 3],
+        "j": [0, 3]
+      },
+      "name": "overlay",
+      "palette": [
+        {
+          "cliff": null,
+          "crossfade": null,
+          "desaturate": 0,
+          "dim": 0,
+          "fill": {
+            "color": [0, 64, 0, 128]
+          },
+          "overlay": null
+        }
+      ],
+      "runs": [
+        {
+          "at": [1, 1],
+          "levels": [0],
+          "looks": [0]
+        }
+      ]
+    },
+    {
+      "bounds": {
+        "i": [0, 0],
+        "j": [0, 0]
+      },
+      "name": "both",
+      "palette": [
+        {
+          "cliff": null,
+          "crossfade": null,
+          "desaturate": 0,
+          "dim": 0,
+          "fill": {
+            "color": [128, 128, 128, 255]
+          },
+          "overlay": null
+        }
+      ],
+      "runs": [
+        {
+          "at": [0, 0],
+          "levels": [0],
+          "looks": [0]
+        }
+      ]
+    },
+    {
+      "bounds": null,
+      "name": "names",
+      "palette": [],
+      "runs": []
+    }
+  ],
+  "masks": [
+    {"bits": "pA==", "height": 2, "width": 3}
+  ],
+  "version": 11,
+  "views": [
+    {
+      "frame": {
+        "bars": [
+          {
+            "anchor": {
+              "world": [12.5, -3]
+            },
+            "fill": [40, 200, 80, 255],
+            "fraction": 0.45,
+            "rect": {"height": 2.5, "width": 12, "x": -6, "y": -16},
+            "track": [20, 20, 20, 160]
+          },
+          {
+            "anchor": {
+              "grid": {"h": 1, "i": 2, "j": 3}
+            },
+            "fill": [255, 255, 255, 255],
+            "fraction": 1,
+            "rect": {"height": 1, "width": 8, "x": 0, "y": 0},
+            "track": [0, 0, 0, 0]
+          }
+        ],
+        "camera": {
+          "pixelsPerPoint": 3,
+          "scale": 1.5,
+          "translation": [12.25, -3]
+        },
+        "clearColor": [24, 32, 56, 255],
+        "overlayLayers": ["overlay", "both"],
+        "projection": {
+          "i": [24, 14],
+          "j": [-24, 14],
+          "k": [0, -14],
+          "origin": [100, 50.5],
+          "outline": [
+            [0, 0],
+            [1, 0],
+            [1, 1],
+            [0, 1]
+          ]
+        },
+        "quads": [
+          {
+            "blend": "opaque",
+            "fill": {
+              "color": [255, 0, 0, 255]
+            },
+            "hit": {
+              "id": "0",
+              "mask": 0,
+              "shape": {
+                "canvas": {}
+              }
+            },
+            "rect": {"height": 4, "width": 4, "x": 0, "y": 0}
+          },
+          {
+            "blend": "premultipliedOver",
+            "fill": {"texture": "flat/red-half"},
+            "hit": {
+              "id": "18446744073709551615",
+              "mask": 0,
+              "shape": {
+                "rectangle": {"height": 4, "width": 3, "x": 1, "y": 2}
+              }
+            },
+            "rect": {"height": 2, "width": 4, "x": 2.5, "y": 0.25}
+          },
+          {
+            "blend": "premultipliedOver",
+            "fill": {
+              "region": {"name": "cell0", "sampling": "linear", "texture": "sheet"}
+            },
+            "hit": {
+              "id": "9007199254740992",
+              "mask": null,
+              "shape": {
+                "ellipse": {"height": 4, "width": 3, "x": 1, "y": 2}
+              }
+            },
+            "rect": {"height": 4, "width": 4, "x": 4, "y": 0}
+          },
+          {
+            "blend": "premultipliedOver",
+            "fill": {
+              "region": {"name": "cell1", "sampling": "nearest", "texture": "sheet"}
+            },
+            "hit": {
+              "id": "7",
+              "mask": null,
+              "shape": {
+                "diamond": {"height": 4, "width": 3, "x": 1, "y": 2}
+              }
+            },
+            "rect": {"height": 2, "width": 2, "x": 6, "y": 2}
+          }
+        ],
+        "sprites": [
+          {
+            "alpha": 0.75,
+            "box": {
+              "max": [1, 2.25, 3],
+              "min": [-0.5, 0, 0]
+            },
+            "canvas": {"height": 6, "width": 8},
+            "grid": {"h": 1, "i": 2, "j": 3},
+            "hit": {
+              "id": "7",
+              "mask": null,
+              "shape": {
+                "polygon": [
+                  [0, 0],
+                  [8, 0],
+                  [4, 6.5]
+                ]
+              }
+            },
+            "inserts": [
+              {
+                "layer": {
+                  "fill": {"texture": "flat/red-half"},
+                  "intensity": 1,
+                  "kind": "surface",
+                  "pose": {
+                    "rest": {}
+                  }
+                },
+                "slot": "trim"
+              }
+            ],
+            "mirrorAxis": 2.5,
+            "mode": {
+              "desaturated": {"amount": 1, "dim": 0.25}
+            },
+            "order": {"band": 10, "depth": 2.5, "id": 7, "part": 1},
+            "rect": {"height": 3, "width": 4, "x": 1, "y": 0.5},
+            "space": "world",
+            "stack": [
+              {
+                "layer": {
+                  "fill": {
+                    "color": [255, 0, 0, 255]
+                  },
+                  "intensity": 1,
+                  "kind": "surface",
+                  "pose": {
+                    "turned": {
+                      "degrees": 30,
+                      "pivot": {"x": 1.5, "y": 2}
+                    }
+                  }
+                }
+              },
+              {"slot": "trim"},
+              {
+                "layer": {
+                  "fill": {
+                    "region": {"name": "cell0", "sampling": "linear", "texture": "sheet"}
+                  },
+                  "intensity": 0.5,
+                  "kind": "glow",
+                  "pose": {
+                    "cell": {"column": 1, "count": 2, "row": 3, "rows": 4}
+                  }
+                }
+              }
+            ],
+            "tint": [200, 100, 50, 255]
+          },
+          {
+            "alpha": 1,
+            "box": null,
+            "canvas": null,
+            "grid": null,
+            "hit": null,
+            "inserts": [],
+            "mirrorAxis": null,
+            "mode": {
+              "silhouette": [24, 32, 56, 255]
+            },
+            "order": null,
+            "rect": {"height": 2, "width": 2, "x": 0, "y": 0},
+            "space": "screen",
+            "stack": [],
+            "tint": [255, 255, 255, 255]
+          },
+          {
+            "alpha": 1,
+            "box": {
+              "max": [1, 1, 0],
+              "min": [0, 0, 0]
+            },
+            "canvas": null,
+            "grid": {"h": 0, "i": -1.5, "j": 0.25},
+            "hit": null,
+            "inserts": [],
+            "mirrorAxis": null,
+            "mode": {
+              "plain": {}
+            },
+            "order": {"band": -1, "depth": null, "id": -9000000000, "part": 0},
+            "rect": {"height": 1, "width": 1, "x": 7, "y": 3},
+            "space": "world",
+            "stack": [
+              {
+                "layer": {
+                  "fill": {
+                    "color": [255, 255, 255, 255]
+                  },
+                  "intensity": 1,
+                  "kind": "surface",
+                  "pose": {
+                    "rest": {}
+                  }
+                }
+              }
+            ],
+            "tint": [255, 255, 255, 255]
+          }
+        ],
+        "tileLayers": ["ground", "both"],
+        "tiles": [
+          {
+            "at": [0, 0],
+            "cliff": null,
+            "crossfade": null,
+            "desaturate": 0,
+            "dim": 0,
+            "fill": {
+              "color": [128, 128, 128, 255]
+            },
+            "level": 0,
+            "overlay": null
+          },
+          {
+            "at": [1, -2],
+            "cliff": {
+              "region": {"name": "cell1", "sampling": "nearest", "texture": "sheet"}
+            },
+            "crossfade": {
+              "progress": 0.5,
+              "to": {"texture": "flat/red-half"}
+            },
+            "desaturate": 0.25,
+            "dim": 0.75,
+            "fill": {
+              "region": {"name": "cell0", "sampling": "linear", "texture": "sheet"}
+            },
+            "level": 3,
+            "overlay": {
+              "color": [0, 0, 64, 64]
+            }
+          }
+        ]
+      },
+      "name": "main",
+      "target": {"format": "rgba8Unorm", "height": 4, "width": 8}
+    },
+    {
+      "frame": {
+        "bars": [],
+        "camera": null,
+        "clearColor": [0, 0, 0, 0],
+        "overlayLayers": [],
+        "projection": null,
+        "quads": [],
+        "sprites": [],
+        "tileLayers": ["both"],
+        "tiles": []
+      },
+      "name": "minimap",
+      "target": {"format": "bgra8Unorm", "height": 2, "width": 2}
+    }
+  ]
+}

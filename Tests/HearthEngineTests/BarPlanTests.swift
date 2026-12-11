@@ -402,16 +402,23 @@ import Testing
         #expect(refusals.count == frames.count)
     }
 
-    @Test func `E-SHAPE-5 a scene with bars is refused on encode`() throws {
-        let frame = FrameDescription(sprites: [Self.sprite(0, 0)], bars: [Self.bar()])
+    @Test func `E-SHAPE-5 a scene with bars encodes and comes back with them`() throws {
+        let bars = [Self.bar(), Self.bar(.grid(GridPoint(i: 1, j: 2, h: 1)), fraction: 0.25)]
+        let frame = FrameDescription(sprites: [Self.sprite(0, 0)], bars: bars, projection: try CorpusProjection.orthogonal.grid())
         let scene = SceneFile(views: [SceneView(name: "main", target: Self.target, frame: FrameDescription()), SceneView(name: "bars", target: Self.target, frame: frame)])
-        #expect(throws: EngineError.invalidSceneFile(path: "views[1].frame.bars", reason: "bars are not written by version 10")) {
-            try scene.encoded()
+        // The scene file holds the bars (version 11, E-SER-7), in the view that has them and in their order.
+        let read = try SceneFile(data: try scene.encoded())
+        #expect(read == scene && read.views[0].frame.bars.isEmpty && read.views[1].frame.bars == bars)
+        // The frame that was read plans the bars the original does.
+        let original = try Self.plan(frame), replayed = try Self.plan(read.views[1].frame)
+        #expect(replayed.draws == original.draws && replayed.places == original.places && replayed.batches == original.batches)
+        // A bar the planner refuses is refused by the file under the same name.
+        var bad = frame
+        bad.bars[1].fraction = .nan
+        #expect(Self.failure(bad) == .invalidBar(index: 1, .valueNotFinite("fraction")))
+        #expect(throws: EngineError.invalidSceneFile(path: "views[0].frame.bars[1].fraction", reason: "not a finite number")) {
+            try SceneFile(views: [SceneView(name: "bars", target: Self.target, frame: bad)]).encoded()
         }
-        // Without the list the frame encodes.
-        var plain = frame
-        plain.bars = []
-        #expect(throws: Never.self) { try SceneFile(views: [SceneView(name: "main", target: Self.target, frame: plain)]).encoded() }
     }
 
     @Test func `E-SHAPE-5 the draw list and the report name a bar by its index`() throws {

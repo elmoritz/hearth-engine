@@ -168,26 +168,22 @@ import Testing
         #expect(Layers.failure(FrameDescription(tileLayers: [layer], overlayLayers: [layer])) == .invalidLayerTile(layer: 0, at: first, .withoutProjection))
     }
 
-    @Test func `E-LAYER-8 a frame with overlay layers has no scene file and no report`() throws {
+    @Test func `E-LAYER-8 a frame with overlay layers has a scene file and no report`() throws {
         let projection = try CorpusProjection.orthogonal.grid()
         let overlaid = FrameDescription(projection: projection, overlayLayers: [try Layers.snapshot([Self.tile(0, 0, Self.valid)])])
         let list = DrawList(plan: try Layers.plan(overlaid, recording: true), frame: overlaid)
         #expect(throws: EngineError.layersNotDescribed) { try IntendedReport(list, target: Layers.target) }
+        // The scene file holds the layer (version 11, E-SER-5): the frame comes back with a new layer of the same
+        // tile, as an overlay and not as ground, and plans the same draws.
         let scene = SceneFile(views: [SceneView(name: "main", target: Layers.target, frame: overlaid)])
-        #expect(throws: EngineError.invalidSceneFile(
-            path: "views[0].frame.overlayLayers", reason: "overlay tile layers are not written by version 10")) {
-            try scene.encoded()
-        }
-        // An empty layer is refused too: the file would come back without it.
+        let read = try SceneFile(data: try scene.encoded()).views[0].frame
+        #expect(read.tileLayers.isEmpty && read.overlayLayers.count == 1 && read.overlayLayers != overlaid.overlayLayers)
+        #expect(read.overlayLayers[0].tileCount == 1 && read.overlayLayers[0].tile(at: LatticePoint(i: 0, j: 0)) == Self.tile(0, 0, Self.valid))
+        #expect(Layers.same(try Layers.plan(read), try Layers.plan(overlaid)))
+        // An empty layer too: the file comes back with it.
         let empty = SceneFile(views: [SceneView(name: "main", target: Layers.target, frame: FrameDescription(overlayLayers: [try Layers.snapshot([])]))])
-        #expect(throws: EngineError.invalidSceneFile(
-            path: "views[0].frame.overlayLayers", reason: "overlay tile layers are not written by version 10")) {
-            try empty.encoded()
-        }
-        // Without the list the frame encodes.
-        var plain = overlaid
-        plain.overlayLayers = []
-        #expect(throws: Never.self) { try SceneFile(views: [SceneView(name: "main", target: Layers.target, frame: plain)]).encoded() }
+        let bare = try SceneFile(data: try empty.encoded()).views[0].frame
+        #expect(bare.overlayLayers.count == 1 && bare.overlayLayers[0].tileCount == 0 && bare.tileLayers.isEmpty)
     }
 
     @Test func `E-LAYER-8 an overlay tile's crossfade, overlay, dim, desaturate and level`() throws {

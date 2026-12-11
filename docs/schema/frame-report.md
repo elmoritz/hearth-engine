@@ -123,11 +123,12 @@ Bars (HE-15) added the id form `bar:<index>` and no field, so no version either.
 sprites as one surface layer of its fill colour, with its `rect` in points from its anchor and its `grid` point
 when it is anchored on one; its draw's `color` is the fill. Its track, its fraction and a world anchor are not in
 the report; the schema file's description of `id` names the form, as it did `tile:<index>` (a description is no
-rule, so the file's version stands). A scene file holds no
-bars, so only a report built from a frame in memory has one.
+rule, so the file's version stands). A scene file holds bars since its version 11 (HE-145), so a report built
+from a scene file has them as one built from a frame in memory does. A hit (`Quad.hit`, `Sprite.hit`), which a
+scene file holds since the same version, has no field in this report.
 
 Retained tile layers (HE-25) are not reported yet. A visible tile of a layer has no place in the description, so
 no `id` of this version names it, and the report would also have to say which of the layer's tiles were culled.
 Building the intended half of a frame with one is refused (`EngineError.layersNotDescribed`, through `HarnessError`
-`engine` in the tool); a scene file cannot hold such a frame either. The version that adds them adds the id form
-and the culling.
+`engine` in the tool), though a scene file holds such a frame since its version 11 (HE-145). The version that adds
+them adds the id form and the culling.

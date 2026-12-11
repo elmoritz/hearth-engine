@@ -454,12 +454,29 @@ The engine imports nothing of the harness or the host view, and `HearthGrid` not
   (`rgb = encode(linear rgb * a)`), the convention of a premultiplied sRGB page; `sceneColor` decodes it for solid
   quads and the clear colour. Decode, float16 and encode are the identity on all 256 values, so an opaque draw
   reads back the bytes it was given.
-- **`SceneFile`** (`SceneFile.swift`, `SceneJSON.swift`): the scene file of D18. A scene is a list of tile layers
-  and a list of views (D24); a view is a name, a `RenderTarget` and a `FrameDescription`. Versions 1 to 10 name their
-  layers and hold nothing else of them; their content is D16's (#25) and comes as a later version. Until then a
-  frame with `tileLayers` is refused on encode (`invalidSceneFile` at `views[n].frame.tileLayers`, HE-25), never
-  written without them, and so is one with `overlayLayers` (at `views[n].frame.overlayLayers`, HE-42), empty
-  layers included, and one with bars (at `views[n].frame.bars`, HE-15). The bytes are UTF-8
+- **`SceneFile`** (`SceneFile.swift`, `SceneFileLayers.swift`, `SceneFileHits.swift`, `SceneJSON.swift`): the scene
+  file of D18. A scene is a list of tile layers and a list of views (D24); a view is a name, a `RenderTarget` and a
+  `FrameDescription`. Versions 1 to 10 name their layers and hold nothing else of them, and their frames hold no
+  layer, bar or hit. Version 11 (HE-145, E-SER-5..7) writes all of a frame. A `SceneTileLayer` is a name and an
+  optional `TileLayer.Snapshot`; with one it is written as its `bounds`, a `palette` (the distinct looks in first-use
+  order, each a tile without its place and level) and `runs` (`at`, `looks`, `levels`: a maximal stretch of present
+  tiles along `i`, rows ascending, from `TileLayer.Snapshot.content()`), so an empty place writes nothing and one
+  layer has one spelling whatever its edits and chunks were; without one as `bounds: null` and two empty lists. A
+  frame writes `tileLayers` and `overlayLayers` as lists of layer names. `SceneFile.init(layers:views:)` collects the
+  frames' snapshots it was not given into `layers` in first-use order, named `layer-<k>` past the names taken; a
+  frame snapshot that is not among `layers` (a scene changed afterwards) is refused on encode at
+  `views[n].frame.tileLayers[k]` or `.overlayLayers[k]`, never written short. A decoded layer is a new `TileLayer`
+  filled by one edit (version 1, or 0 without tiles), in no library's account, shared by every frame that names it;
+  it never compares equal to the snapshot it was written from, so a round trip is checked tile by tile. The reader
+  canonicalises what says the same (runs that touch, another palette order, a repeated palette entry) and refuses
+  what a re-encode would lose or cannot hold: a palette entry no run uses, runs out of walk order or overlapping,
+  bounds past `GridBounds.limit`, a tile `TileLayer.edit` refuses (at `layers[n].runs[r]`, with the tile's place in
+  the run), a frame naming an unknown layer or one without content. A `Hit` is `id` as a decimal string (a JSON
+  number does not hold a `UInt64`), `shape` as one key (`canvas`, `rectangle`, `ellipse`, `diamond`, `polygon`) and
+  `mask`, an index into the file's `masks` or `null`; a mask is its sides and the base64 of its flags packed
+  row-major, most significant bit first (`HitMask.packedBits`), written once per distinct mask in first-use order,
+  and one no hit uses is refused. A `Bar` is `anchor` (`{"world": [x, y]}` or `{"grid": <grid point>}`), `rect`,
+  `fraction`, `fill` and `track`, as given: nothing is clamped. The bytes are UTF-8
   JSON with one spelling (E-SER-3): keys sorted by UTF-8 bytes, two-space indent, a container that is empty or holds
   only scalars on one line, `Float` as Swift's shortest round-trip decimal without a trailing `.0` (and a `Double`,
   which no scene holds but a frame report does, likewise through `SceneJSON.double`, never narrowed). `SceneJSON`,
@@ -585,7 +602,8 @@ The engine imports nothing of the harness or the host view, and `HearthGrid` not
   8,000 instances (`layer.overlay_instances_min_zoom_ipad`). **Not built:** a colour that multiplies a textured
   overlay (one outline texture in several state colours is one texture per colour, or a `.color` cell under
   an outline); overlays ordered with sprites or hidden by a nearer raised ground tile (they lie over every
-  ground, as the ground tiles' own blended layers do); overlay layers in a scene file or a frame report.
+  ground, as the ground tiles' own blended layers do); overlay layers in a frame report (a scene file holds them
+  since version 11, HE-145).
   **Bars** (HE-15, E-SHAPE-1..3, -5). `appendBars` plans `FrameDescription.bars` in list order at one place
   in the sprite walk: before the first sprite in screen space, or after the last sprite when there is none, so
   every bar's draw follows every world sprite's whatever their keys, bands and boxes, and precedes every
@@ -1104,7 +1122,7 @@ Inside `HearthHarness`:
   the export's file it was converted from and that file's SHA-256, per reference its size and the containers it
   is laid out from, each at a pixel, both written by hand; and `vendored`, per container file the SHA-256 of the
   bytes the conversion wrote, HE-113), the containers, three scene files written by hand (`oracle-glow`,
-  `oracle-buildings`, `oracle-tiles`, version 10, canonical) and their references. `OracleTier.vendor(export:tier:views:)`
+  `oracle-buildings`, `oracle-tiles`, version 11, canonical) and their references. `OracleTier.vendor(export:tier:views:)`
   is the conversion and the one entry point: it holds the pin to the stamp of the export's index (`corpus.json`),
   refuses a dirty export, a source the index does not list and a hash that is not the index's or not the file's,
   converts each source through `ForeignPNG` and `container(_:)` (`KTX2File`: RGBA8, sRGB, straight alpha, one
@@ -1427,7 +1445,7 @@ Inside `HearthHarness`:
   (`highRateWithoutPlistKey`, `sortCycle`), `CommandBufferFailure`,
   `FrameLoopStats`.
 - `SceneFile` (`layers`, `views`, `init(data:)`, `encoded()`, `view(named:)`, `format`, `version`,
-  `supportedVersions`), `SceneView`, `SceneTileLayer`.
+  `supportedVersions`), `SceneView`, `SceneTileLayer` (`name`, `snapshot`).
 - `PixelImage`: RGBA8, row-major, top row first; sides in `1...16384`. As a texture it is a page: 8192 at most
   (`texturePageTooLarge`, D18), less where the device allows less (`textureTooLarge`). `PixelFormat` is a
   target's format only; a page's is its `TextureEncoding`.
@@ -1711,7 +1729,9 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   decoding (E-SER-2). A new version does not change what an earlier file's colour bytes mean: they are read as
   written and mean what an `RGBA8` means today (D18 amendment), and `Fixtures/scene-v1-blend.json` pins that
   rendering (E-SER-4). The harness tool, the viewer and hot reload (D19, D20, D22) open scenes with
-  `SceneFile(data:)`. `FrameDescription.tileLayers` (HE-25) is such a field not yet written: version 10 refuses a
-  frame that has it, and `overlayLayers` (HE-42) and `bars` (HE-15, at `...frame.bars`, until a version spells `Bar`) likewise. So is `Quad.hit` and `Sprite.hit` (HE-26): refused on encode at `...quads[n].hit` and
-  `...sprites[n].hit`, never dropped, until a version spells `Hit`. Its version would write each `SceneTileLayer`'s tiles (by chunk, or as the tile list) and a
-  frame's layers by name, and read them into a `TileLayer` per name.
+  `SceneFile(data:)`. Version 11 (HE-145) is the example: it added `FrameDescription.tileLayers` and
+  `overlayLayers` (the layers' content in `SceneFileLayers.swift`), `bars`, and `Quad.hit` and `Sprite.hit` with the
+  file's `masks` (`SceneFileHits.swift`), each a key that an earlier version refuses as unknown and version 11
+  refuses when missing. A field no version spells yet is refused on encode at its path, never dropped; since
+  version 11 no field of a frame is. What cannot be written is a value JSON cannot hold (a number that is not
+  finite, by name) and a frame layer the scene does not list.

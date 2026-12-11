@@ -20,6 +20,25 @@ import Testing
                     clearColor: RGBA8(1, 2, 3, 4), quads: [Quad(x: 1, y: 2, width: 3, height: 4, color: RGBA8(5, 6, 7, 8))]))
         ])
 
+    /// A small valid version-11 file of one view `v`, written compactly so the shape tests can edit it by text:
+    /// each argument is what a list of the file holds, as text.
+    static func current(
+        layers: String = "", masks: String = "", quads: String = "", sprites: String = "", bars: String = "", tileLayers: String = "",
+        overlayLayers: String = ""
+    ) -> String {
+        """
+        {"format": "hearth-scene", "layers": [\(layers)], "masks": [\(masks)], "version": 11, "views": [{"name": "v", \
+        "target": {"format": "rgba8Unorm", "height": 2, "width": 2}, "frame": {"bars": [\(bars)], "camera": null, \
+        "clearColor": [0, 0, 0, 0], "overlayLayers": [\(overlayLayers)], "projection": null, "quads": [\(quads)], \
+        "sprites": [\(sprites)], "tileLayers": [\(tileLayers)], "tiles": []}}]}
+        """
+    }
+
+    /// How often `needle` is in `text`.
+    static func occurrences(of needle: String, in text: String) -> Int {
+        text.components(separatedBy: needle).count - 1
+    }
+
     // MARK: Helpers
 
     static func encode(_ scene: SceneFile) throws -> [UInt8] {
@@ -79,6 +98,44 @@ import Testing
     /// holds spelled as it was. A frame of version 1 or 2 gains its empty list of sprites after its quads; a
     /// sprite of version 3 gains what version 4 says of it: no canvas, no mirror axis, every layer at rest.
     static func asCurrent(_ text: String, from version: Int) -> String {
+        // A file of version 10 or earlier gains what version 11 says of it. The file: no masks, before its
+        // version. A layer: no content. A frame: no bars before its camera, no overlay layers before its
+        // projection, no ground layers before its tiles. A quad: no hit, before its rectangle, which is its last
+        // key and so has no comma. A sprite: no hit, before its inserts.
+        asVersion10(text, from: version).split(separator: "\n", omittingEmptySubsequences: false)
+            .map { line -> String in
+                if version >= 11 {
+                    return String(line)
+                }
+                let indent = String(line.prefix { $0 == " " })
+                let content = line.dropFirst(indent.count)
+                if indent.count == 2, content.hasPrefix("\"version\": ") {
+                    return "\(indent)\"masks\": [],\n\(line)"
+                }
+                if indent.count == 4, content.hasPrefix("{\"name\": ") {
+                    let comma = content.hasSuffix(",") ? "," : ""
+                    let name = content.dropFirst().dropLast(comma.isEmpty ? 1 : 2)
+                    return "\(indent){\n\(indent)  \"bounds\": null,\n\(indent)  \(name),\n\(indent)  \"palette\": [],\n\(indent)  \"runs\": []\n\(indent)}\(comma)"
+                }
+                if content.hasPrefix("\"camera\": ") {
+                    return "\(indent)\"bars\": [],\n\(line)"
+                }
+                if content.hasPrefix("\"projection\": ") {
+                    return "\(indent)\"overlayLayers\": [],\n\(line)"
+                }
+                if content.hasPrefix("\"tiles\": ") {
+                    return "\(indent)\"tileLayers\": [],\n\(line)"
+                }
+                if content.hasPrefix("\"inserts\": ") || (content.hasPrefix("\"rect\": ") && !content.hasSuffix(",")) {
+                    return "\(indent)\"hit\": null,\n\(line)"
+                }
+                return String(line)
+            }
+            .joined(separator: "\n")
+    }
+
+    /// `asCurrent` up to what version 10 said, under the current version's number.
+    static func asVersion10(_ text: String, from version: Int) -> String {
         // A sprite of version 9 or earlier gains what version 10 says of it: no sort box, after its alpha. Only a
         // sprite has an `alpha`.
         asVersion9(text, from: version).split(separator: "\n", omittingEmptySubsequences: false)
@@ -279,24 +336,73 @@ import Testing
         }
     }
 
+    /// The masks the random scenes' hits share: 3 by 2, one texel, and nine in a row (two bytes, seven bits unused).
+    static let randomMasks: [HitMask] = {
+        let packed: [(Int, Int, [UInt8])] = [(3, 2, [0b1010_0100]), (1, 1, [0x80]), (9, 1, [0xFF, 0x80])]
+        return packed.compactMap { HitMask(width: $0.0, height: $0.1, packedBits: $0.2) }
+    }()
+
+    static func randomCanvasRect(_ random: inout SplitMix64) -> CanvasRect {
+        CanvasRect(x: randomFloat(&random), y: randomFloat(&random), width: randomFloat(&random), height: randomFloat(&random))
+    }
+
+    /// A hit on one drawable in three: every shape, the ids at the ends of what a `Double` and a `UInt64` hold,
+    /// a mask on half of them.
+    static func randomHit(_ random: inout SplitMix64) -> Hit? {
+        guard random.next() % 3 == 0 else { return nil }
+        let shape: HitShape
+        switch random.next() % 5 {
+        case 0: shape = .canvas
+        case 1: shape = .rectangle(randomCanvasRect(&random))
+        case 2: shape = .ellipse(randomCanvasRect(&random))
+        case 3: shape = .diamond(randomCanvasRect(&random))
+        default:
+            var points = [CanvasPoint]()
+            for _ in 0..<Int(random.next() % 5) {
+                points.append(CanvasPoint(x: randomFloat(&random), y: randomFloat(&random)))
+            }
+            shape = .polygon(points)
+        }
+        let ids: [UInt64] = [0, 1 << 53, (1 << 53) + 1, .max, random.next()]
+        let mask = random.next() % 2 == 0 ? nil : randomMasks[Int(random.next() % UInt64(randomMasks.count))]
+        return Hit(id: PickID(ids[Int(random.next() % 5)]), shape: shape, mask: mask)
+    }
+
+    static func randomBar(_ random: inout SplitMix64) -> Bar {
+        let anchor: Bar.Anchor = random.next() % 2 == 0
+            ? .world(WorldPoint(x: randomDouble(&random), y: randomDouble(&random)))
+            : .grid(GridPoint(i: randomDouble(&random), j: randomDouble(&random), h: randomDouble(&random)))
+        return Bar(
+            anchor: anchor,
+            rect: PixelRect(x: randomFloat(&random), y: randomFloat(&random), width: randomFloat(&random), height: randomFloat(&random)),
+            fraction: randomFloat(&random), fill: randomColor(&random), track: randomColor(&random))
+    }
+
     static func randomScene(_ random: inout SplitMix64) -> SceneFile {
         let layers = (0..<Int(random.next() % 4)).map { SceneTileLayer(name: randomName(&random, unique: $0)) }
         let views = (0..<Int(random.next() % 4)).map { index in
             let quads = (0..<Int(random.next() % 7)).map { _ in
-                Quad(
+                var quad = Quad(
                     rect: PixelRect(
                         x: randomFloat(&random), y: randomFloat(&random), width: randomFloat(&random),
                         height: randomFloat(&random)),
                     fill: randomFill(&random),
                     blend: random.next() % 2 == 0 ? .opaque : .premultipliedOver)
+                quad.hit = randomHit(&random)
+                return quad
             }
-            let sprites = (0..<Int(random.next() % 3)).map { _ in randomSprite(&random) }
+            let sprites = (0..<Int(random.next() % 3)).map { _ in
+                var sprite = randomSprite(&random)
+                sprite.hit = randomHit(&random)
+                return sprite
+            }
+            let bars = (0..<Int(random.next() % 3)).map { _ in randomBar(&random) }
             return SceneView(
                 name: randomName(&random, unique: index),
                 target: RenderTarget(
                     width: Int.random(in: 1...16384, using: &random), height: Int.random(in: 1...16384, using: &random),
                     format: PixelFormat.allCases[Int(random.next() % 3)]),
-                frame: FrameDescription(clearColor: randomColor(&random), quads: quads, sprites: sprites))
+                frame: FrameDescription(clearColor: randomColor(&random), quads: quads, sprites: sprites, bars: bars))
         }
         return SceneFile(layers: layers, views: views)
     }
@@ -327,19 +433,28 @@ import Testing
         var random = SplitMix64(seed: 0x4845_0021)
         var quads = 0
         var sprites = 0
+        var hits = 0, masked = 0, bars = 0
+        #expect(Self.randomMasks.count == 3)
         for _ in 0..<1000 {
             let scene = Self.randomScene(&random)
             quads += scene.views.reduce(0) { $0 + $1.frame.quads.count }
             sprites += scene.views.reduce(0) { $0 + $1.frame.sprites.count }
+            let given = scene.views.flatMap { $0.frame.quads.compactMap(\.hit) + $0.frame.sprites.compactMap(\.hit) }
+            hits += given.count
+            masked += given.filter { $0.mask != nil }.count
+            bars += scene.views.reduce(0) { $0 + $1.frame.bars.count }
             let bytes = try Self.encode(scene)
             let decoded = try Self.decode(bytes)
+            // Equal, with every hit, mask and bar: none of them is identity.
             #expect(decoded == scene)
             #expect(Self.floatBits(decoded) == Self.floatBits(scene))
+            #expect(SceneFileHitTests.bits(decoded) == SceneFileHitTests.bits(scene))
             #expect(decoded.layers.map { Array($0.name.unicodeScalars) } == scene.layers.map { Array($0.name.unicodeScalars) })
             #expect(decoded.views.map { Array($0.name.unicodeScalars) } == scene.views.map { Array($0.name.unicodeScalars) })
             #expect(try Self.encode(decoded) == bytes)
         }
         #expect(quads > 2000 && sprites > 1000)
+        #expect(hits > 1000 && masked > 400 && bars > 1000)
     }
 
     @Test(.requiresGPU) func `E-SER-1 the decoded postcard renders the same pixels as the original`() async throws {
@@ -634,7 +749,7 @@ import Testing
             #expect(try Self.encode(decoded) == bytes)
         }
         #expect(String(decoding: try Self.encode(SceneFile()), as: UTF8.self)
-            == "{\n  \"format\": \"hearth-scene\",\n  \"layers\": [],\n  \"version\": 10,\n  \"views\": []\n}\n")
+            == "{\n  \"format\": \"hearth-scene\",\n  \"layers\": [],\n  \"masks\": [],\n  \"version\": 11,\n  \"views\": []\n}\n")
     }
 
     @Test func `E-SER-1 1000 seeded corruptions throw a typed error or decode`() throws {
@@ -1009,8 +1124,11 @@ import Testing
         let bytes = try Self.fixture(version: 10)
         let scene = try Self.decode(bytes)
         #expect(scene == Self.fixtureSceneV10)
-        #expect(String(decoding: try Self.encode(scene), as: UTF8.self) == String(decoding: bytes, as: UTF8.self))
-        #expect(try Self.encode(Self.fixtureSceneV10) == bytes)
+        // Written back as the current version, with everything version 10 holds spelled the same way.
+        let current = Self.asCurrent(String(decoding: bytes, as: UTF8.self), from: 10)
+        #expect(String(decoding: try Self.encode(scene), as: UTF8.self) == current)
+        #expect(String(decoding: try Self.encode(Self.fixtureSceneV10), as: UTF8.self) == current)
+        #expect(try Self.decode(current) == scene)
         #expect(scene.views[0].frame.sprites.map(\.box) == [
             SortBox(min: GridPoint(i: -0.5, j: 0, h: 0), max: GridPoint(i: 1, j: 2.25, h: 3)), nil,
             SortBox(min: GridPoint(i: 0, j: 0, h: 0), max: GridPoint(i: 1, j: 1, h: 0)),
@@ -1026,6 +1144,153 @@ import Testing
             let earlier = try Self.decode(try Self.fixture(version: index + 5))
             #expect(earlier == expected, "version \(index + 5)")
             #expect(earlier.views.allSatisfy { $0.frame.sprites.allSatisfy { $0.box == nil } })
+        }
+    }
+
+    /// The version 11 fixture: version 10's scene with content on its two layers (the ground's first row has a
+    /// gap and its second a run across a chunk's edge), a third layer that both lists of the main view name and
+    /// the minimap names too, and a fourth without content; a hit on every quad and on the first sprite, every
+    /// shape once and two of them on one mask; and two bars, one on each anchor.
+    static func fixtureSceneV11() throws -> SceneFile {
+        var scene = fixtureSceneV10
+        let stone = Tile(at: LatticePoint(i: 0, j: 0), fill: .color(RGBA8(128, 128, 128, 255)))
+        let raised = Tile(
+            at: LatticePoint(i: -1, j: 0), fill: .region("sheet", "cell0", .linear),
+            crossfade: Tile.Crossfade(to: .texture("flat/red-half"), progress: 0.5), overlay: .color(RGBA8(0, 0, 64, 64)),
+            desaturate: 0.25, dim: 0.75, level: 2, cliff: .region("sheet", "cell1", .nearest))
+        let stones = [(-2, 0), (1, 0), (15, 1), (16, 1)].map { point -> Tile in
+            var tile = stone
+            tile.at = LatticePoint(i: point.0, j: point.1)
+            return tile
+        }
+        let ground = try TileLayer(bounds: GridBounds(i: -2...17, j: 0...1)).edit(setting: stones + [raised])
+        let overlay = try TileLayer(bounds: GridBounds(i: 0...3, j: 0...3))
+            .edit(setting: [Tile(at: LatticePoint(i: 1, j: 1), fill: .color(RGBA8(0, 64, 0, 128)))])
+        let both = try TileLayer(bounds: GridBounds(i: 0...0, j: 0...0)).edit(setting: [stone])
+        scene.layers = [
+            SceneTileLayer(name: "ground", snapshot: ground), SceneTileLayer(name: "overlay", snapshot: overlay),
+            SceneTileLayer(name: "both", snapshot: both), SceneTileLayer(name: "names"),
+        ]
+        scene.views[0].frame.tileLayers = [ground, both]
+        scene.views[0].frame.overlayLayers = [overlay, both]
+        scene.views[1].frame.tileLayers = [both]
+        let mask = try #require(HitMask(width: 3, height: 2, packedBits: [0b1010_0100]))
+        let rect = CanvasRect(x: 1, y: 2, width: 3, height: 4)
+        scene.views[0].frame.quads[0].hit = Hit(id: PickID(0), shape: .canvas, mask: mask)
+        scene.views[0].frame.quads[1].hit = Hit(id: PickID(.max), shape: .rectangle(rect), mask: mask)
+        scene.views[0].frame.quads[2].hit = Hit(id: PickID(1 << 53), shape: .ellipse(rect))
+        scene.views[0].frame.quads[3].hit = Hit(id: PickID(7), shape: .diamond(rect))
+        scene.views[0].frame.sprites[0].hit = Hit(
+            id: PickID(7), shape: .polygon([CanvasPoint(x: 0, y: 0), CanvasPoint(x: 8, y: 0), CanvasPoint(x: 4, y: 6.5)]))
+        scene.views[0].frame.bars = [
+            Bar(
+                anchor: .world(WorldPoint(x: 12.5, y: -3)), rect: PixelRect(x: -6, y: -16, width: 12, height: 2.5), fraction: 0.45,
+                fill: RGBA8(40, 200, 80), track: RGBA8(20, 20, 20, 160)),
+            Bar(anchor: .grid(GridPoint(i: 2, j: 3, h: 1)), rect: PixelRect(x: 0, y: 0, width: 8, height: 1), fraction: 1, fill: .white),
+        ]
+        return scene
+    }
+
+    /// `scene` without what version 11 added: its layers names alone, its frames without layers and bars,
+    /// nothing with a hit.
+    static func withoutVersion11(_ scene: SceneFile) -> SceneFile {
+        var plain = scene
+        plain.layers = scene.layers.map { SceneTileLayer(name: $0.name) }
+        for view in plain.views.indices {
+            plain.views[view].frame.tileLayers = []
+            plain.views[view].frame.overlayLayers = []
+            plain.views[view].frame.bars = []
+            for quad in plain.views[view].frame.quads.indices {
+                plain.views[view].frame.quads[quad].hit = nil
+            }
+            for sprite in plain.views[view].frame.sprites.indices {
+                plain.views[view].frame.sprites[sprite].hit = nil
+            }
+        }
+        return plain
+    }
+
+    @Test func `E-SER-2 the version 11 fixture decodes to its known scene and versions 1 to 10 read as they did`() throws {
+        let bytes = try Self.fixture(version: 11)
+        let text = String(decoding: bytes, as: UTF8.self)
+        let scene = try Self.decode(bytes)
+        let known = try Self.fixtureSceneV11()
+        // The fixture is canonical: the known scene is written as it, and it is written back as itself.
+        let written = String(decoding: try Self.encode(known), as: UTF8.self)
+        #expect(written == text, "the known scene is written as:\n\(written)")
+        #expect(try Self.encode(scene) == bytes)
+        // Its layers, tile by tile: a decoded layer is a new layer, never `==` the one it was written from.
+        #expect(scene.layers.map(\.name) == ["ground", "overlay", "both", "names"])
+        #expect(scene.layers.map { $0.snapshot?.tileCount } == [5, 1, 1, nil] && scene.layers.map { $0.snapshot?.maxLevel } == [2, 0, 0, nil])
+        for (decoded, expected) in zip(scene.layers, known.layers) {
+            #expect(SceneFileLayerTests.sameTiles(decoded.snapshot, expected.snapshot), "\(decoded.name)")
+            #expect(decoded.snapshot == nil || decoded.snapshot != expected.snapshot, "\(decoded.name)")
+        }
+        let ground = try #require(scene.layers[0].snapshot)
+        #expect(ground.bounds == GridBounds(i: -2...17, j: 0...1))
+        #expect(ground.tile(at: LatticePoint(i: -1, j: 0))?.level == 2 && ground.tile(at: LatticePoint(i: 0, j: 0)) == nil)
+        #expect(ground.tile(at: LatticePoint(i: 16, j: 1)) == Tile(at: LatticePoint(i: 16, j: 1), fill: .color(RGBA8(128, 128, 128, 255))))
+        // A row with a gap is two runs, and the run over the chunk's edge is one: three in all, of two looks.
+        #expect(ground.content().runs.map(\.at) == [LatticePoint(i: -2, j: 0), LatticePoint(i: 1, j: 0), LatticePoint(i: 15, j: 1)])
+        #expect(ground.content().runs.map(\.looks) == [[0, 1], [0], [0, 0]] && ground.content().runs.map(\.levels) == [[0, 2], [0], [0, 0]])
+        // The frames name the layers: one snapshot wherever one layer is named.
+        let main = try #require(scene.view(named: "main")).frame, minimap = try #require(scene.view(named: "minimap")).frame
+        let snapshots = scene.layers.compactMap(\.snapshot)
+        #expect(snapshots.count == 3 && main.tileLayers == [snapshots[0], snapshots[2]] && main.overlayLayers == [snapshots[1], snapshots[2]])
+        #expect(minimap.tileLayers == [snapshots[2]] && minimap.overlayLayers.isEmpty)
+        // Hits: every shape, the ids as written, one mask on two hits and once in the file.
+        let rect = CanvasRect(x: 1, y: 2, width: 3, height: 4)
+        #expect(main.quads.map { $0.hit?.shape } == [.canvas, .rectangle(rect), .ellipse(rect), .diamond(rect)])
+        #expect(main.quads.map { $0.hit?.id.value } == [0, .max, 9_007_199_254_740_992, 7])
+        #expect(main.sprites.map { $0.hit?.id.value } == [7, nil, nil])
+        #expect(main.sprites[0].hit?.shape == .polygon([CanvasPoint(x: 0, y: 0), CanvasPoint(x: 8, y: 0), CanvasPoint(x: 4, y: 6.5)]))
+        let mask = try #require(main.quads[0].hit?.mask)
+        #expect(main.quads[1].hit?.mask == mask && main.quads[2].hit?.mask == nil && mask.width == 3 && mask.height == 2)
+        #expect((0..<6).map { mask.isOpaque(x: $0 % 3, y: $0 / 3) } == [true, false, true, false, false, true])
+        #expect(text.contains("\"id\": \"18446744073709551615\"") && Self.occurrences(of: "\"bits\": ", in: text) == 1)
+        #expect(text.contains("{\"bits\": \"pA==\", \"height\": 2, \"width\": 3}"))
+        // Bars, on both anchors.
+        #expect(main.bars.map(\.anchor) == [.world(WorldPoint(x: 12.5, y: -3)), .grid(GridPoint(i: 2, j: 3, h: 1))])
+        #expect(main.bars.map(\.fraction) == [0.45, 1] && main.bars[0].track == RGBA8(20, 20, 20, 160) && main.bars[1].track == .clear)
+        // It differs from version 10's scene in what version 11 added and in nothing else, and so does the
+        // known scene: everything of it that is not a layer's identity is equal.
+        #expect(Self.withoutVersion11(scene) == Self.withoutVersion11(known))
+        var plain = Self.withoutVersion11(scene)
+        plain.layers.removeLast(2)
+        #expect(plain == Self.fixtureSceneV10)
+        var hitless = scene, hitlessKnown = known
+        hitless.layers = []
+        hitlessKnown.layers = []
+        for view in hitless.views.indices {
+            hitless.views[view].frame.tileLayers = []
+            hitless.views[view].frame.overlayLayers = []
+            hitlessKnown.views[view].frame.tileLayers = []
+            hitlessKnown.views[view].frame.overlayLayers = []
+        }
+        #expect(hitless == hitlessKnown && hitless.views[0].frame.bars.count == 2)
+        // Versions 1 to 10 decode to the scenes they always did.
+        let earlier = [
+            Self.fixtureScene, Self.fixtureSceneV2, Self.fixtureSceneV3, Self.fixtureSceneV4, Self.fixtureSceneV5, Self.fixtureSceneV6,
+            Self.fixtureSceneV7, Self.fixtureSceneV8, Self.fixtureSceneV9, Self.fixtureSceneV10,
+        ]
+        for (index, expected) in earlier.enumerated() {
+            #expect(try Self.decode(try Self.fixture(version: index + 1)) == expected, "version \(index + 1)")
+        }
+    }
+
+    @Test func `E-SER-2 a file of versions 1 to 10 reads without layer content, hits, masks or bars`() throws {
+        for version in 1...10 {
+            let scene = try Self.decode(try Self.fixture(version: version))
+            #expect(scene.layers.count == 2 && scene.layers.allSatisfy { $0.snapshot == nil }, "version \(version)")
+            for view in scene.views {
+                #expect(view.frame.tileLayers.isEmpty && view.frame.overlayLayers.isEmpty && view.frame.bars.isEmpty, "version \(version)")
+                #expect(view.frame.quads.allSatisfy { $0.hit == nil } && view.frame.sprites.allSatisfy { $0.hit == nil }, "version \(version)")
+            }
+            #expect(Self.withoutVersion11(scene) == scene, "version \(version)")
+            // Written back it says so: no mask, and every layer without content.
+            let written = String(decoding: try Self.encode(scene), as: UTF8.self)
+            #expect(written.contains("\n  \"masks\": [],\n") && Self.occurrences(of: "\"bounds\": null", in: written) == 2, "version \(version)")
+            #expect(!written.contains("\"hit\": {") && !written.contains("\"bars\": [\n"), "version \(version)")
         }
     }
 
@@ -1993,7 +2258,7 @@ import Testing
     }
 
     @Test func `E-SER-2 a fixture exists for every supported version`() throws {
-        #expect(SceneFile.version == 10 && SceneFile.supportedVersions == 1...10)
+        #expect(SceneFile.version == 11 && SceneFile.supportedVersions == 1...11)
         #expect(SceneFile.supportedVersions.upperBound == SceneFile.version)
         for version in SceneFile.supportedVersions {
             let bytes = try Self.fixture(version: version)
@@ -2006,10 +2271,14 @@ import Testing
     }
 
     @Test func `E-SER-2 an unknown version throws unsupportedSceneVersion`() {
-        for version in [0, -1, 11, 999, Int.max, Int.min] {
+        for version in [0, -1, 12, 999, Int.max, Int.min] {
             let text = Self.base.replacingOccurrences(of: "\"version\": 1", with: "\"version\": \(version)")
             #expect(Self.failure(text) == .unsupportedSceneVersion(version))
+            // Whatever the body: a file this build would read as version 11 is refused by its number.
+            let current = Self.current().replacingOccurrences(of: "\"version\": 11", with: "\"version\": \(version)")
+            #expect(Self.failure(current) == .unsupportedSceneVersion(version))
         }
+        #expect(Self.failure(Self.current()) == nil)
     }
 
     @Test func `E-SER-2 a version that is not an integer throws invalidSceneFile`() {
@@ -2022,13 +2291,15 @@ import Testing
     }
 
     @Test func `E-SER-2 the version is read before the body`() {
-        let newer = Self.base.replacingOccurrences(of: "\"version\": 1", with: "\"version\": 11")
+        let newer = Self.base.replacingOccurrences(of: "\"version\": 1", with: "\"version\": 12")
             .replacingOccurrences(of: "\"layers\": [{\"name\": \"a\"}]", with: "\"layers\": 7, \"tiles\": {}")
-        #expect(Self.failure(newer) == .unsupportedSceneVersion(11))
+        #expect(Self.failure(newer) == .unsupportedSceneVersion(12))
         #expect(Self.path(of: Self.failure(newer.replacingOccurrences(of: "\"hearth-scene\"", with: "\"other\""))) == "format")
         #expect(Self.failure(newer.replacingOccurrences(of: "\"format\": \"hearth-scene\", ", with: ""))
             == .invalidSceneFile(path: "format", reason: "missing"))
-        #expect(Self.failure("{\"version\": 11, \"format\": \"hearth-scene\"}") == .unsupportedSceneVersion(11))
+        #expect(Self.failure("{\"version\": 12, \"format\": \"hearth-scene\"}") == .unsupportedSceneVersion(12))
+        // The current version is read on, and its body is what is refused.
+        #expect(Self.failure("{\"version\": 11, \"format\": \"hearth-scene\"}") == .invalidSceneFile(path: "layers", reason: "missing"))
     }
 
     @Test func `E-SER-2 error descriptions name the version and the path`() {
@@ -2320,15 +2591,17 @@ import Testing
     @Test func `E-SER-4 the blend fixture is refused under an unknown version or with a colour byte out of range`() throws {
         let text = String(decoding: try Self.blendFixture(), as: UTF8.self)
         #expect(Self.failure(text) == nil)
-        for version in [0, 11] {
+        for version in [0, 12] {
             #expect(Self.failure(text.replacingOccurrences(of: "\"version\": 1,", with: "\"version\": \(version),")) == .unsupportedSceneVersion(version))
         }
         // No clamp and no wrap on read, in any version this build reads. From version 3 a frame says what its
         // sprites are; the fixture has none, so versions 3 to 5 spell it the same way. From version 6 a frame
         // also says it has no projection, from version 7 that it has no tiles, and from version 8 that it has
-        // no camera.
+        // no camera; the fixture has no sprite and no tile, so versions 8 to 10 spell it the same way. Version
+        // 11 says what its layers, hits, masks and bars are.
         for version in SceneFile.supportedVersions {
-            let shaped = version >= 8 ? Self.asCurrent(text, from: 1) : version == 7 ? Self.asVersion7(text, from: 1)
+            let shaped = version >= 11 ? Self.asCurrent(text, from: 1) : version >= 8 ? Self.asVersion10(text, from: 1)
+                : version == 7 ? Self.asVersion7(text, from: 1)
                 : version == 6 ? Self.asVersion6(text, from: 1) : Self.asVersion5(text, from: 1)
             let versioned = version >= 3
                 ? shaped.replacingOccurrences(of: "\"version\": \(SceneFile.version),", with: "\"version\": \(version),")
@@ -2349,7 +2622,7 @@ import Testing
             let scene = Self.randomScene(&random)
             let rebuilt = SceneFile(
                 layers: scene.layers.map { SceneTileLayer(name: String(String.UnicodeScalarView($0.name.unicodeScalars))) },
-                views: scene.views.map { SceneView(name: $0.name, target: $0.target, frame: FrameDescription(clearColor: $0.frame.clearColor, quads: Array($0.frame.quads), sprites: Array($0.frame.sprites))) })
+                views: scene.views.map { SceneView(name: $0.name, target: $0.target, frame: FrameDescription(clearColor: $0.frame.clearColor, quads: Array($0.frame.quads), sprites: Array($0.frame.sprites), bars: Array($0.frame.bars))) })
             let first = try Self.encode(scene)
             #expect(try Self.encode(scene) == first)
             #expect(try Self.encode(rebuilt) == first)

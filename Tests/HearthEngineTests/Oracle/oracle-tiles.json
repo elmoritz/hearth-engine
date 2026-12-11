@@ -1,12 +1,15 @@
 {
   "format": "hearth-scene",
   "layers": [],
-  "version": 10,
+  "masks": [],
+  "version": 11,
   "views": [
     {
       "frame": {
+        "bars": [],
         "camera": null,
         "clearColor": [0, 0, 0, 0],
+        "overlayLayers": [],
         "projection": {
           "i": [48, 28],
           "j": [-48, 28],
@@ -26,6 +29,7 @@
             "box": null,
             "canvas": null,
             "grid": {"h": 0, "i": 0, "j": 0},
+            "hit": null,
             "inserts": [],
             "mirrorAxis": null,
             "mode": {
@@ -53,6 +57,7 @@
             "box": null,
             "canvas": null,
             "grid": {"h": 0, "i": 1, "j": 0},
+            "hit": null,
             "inserts": [],
             "mirrorAxis": null,
             "mode": {
@@ -80,6 +85,7 @@
             "box": null,
             "canvas": null,
             "grid": {"h": 0, "i": 0, "j": 1},
+            "hit": null,
             "inserts": [],
             "mirrorAxis": null,
             "mode": {
@@ -103,6 +109,7 @@
             "tint": [255, 255, 255, 255]
           }
         ],
+        "tileLayers": [],
         "tiles": []
       },
       "name": "main",

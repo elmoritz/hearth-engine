@@ -1,26 +1,32 @@
 {
   "format": "hearth-scene",
   "layers": [],
-  "version": 10,
+  "masks": [],
+  "version": 11,
   "views": [
     {
       "frame": {
+        "bars": [],
         "camera": null,
         "clearColor": [0, 0, 0, 0],
+        "overlayLayers": [],
         "projection": null,
         "quads": [
           {
             "blend": "premultipliedOver",
             "fill": {"texture": "windmill"},
+            "hit": null,
             "rect": {"height": 1024, "width": 512, "x": 0, "y": 0}
           },
           {
             "blend": "premultipliedOver",
             "fill": {"texture": "bakery"},
+            "hit": null,
             "rect": {"height": 1024, "width": 512, "x": 512, "y": 0}
           }
         ],
         "sprites": [],
+        "tileLayers": [],
         "tiles": []
       },
       "name": "main",

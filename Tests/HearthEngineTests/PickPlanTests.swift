@@ -271,25 +271,28 @@ import Testing
         #expect(returned.sorted() == ids.sorted())
     }
 
-    @Test func `E-PICK-7 a scene file refuses a hit rather than dropping it`() throws {
+    @Test func `E-PICK-7 a scene file writes a hit and gives it back unchanged`() throws {
         var quad = Quad(x: 0, y: 0, width: 1, height: 1, color: .red)
         let target = RenderTarget(width: 4, height: 4)
-        #expect(throws: Never.self) {
-            _ = try SceneFile(views: [SceneView(name: "v", target: target, frame: FrameDescription(quads: [quad]))]).encoded()
-        }
+        let plainQuad = quad
         quad.hit = Hit(id: PickID(3))
-        let sprite = Sprite(rect: PixelRect(x: 0, y: 0, width: 1, height: 1), layers: Self.layer(), hit: Hit(id: PickID(4)))
+        // An id past what a JSON number holds exactly: the file writes it as a decimal string (version 11, E-SER-6).
+        let sprite = Sprite(rect: PixelRect(x: 0, y: 0, width: 1, height: 1), layers: Self.layer(), hit: Hit(id: PickID((1 << 53) + 1)))
         let plain = Sprite(rect: PixelRect(x: 0, y: 0, width: 1, height: 1), layers: Self.layer())
-        let reason = "a hit is not written by version \(SceneFile.version)"
-        #expect(throws: EngineError.invalidSceneFile(path: "views[0].frame.quads[1].hit", reason: reason)) {
-            _ = try SceneFile(views: [SceneView(name: "v", target: target, frame: FrameDescription(quads: [Quad(x: 0, y: 0, width: 1, height: 1, color: .red), quad]))]).encoded()
-        }
-        #expect(throws: EngineError.invalidSceneFile(path: "views[1].frame.sprites[1].hit", reason: reason)) {
-            _ = try SceneFile(views: [
-                SceneView(name: "a", target: target, frame: FrameDescription()),
-                SceneView(name: "b", target: target, frame: FrameDescription(sprites: [plain, sprite])),
-            ]).encoded()
-        }
+        let scene = SceneFile(views: [
+            SceneView(name: "a", target: target, frame: FrameDescription(quads: [plainQuad, quad])),
+            SceneView(name: "b", target: target, frame: FrameDescription(sprites: [plain, sprite, Sprite(rect: plain.rect, layers: Self.layer(), hit: Hit(id: PickID(.max)))])),
+        ])
+        let data = try scene.encoded()
+        let text = String(decoding: data, as: UTF8.self)
+        #expect(text.contains("\"id\": \"3\"") && text.contains("\"id\": \"9007199254740993\"") && text.contains("\"id\": \"18446744073709551615\""))
+        let read = try SceneFile(data: data)
+        #expect(read == scene)
+        // The id comes back the id it was, on the drawable it was on, and the drawables without one have none.
+        #expect(read.views[0].frame.quads.map { $0.hit?.id.value } == [nil, 3])
+        #expect(read.views[1].frame.sprites.map { $0.hit?.id.value } == [nil, (1 << 53) + 1, .max])
+        // And picking on the frame that was read returns it.
+        #expect(try Self.plan(read.views[0].frame).picking.hits(at: ViewPoint(x: 0.5, y: 0.5)).map(\.value) == [3])
     }
 
     @Test func `E-PICK-7 zero the maximum and one id on two drawables`() throws {
