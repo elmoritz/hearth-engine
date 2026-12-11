@@ -468,6 +468,103 @@ import Testing
         #expect(renderer.counters.renderPasses == 1)
     }
 
+    // MARK: E-PASS-6
+
+    /// The layout the renderer made without restrictions must report on a host, and the passes a frame takes on
+    /// it (E-PASS-2): the single pass, and the two-pass fallback in the iOS Simulator alone.
+    static func defaultLayout(simulator: Bool) -> (layout: PassLayout, passes: Int) {
+        simulator ? (.twoPass, 2) : (.singlePass, 1)
+    }
+
+    /// What is wrong with a renderer made without restrictions that reports `layout` and took `passes` for its
+    /// last frame, on a host that is the Simulator or is not; nil when both are that host's. Every test that makes
+    /// its renderer without restrictions and asserts no pass count stands on this being nil for the gate's host.
+    static func defaultRendererFault(layout: PassLayout, passes: Int, simulator: Bool) -> String? {
+        let expected = defaultLayout(simulator: simulator)
+        guard layout == expected.layout, passes == expected.passes else {
+            return "the default renderer is on \(layout) with \(passes) passes per frame; this host's is \(expected.layout) with \(expected.passes)"
+        }
+        return nil
+    }
+
+    /// One postcard frame on `renderer`, and the check on what it then reports, for this host.
+    static func defaultRendererFault(of renderer: OffscreenRenderer, simulator: Bool) throws -> String? {
+        let postcard = try HarnessScene.postcard()
+        try postcard.load(into: renderer)
+        _ = try postcard.render(at: .zero, with: renderer)
+        return defaultRendererFault(
+            layout: renderer.capabilities.passLayout, passes: renderer.counters.renderPasses, simulator: simulator)
+    }
+
+    @Test(.requiresGPU) func `E-PASS-6 the default renderer is on the layout of its host`() async throws {
+        let renderer = try await HarnessGPU.makeRenderer()
+        #expect(try Self.defaultRendererFault(of: renderer, simulator: MetalBackend.runsInSimulator) == nil)
+        // The gate's host is a Mac: the reference path, written out, so the check above cannot hold it to less.
+        #expect(!MetalBackend.runsInSimulator)
+        #expect(renderer.capabilities.passLayout == .singlePass)
+        #expect(renderer.counters.renderPasses == 1)
+    }
+
+    @Test(.requiresGPU) func `E-PASS-6 the default capturing renderer is on the layout of its host`() async throws {
+        let renderer = try await HarnessGPU.makeCapturingRenderer()
+        #expect(try Self.defaultRendererFault(of: renderer, simulator: MetalBackend.runsInSimulator) == nil)
+        #expect(!MetalBackend.runsInSimulator)
+        #expect(renderer.capabilities.passLayout == .singlePass)
+        #expect(renderer.counters.renderPasses == 1)
+    }
+
+    @Test(.requiresGPU) func `E-PASS-6 a default renderer on a device without framebuffer fetch fails the check on the Mac`() async throws {
+        // The device the row is about: no restrictions, and the single pass's final stage does not build.
+        let refusing: FunctionTable = { key in
+            key.layout == .singlePass && key.stage == .final ? (key.functions.vertex, "no_such_fetch") : key.functions
+        }
+        let backend = try await Self.backend(functions: refusing)
+        let frame = FrameDescription(clearColor: Self.clear, quads: [Quad(x: 0, y: 0, width: 2, height: 2, color: .green)])
+        _ = try Self.render(backend, frame, width: 4, height: 4)
+        #expect(backend.passLayout == .twoPass)
+        #expect(backend.counters.renderPasses == 2)
+        let onMac = Self.defaultRendererFault(layout: backend.passLayout, passes: backend.counters.renderPasses, simulator: false)
+        #expect(onMac == "the default renderer is on twoPass with 2 passes per frame; this host's is singlePass with 1")
+        // The same renderer is what the Simulator's host expects: the check reads the host, not a constant.
+        #expect(Self.defaultRendererFault(layout: backend.passLayout, passes: backend.counters.renderPasses, simulator: true) == nil)
+    }
+
+    @Test(.requiresGPU) func `E-PASS-6 control the floor renderer reports the two-pass layout`() async throws {
+        let renderer = try await HarnessGPU.makeRenderer(restrictions: .floor)
+        #expect(try Self.defaultRendererFault(of: renderer, simulator: false) != nil)
+        #expect(renderer.capabilities.passLayout == .twoPass)
+        #expect(renderer.counters.renderPasses == 2)
+        let capturing = try await HarnessGPU.makeCapturingRenderer(restrictions: .floor)
+        #expect(try Self.defaultRendererFault(of: capturing, simulator: false) != nil)
+        #expect(capturing.capabilities.passLayout == .twoPass)
+        #expect(capturing.counters.renderPasses == 2)
+    }
+
+    @Test func `E-PASS-6 the expected layout is the fallback in the Simulator alone`() {
+        let mac = Self.defaultLayout(simulator: false)
+        #expect(mac.layout == .singlePass)
+        #expect(mac.passes == 1)
+        #expect(mac.passes == PassLayout.singlePass.passes.count)
+        let simulator = Self.defaultLayout(simulator: true)
+        #expect(simulator.layout == .twoPass)
+        #expect(simulator.passes == 2)
+        #expect(simulator.passes == PassLayout.twoPass.passes.count)
+    }
+
+    @Test func `E-PASS-6 a layout and a pass count that disagree fail the check`() {
+        #expect(Self.defaultRendererFault(layout: .singlePass, passes: 1, simulator: false) == nil)
+        #expect(Self.defaultRendererFault(layout: .twoPass, passes: 2, simulator: true) == nil)
+        // The layout right and the count wrong, on each host.
+        #expect(Self.defaultRendererFault(layout: .singlePass, passes: 2, simulator: false) != nil)
+        #expect(Self.defaultRendererFault(layout: .singlePass, passes: 0, simulator: false) != nil)
+        #expect(Self.defaultRendererFault(layout: .twoPass, passes: 1, simulator: true) != nil)
+        // The count right and the layout wrong.
+        #expect(Self.defaultRendererFault(layout: .twoPass, passes: 1, simulator: false) != nil)
+        #expect(Self.defaultRendererFault(layout: .singlePass, passes: 2, simulator: true) != nil)
+        // The reference path is not what the Simulator's host expects.
+        #expect(Self.defaultRendererFault(layout: .singlePass, passes: 1, simulator: true) != nil)
+    }
+
     // MARK: E-PASS-3
 
     @Test func `E-PASS-3 opaque draws come first with blending off`() throws {
