@@ -62,6 +62,36 @@ public struct HitMask: Sendable, Hashable {
         guard x >= 0, x < width, y >= 0, y < height else { return false }
         return opaque[y * width + x]
     }
+
+    /// The flags as a scene file holds them (version 11): row by row over the whole mask with no padding between
+    /// rows, eight flags a byte, the first flag in a byte's most significant bit; the bits of the last byte past
+    /// the last flag are 0. `(width * height + 7) / 8` bytes.
+    var packedBits: [UInt8] {
+        var bytes = [UInt8](repeating: 0, count: (opaque.count + 7) / 8)
+        for (index, flag) in opaque.enumerated() where flag {
+            bytes[index >> 3] |= 0x80 >> UInt8(index & 7)
+        }
+        return bytes
+    }
+
+    /// The mask of `width` by `height` whose flags are `bits` as `packedBits` spells them. Nil when `bits` is
+    /// not exactly the bytes of that many flags, or a bit past the last flag is set: such bytes are no mask's.
+    /// The caller has held both sides to `1...PixelImage.maximumDimension`, so their product is an `Int`.
+    init?(width: Int, height: Int, packedBits bits: [UInt8]) {
+        let count = width * height
+        guard bits.count == (count + 7) / 8 else { return nil }
+        var flags = [Bool](repeating: false, count: count)
+        for index in 0..<count {
+            flags[index] = bits[index >> 3] & (0x80 >> UInt8(index & 7)) != 0
+        }
+        // The last byte's bits past the last flag.
+        if count & 7 != 0, let last = bits.last, last & (0xFF >> UInt8(count & 7)) != 0 {
+            return nil
+        }
+        self.width = width
+        self.height = height
+        opaque = flags
+    }
 }
 
 /// What a pick query returns for a drawable and where it can be hit: the consumer's id, a declared shape and

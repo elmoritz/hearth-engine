@@ -190,6 +190,20 @@ public final class TileLayer: Sendable {
         }
     }
 
+    /// A stretch of tiles side by side in one row: the first tile's lattice point, then per tile its look's place
+    /// in the content's palette and its level.
+    struct Run: Sendable, Equatable {
+        var at: LatticePoint
+        var looks: [Int]
+        var levels: [Int]
+    }
+
+    /// A snapshot's tiles as a palette and runs (`Snapshot.content()`).
+    struct Content: Sendable, Equatable {
+        var palette: [TileLook] = []
+        var runs: [Run] = []
+    }
+
     /// One version of a layer, immutable: what a frame description names (D16). Two snapshots are equal exactly
     /// when they are the same version of the same layer, so comparing and hashing a description stays cheap.
     public struct Snapshot: Sendable, Hashable {
@@ -219,6 +233,78 @@ public final class TileLayer: Sendable {
         public func tiles(in address: ChunkAddress) -> [Tile] {
             guard let chunk = storage.chunks[address] else { return [] }
             return (0..<TileLayer.cellsPerChunk).compactMap { chunk.tile($0, origin: address.origin) }
+        }
+
+        /// The snapshot's tiles as a scene file holds them (version 11): the distinct looks in the order the
+        /// walk first meets them, and the runs. A run is a longest stretch of tiles side by side in one row, so
+        /// no two runs touch; the runs are in walk order, rows ascending and `i` ascending in a row. One set of
+        /// tiles has one such content, however it was edited and whatever its chunks.
+        ///
+        /// The walk goes over the chunks present, never over the bounds: 256 cells a chunk, and a look is hashed
+        /// once for each chunk that shows it, not once a tile.
+        func content() -> Content {
+            var content = Content()
+            var place = [TileLook: Int]()
+            let last = TileLayer.chunkSide - 1
+            let addresses = chunks
+            var start = 0
+            while start < addresses.count {
+                // The chunks of one row of chunks, `i` ascending.
+                var end = start
+                while end < addresses.count, addresses[end].j == addresses[start].j {
+                    end += 1
+                }
+                let band = addresses[start..<end].compactMap { address in
+                    storage.chunks[address].map { (address: address, chunk: $0) }
+                }
+                // Where each chunk's looks are in the file's palette, found when a look is first met.
+                var places = band.map { [Int?](repeating: nil, count: $0.chunk.looks.count) }
+                for row in 0...last {
+                    var run: Run?
+                    var next = 0
+                    for (index, entry) in band.enumerated() {
+                        let chunk = entry.chunk
+                        let origin = entry.address.origin
+                        for column in 0...last {
+                            let cell = (row << TileLayer.chunkShift) | column
+                            let look = Int(chunk.cells[cell])
+                            let i = origin.i &+ column
+                            guard look > 0 else {
+                                if let ended = run { content.runs.append(ended) }
+                                run = nil
+                                continue
+                            }
+                            let known: Int
+                            if let found = places[index][look - 1] {
+                                known = found
+                            } else {
+                                let value = chunk.looks[look - 1]
+                                if let found = place[value] {
+                                    known = found
+                                } else {
+                                    known = content.palette.count
+                                    content.palette.append(value)
+                                    place[value] = known
+                                }
+                                places[index][look - 1] = known
+                            }
+                            // The same run when this tile is the one after its last: across a chunk's edge only
+                            // into the neighbouring chunk.
+                            if run != nil, i == next {
+                                run?.looks.append(known)
+                                run?.levels.append(Int(chunk.levels[cell]))
+                            } else {
+                                if let ended = run { content.runs.append(ended) }
+                                run = Run(at: LatticePoint(i: i, j: origin.j &+ row), looks: [known], levels: [Int(chunk.levels[cell])])
+                            }
+                            next = i &+ 1
+                        }
+                    }
+                    if let ended = run { content.runs.append(ended) }
+                }
+                start = end
+            }
+            return content
         }
 
         public static func == (left: Snapshot, right: Snapshot) -> Bool {
