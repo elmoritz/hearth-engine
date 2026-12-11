@@ -710,19 +710,26 @@ The engine imports nothing of the harness or the host view, and `HearthGrid` not
   by a counter, the published `TextureTable`) and `TextureLibrary` (the concurrency shell: one lock over the
   registry; loads run off the caller's thread). **`Textures/UploadGate`** (HE-71, E-LIFE-5, E-LIFE-6; internal)
   is where a library's loads wait while uploads may not be committed (pitfall 2.14). Its rule is a pure value
-  (`UploadGate.Rule`: open or closed, and `opening`, how often a closed gate opened); the gate holds the rule
-  and the parked loads under one lock. Every library owns one, open until `TextureLibrary.setUploads(open:)`
-  closes it, and only the frame loop calls that, so the offscreen renderer and a described library never wait.
+  (`UploadGate.Rule`: open or closed; `opening`, how often a closed gate opened; and whether it has a keeper);
+  the gate holds the rule and the parked loads under one lock. Every library owns one. A gate closes only
+  while it has a keeper, someone who will open it again: `TextureLibrary.setUploads(open:)` makes its caller
+  the keeper and `leaveUploads(forGood:)` ends that, opening the gate; only the frame loop calls either. So
+  the gate of the offscreen renderer's library, of a described library, of a loop's library after
+  `invalidate()` and of one under a macOS host view has no keeper: it is open, no load waits at it, and
+  nothing closes it.
   A `load` or `replace` awaits the gate after its page is admitted and before the back end's upload: a waiting
   load is pending (E-TEX-5), holds its page, counted, and no staging buffer, and nothing ends the wait but the
-  gate opening; there is no timeout, since that would need a clock (invariant 1). A load unloaded or superseded
+  gate opening (the host's return, or the keeper leaving); there is no timeout, since that would need a clock
+  (invariant 1). A waiting `replace` leaves the old page resident and drawn. A load unloaded or superseded
   while it waits keeps its page until the gate opens, then uploads and is dropped by the registry's token check.
-  When the back end reports that an upload lost the GPU (`UploadOutcome.lostGPU`), the library logs it, revokes
-  the gate for the opening that upload passed in, and repeats the upload into the same page: the id is never
-  `.failed` by the lifecycle. A loss reported from an earlier opening (the upload was committed before a
-  suspension and its failure arrives after the host came back) closes nothing, as `LifecycleGate.revoke` has it
-  for frames, and is repeated at once; so a load attempts once per opening. The synchronous `install`
-  (`setTexture`) never waits.
+  When the back end reports that an upload lost the GPU (`UploadOutcome.lostGPU`) and the gate has a keeper,
+  the library logs it, revokes the gate for the opening that upload passed in, and repeats the upload into the
+  same page: the id is never `.failed` by the lifecycle. A loss reported from an earlier opening (the upload
+  was committed before a suspension and its failure arrives after the host came back) closes nothing, as
+  `LifecycleGate.revoke` has it for frames, and is repeated at once; so a load attempts once per opening. On a
+  gate without a keeper nobody would end the wait, so the loss closes nothing and the load throws the
+  `gpuFailure` the outcome carries (`unrepeated`), as before there was a gate; the id is `.failed` and the next
+  load starts afresh. The synchronous `install` (`setTexture`) never waits.
 - **`GPU/GPUBackend`** (internal protocol, invariant 4) and **`GPU/MetalBackend`**, its only conformer. The
   protocol is `deviceName`, `capabilities`, `counters` and one drawing requirement, `submit(_:target:)`: a plan
   into a fresh private target, committed, read back by the `SubmittedFrame` it returns. Nothing holds
@@ -763,10 +770,12 @@ The engine imports nothing of the harness or the host view, and `HearthGrid` not
   shared staging buffer with one blit per level, on its own queue, and refuses a side past a probed limit below
   8192 (`textureTooLarge`). The asynchronous `upload` returns an `UploadOutcome`: `.completed`, or `.lostGPU`
   when its command buffer ended `notPermitted` or `accessRevoked` (mapped by the same
-  `CommandBufferOutcome(status:error:)` as a frame's), which the library repeats (`Textures/UploadGate`); every
-  other failed completion throws `gpuFailure`, and the synchronous `uploadAndWait` throws it for a lost GPU
-  too, having no lifecycle to wait for (HE-71, E-LIFE-6). `Controls.completion` is the test seam for that: it
-  replaces what the n-th commit is reported to have ended as, the buffer itself running as it would.
+  `CommandBufferOutcome(status:error:)` as a frame's), which the library repeats or, with no keeper at its
+  gate, throws (`Textures/UploadGate`); every other failed completion throws `gpuFailure`, and the synchronous
+  `uploadAndWait` throws it for a lost GPU too, having no lifecycle to wait for (HE-71, E-LIFE-6). The
+  message names the failure and then carries the command buffer's error as Metal describes it (domain, code,
+  description), when it gave one. `Controls.completion` is the test seam for that: it replaces what the n-th
+  commit is reported to have ended as, Metal's words included, the buffer itself running as it would.
   **`GPU/StagingReuse`** (HE-69, E-MEM-5; internal, pure, generic over the buffer) is
   the rule for that buffer: an upload is in flight from its start until it returns its buffer, on the
   asynchronous path and on `setTexture`'s synchronous one; a returned buffer is kept idle only while another
@@ -811,10 +820,16 @@ The engine imports nothing of the harness or the host view, and `HearthGrid` not
   rate snapped to the display's cadences, E-RATE-4), `LifecycleGate` (E-LIFE-1), `PixelSize` (drawable size from
   layout, E-LIFE-4), `HostChecks` (E-PLIST-1). `FrameLoop` ties them to four seams, each faked in the tests:
   `DisplayLinkDriver`, `DrawableLayer`, `FrameSubmitter` (which also carries the `TextureLibrary` its frames pin,
-  handed to the host as `FrameLoop.textures`) and the host's `FrameSource`. Every change of
-  `FrameLoop.lifecycle` also sets that library's upload gate (HE-71, E-LIFE-5): closed in `.background`, open
-  in `.inactive` and `.active`, so frames stop when the host is not active and texture uploads only when it is
-  not visible; a preload begun before a trip to the home screen goes on after it. `DisplayLink.swift` holds
+  handed to the host as `FrameLoop.textures`) and the host's `FrameSource`. The loop is the keeper of that
+  library's upload gate from its initialiser to `invalidate()` (HE-71, E-LIFE-5): every change of
+  `FrameLoop.lifecycle` sets it, closed in `.background`, open in `.inactive` and `.active`, so frames stop
+  when the host is not active and texture uploads only when it is not visible; a preload begun before a trip
+  to the home screen goes on after it. `invalidate()` (and so the loop's `deinit`) leaves the gate for good:
+  a load still waiting goes on at once, whatever the lifecycle says, and the library is from then one without
+  a loop. `.background` means "the platform forbids GPU work" only where the host sets it from a scene phase.
+  `uploadsWaitInBackground` (package; true by default) is how a host view says its `.background` is not that:
+  set to false, the loop leaves the gate (not for good), so no load waits for the lifecycle and a lost upload
+  throws; frames stop in `.background` all the same. `HearthHost.HostView` sets it. `DisplayLink.swift` holds
   the `CAMetalDisplayLink` driver and the iOS `CADisplayLink` one (D9): the one file the clock lint exempts, though
   it reads no clock. `MetalLayerSurface` configures the host's layer once, from
   `LayerConfiguration.engine`: `bgra8Unorm` (not `_srgb`: the final stage encodes), colour space sRGB set
@@ -954,7 +969,7 @@ Inside `HearthHost` (HE-131, D19 amendment; every file `#if os(macOS)`):
 - **`HostView`** (`NSView`, `@MainActor`): its backing layer is `metalLayer`, a `CAMetalLayer` (redraw policy
   `.never`: AppKit never draws into it), on which the host builds its `FrameLoop` as on iOS and then calls
   `attach(_:)`. The view talks to the loop through the internal `HostedLoop` (`layoutChanged`, `lifecycle`,
-  `onPresented`, `invalidate`), to which `FrameLoop` conforms here; the tests count calls through it. **Layout**
+  `uploadsWaitInBackground`, `onPresented`, `invalidate`), to which `FrameLoop` conforms here; the tests count calls through it. **Layout**
   (E-HOST-1, -2): `setFrameSize`, `viewDidChangeBackingProperties`, `viewDidMoveToWindow` and `attach` go to one
   rule: with a window and a loop, the layer's `contentsScale` becomes the window's `backingScaleFactor` and the
   loop is told `bounds.size` in points with that scale when the pair differs from what this loop was last told.
@@ -964,8 +979,14 @@ Inside `HearthHost` (HE-131, D19 amendment; every file `#if os(macOS)`):
   window's `didChangeOcclusionStateNotification` and `willCloseNotification` (selector observers for that window
   only, removed by name when the view leaves it: removing the view from every notification would also drop
   AppKit's own). Visible is `.active`; occluded, or in no window, `.background`, written only when it differs
-  from the loop's. Close sets `.background` (which waits for the last buffer to be scheduled), invalidates the
-  loop, clears its `onPresented` and lets go of it, so nothing reaches it afterwards. While attached the view owns
+  from the loop's. The view's `.background` is a window nobody sees, not an app without the GPU (macOS takes
+  nothing from a covered or minimised window, or from one on another Space), so `attach` first sets the loop's
+  `uploadsWaitInBackground` to false: under the view frames stop in `.background` and texture uploads go on,
+  a load begun under another window completes there, and a load that was waiting on the loop before `attach`
+  goes on (HE-71). Close sets `.background` (which waits for the last buffer to be scheduled), invalidates the
+  loop, which also leaves its library's upload gate for good so that no load is left waiting for a window that
+  will not come back, clears its `onPresented` and lets go of it, so nothing reaches it afterwards. A loop the
+  view replaced or closed keeps `uploadsWaitInBackground` as the view set it. While attached the view owns
   the loop's `lifecycle`; `isPaused`, `interacting` and `setNeedsFrame()` stay the host's. **Presented**
   (E-HOST-4): `attach` sets the loop's `onPresented` to call the view's (the view held weakly) and clears it on a
   loop it replaces. No second display link: `CAMetalDisplayLink` drives macOS 14 already.
@@ -1507,7 +1528,10 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
 - **A pipeline**: a `PipelineKey.Stage` and its functions; `precompiled` grows with it, so the warm-up builds it.
 - **Texture loading**: `TextureLibrary` is shared by whatever renders; the frame loop's submitter owns one and the
   host reaches it as `FrameLoop.textures`. A host that drives a library without a `FrameLoop` and can be
-  backgrounded has no way to close its upload gate: `setUploads(open:)` is internal until one needs it. The
+  backgrounded has no way to close its upload gate: `setUploads(open:)` is internal until one needs it, and
+  until then an upload that loses the GPU there throws `gpuFailure`. A host view outside this package whose
+  `.background` keeps the GPU cannot say so either: `FrameLoop.uploadsWaitInBackground` is `package`, set by
+  `HostView` alone. The
   viewer's hot reload (#30) calls `replace`. A reload-on-use policy
   would read `FramePlan.nonResident` (what a frame named and could not draw) inside the loop; today the host
   reloads. Array textures are

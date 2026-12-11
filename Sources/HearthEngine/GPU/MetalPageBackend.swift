@@ -28,7 +28,8 @@ final class MetalPage: TexturePage {
 /// loader's own command queue. `replace(region:)` is never used (it writes uncompressed) and mips are never
 /// generated (E-TEX-2, E-TEX-6, E-TEX-7). A staging buffer is reused only beside an upload in flight and never
 /// kept past the last one (`StagingReuse`, E-MEM-5). An upload whose command buffer lost the GPU says so
-/// (`UploadOutcome.lostGPU`) and is the library's to repeat; any other failure is a `gpuFailure` (E-LIFE-6).
+/// (`UploadOutcome.lostGPU`) and is the library's to repeat or to throw; any other failure is a `gpuFailure`
+/// (E-LIFE-6).
 final class MetalPageBackend: PageBackend {
     /// Test switches. The defaults are the product.
     struct Controls: Sendable {
@@ -93,24 +94,23 @@ final class MetalPageBackend: PageBackend {
             await hold()
         }
         let commit = countCommit()
-        let ended: CommandBufferOutcome = await withCheckedContinuation { continuation in
+        let ended: Ending = await withCheckedContinuation { continuation in
             commands.addCompletedHandler { done in
-                continuation.resume(returning: CommandBufferOutcome(status: done.status, error: done.error))
+                continuation.resume(returning: Ending(status: done.status, error: done.error))
             }
             commands.commit()
         }
         // The staging buffer is free again once the blit ran. Returned here, after the continuation, rather than
         // in the completion handler: the handler runs on Metal's thread, ordered by nothing Swift can see.
         finish(buffer)
-        switch controls.completion?(commit) ?? ended {
-        case .completed:
+        guard let failure = reported(ended, commit: commit) else {
             return .completed
-        case .failed(.notPermitted):
-            return .lostGPU(.notPermitted)
-        case .failed(.accessRevoked):
-            return .lostGPU(.accessRevoked)
-        case .failed(let failure):
-            throw MetalPageBackend.failed(failure)
+        }
+        switch failure.kind {
+        case .notPermitted, .accessRevoked:
+            return .lostGPU(failure.kind, unrepeated: failure.error)
+        case .other:
+            throw failure.error
         }
     }
 
@@ -121,11 +121,36 @@ final class MetalPageBackend: PageBackend {
             commands.commit()
             commands.waitUntilCompleted()
             finish(buffer)
-            let ended = CommandBufferOutcome(status: commands.status, error: commands.error)
-            if case .failed(let failure) = controls.completion?(commit) ?? ended {
-                throw MetalPageBackend.failed(failure)
+            if let failure = reported(Ending(status: commands.status, error: commands.error), commit: commit) {
+                throw failure.error
             }
         }
+    }
+
+    /// How an upload's command buffer ended, and what Metal said of it when it failed.
+    struct Ending: Sendable, Equatable {
+        var outcome: CommandBufferOutcome
+        /// The error as Metal describes it (domain, code, description); `nil` when the buffer gave none.
+        var detail: String?
+
+        init(status: MTLCommandBufferStatus, error: (any Error)?) {
+            outcome = CommandBufferOutcome(status: status, error: error)
+            detail = error.map { "\($0)" }
+        }
+    }
+
+    /// The failure commit number `commit` is reported with, `nil` for one that completed.
+    private func reported(_ ended: Ending, commit: Int) -> (kind: CommandBufferFailure, error: EngineError)? {
+        MetalPageBackend.reported(ended, injected: controls.completion?(commit))
+    }
+
+    /// The failure a command buffer that `ended` so is reported with, `nil` for none: how it ended, or what
+    /// `Controls.completion` said in its place (`injected`). An injected report replaces Metal's words too.
+    static func reported(
+        _ ended: Ending, injected: CommandBufferOutcome?
+    ) -> (kind: CommandBufferFailure, error: EngineError)? {
+        guard case .failed(let failure) = injected ?? ended.outcome else { return nil }
+        return (failure, failed(failure, detail: injected == nil ? ended.detail : nil))
     }
 
     /// The number of the commit about to be made: 1 for the first.
@@ -139,8 +164,10 @@ final class MetalPageBackend: PageBackend {
     /// Upload command buffers committed so far, on both paths.
     var uploadCommits: Int { commits.withLock { $0 } }
 
-    private static func failed(_ failure: CommandBufferFailure) -> EngineError {
-        .gpuFailure("texture upload: the command buffer failed (\(failure))")
+    /// The `gpuFailure` of an upload whose command buffer failed: which failure, then Metal's own words when
+    /// there are any.
+    static func failed(_ failure: CommandBufferFailure, detail: String?) -> EngineError {
+        .gpuFailure("texture upload: the command buffer failed (\(failure))" + (detail.map { ": \($0)" } ?? ""))
     }
 
     /// Counts an upload in flight and encodes it. The upload is in flight until `finish`, on both upload paths;

@@ -7,6 +7,7 @@ import HearthEngine
 protocol HostedLoop: AnyObject {
     func layoutChanged(size points: CGSize, scale: CGFloat)
     var lifecycle: Lifecycle { get set }
+    var uploadsWaitInBackground: Bool { get set }
     var onPresented: ((PresentedFrame) -> Void)? { get set }
     func invalidate()
 }
@@ -21,6 +22,12 @@ extension FrameLoop: HostedLoop {}
 /// reader of the backing scale; the loop hands it to the frames as `FrameContext.pixelsPerPoint`. Each frame the
 /// loop hands to the display reaches the host through `onPresented` (E-HOST-4). While attached the view owns the
 /// loop's `lifecycle`; `isPaused`, `interacting` and `setNeedsFrame()` stay the host's.
+///
+/// The view's `.background` is a window nobody sees, not an app without the GPU: macOS takes nothing away from
+/// a covered or minimised window. So frames stop there and texture uploads do not (the view tells the loop so
+/// at `attach`, and a load that was waiting on the loop until then goes on): a load or preload begun under
+/// another window completes there, and an upload that loses the GPU throws `gpuFailure`. Close invalidates the
+/// loop, after which its library is one without a loop.
 @MainActor
 public final class HostView: NSView {
     /// The layer the loop draws into: the view's backing layer.
@@ -64,6 +71,8 @@ public final class HostView: NSView {
         next.onPresented = { [weak self] frame in
             self?.onPresented?(frame)
         }
+        // Before the lifecycle: this view's `.background` never closes the uploads, not even once at attach.
+        next.uploadsWaitInBackground = false
         tellLayout()
         tellLifecycle()
     }
@@ -101,7 +110,8 @@ public final class HostView: NSView {
     }
 
     /// Close stops the loop for good: it waits for its last frame (`.background`), its link is invalidated and the
-    /// view lets go of it.
+    /// view lets go of it. Invalidating also lets go of the library's upload gate, so no load is left waiting
+    /// for a window that will not come back.
     @objc private func windowWillClose(_ note: Notification) {
         guard let loop else { return }
         loop.lifecycle = .background

@@ -231,6 +231,159 @@ import Testing
         #expect(rig.submitter.pages.uploads.count == 4 && textures.usage.residentCount == 4)
     }
 
+    @Test func `E-LIFE-5 an install over a waiting load is the one resident and the load lands nowhere`() async throws {
+        let rig = LoopRig()
+        let textures = rig.loop.textures
+        let waits = textures.watchUploadWaits()
+        rig.loop.lifecycle = .background
+        let load = Self.start(textures, "a", try Library.flat(.red), waits)
+        await waits.arrived(1)
+        try #require(Self.parked(textures))
+        // The synchronous install supersedes the waiting load and does not wait itself.
+        try textures.install("a", image: try PixelImage(width: 8, height: 8, filledWith: .green))
+        let installed = try #require(textures.info("a"))
+        #expect(installed.width == 8 && Self.state(textures, "a") == "resident")
+        #expect(rig.submitter.pages.uploads.count == 1 && Self.parked(textures))
+        // The superseded load still waits, its page counted beside the resident one.
+        #expect(textures.usage.bytes == 64 + 256 && textures.usage.residentCount == 1)
+        rig.loop.lifecycle = .active
+        try #require(Self.flowing(textures))
+        _ = try await load.value
+        // Its upload ran and was dropped: one resident, the install's, and only that page counted.
+        #expect(rig.submitter.pages.uploads.count == 2)
+        #expect(textures.info("a") == installed && textures.usage.residentCount == 1 && textures.usage.pendingCount == 0)
+        #expect(textures.usage.bytes == 256 && rig.submitter.pages.census.live == 1)
+    }
+
+    @Test func `E-LIFE-5 a replace begun in the background keeps the old texture until the return`() async throws {
+        let rig = LoopRig()
+        let textures = rig.loop.textures
+        let waits = textures.watchUploadWaits()
+        try #require(Self.flowing(textures))
+        let old = try await textures.load("a", from: try Library.flat(.red))
+        rig.loop.lifecycle = .background
+        let source = try Library.flat(.green, 8, 8)
+        let replace = Task {
+            defer { waits.arrive() }
+            return try await textures.replace("a", with: source)
+        }
+        await waits.arrived(1)
+        try #require(Self.parked(textures))
+        // The old page is what frames draw while the new one waits; both are counted.
+        #expect(textures.info("a") == old && old.width == 4 && Self.state(textures, "a") == "resident")
+        #expect(rig.submitter.pages.uploads.count == 1 && textures.usage.bytes == 64 + 256)
+        rig.loop.lifecycle = .active
+        try #require(Self.flowing(textures))
+        let new = try await replace.value
+        #expect(new.width == 8 && textures.info("a") == new && rig.submitter.pages.uploads.count == 2)
+        #expect(textures.usage.bytes == 256 && textures.usage.residentCount == 1)
+    }
+
+    // MARK: E-LIFE-5 a loop that is invalidated, and one whose background keeps the GPU
+
+    @Test func `E-LIFE-5 a load waiting when the loop is invalidated goes on, and nothing waits on its library again`() async throws {
+        let rig = LoopRig()
+        let textures = rig.loop.textures
+        let waits = textures.watchUploadWaits()
+        #expect(textures.uploads.isKept)
+        rig.loop.lifecycle = .background
+        let load = Self.start(textures, "a", try Library.flat(.red), waits)
+        await waits.arrived(1)
+        try #require(Self.parked(textures))
+        rig.loop.invalidate()
+        try #require(Self.flowing(textures))
+        _ = try await load.value
+        #expect(rig.link.invalidated && rig.submitter.pages.uploads.count == 1 && Self.state(textures, "a") == "resident")
+        // The gate is nobody's now: the dead loop's lifecycle no longer moves it, nor does its switch.
+        #expect(!textures.uploads.isKept)
+        rig.loop.lifecycle = .active
+        rig.loop.lifecycle = .background
+        rig.loop.uploadsWaitInBackground = false
+        rig.loop.uploadsWaitInBackground = true
+        try #require(Self.flowing(textures) && !textures.uploads.isKept)
+        _ = try await textures.load("b", from: try Library.flat(.red))
+        #expect(rig.submitter.pages.uploads.count == 2 && Self.state(textures, "b") == "resident")
+        // And a loss there is a failure, as on any library without a loop.
+        rig.submitter.pages.change { $0.lostUploads = 1 }
+        let lost = Self.start(textures, "c", try Library.flat(.red), waits)
+        // The third arrival: the first load parked and ended, and this one ends.
+        await waits.arrived(3)
+        try #require(Self.flowing(textures))
+        await #expect(throws: EngineError.gpuFailure("texture upload: lost by the fake")) { _ = try await lost.value }
+        #expect(Self.state(textures, "c") == "failed" && textures.usage.bytes == 128)
+        // Invalidating twice is invalidating once.
+        rig.loop.invalidate()
+        #expect(Self.flowing(textures))
+    }
+
+    @Test func `E-LIFE-6 a load waiting after a loss when the loop is invalidated is repeated, and the next loss is thrown`() async throws {
+        let rig = LoopRig()
+        let textures = rig.loop.textures
+        let waits = textures.watchUploadWaits()
+        rig.submitter.pages.change { $0.lostUploads = 2 }
+        let load = Self.start(textures, "a", try Library.flat(.red), waits)
+        await waits.arrived(1)
+        try #require(Self.parked(textures))
+        #expect(rig.submitter.pages.uploads.count == 1 && Self.state(textures, "a") == "pending")
+        rig.loop.invalidate()
+        try #require(Self.flowing(textures))
+        // Nobody will open the gate again, so the second loss ends the load.
+        await #expect(throws: EngineError.gpuFailure("texture upload: lost by the fake")) { _ = try await load.value }
+        #expect(rig.submitter.pages.uploads.count == 2 && Self.state(textures, "a") == "failed")
+        #expect(Self.flowing(textures) && textures.usage.bytes == 0 && rig.submitter.pages.census.live == 0)
+    }
+
+    @Test func `E-LIFE-5 a loop whose background keeps the GPU uploads there and draws no frame`() async throws {
+        let rig = LoopRig()
+        let textures = rig.loop.textures
+        let waits = textures.watchUploadWaits()
+        #expect(rig.loop.uploadsWaitInBackground && textures.uploads.isKept)
+        rig.loop.uploadsWaitInBackground = false
+        #expect(!textures.uploads.isKept)
+        rig.loop.lifecycle = .background
+        try #require(Self.flowing(textures) && !textures.uploads.isKept)
+        _ = try await textures.load("a", from: try Library.flat(.red))
+        #expect(rig.submitter.pages.uploads.count == 1 && Self.state(textures, "a") == "resident")
+        // Frames stop as in any background (E-LIFE-1).
+        rig.loop.setNeedsFrame()
+        rig.link.fire()
+        #expect(rig.frames == 0)
+        // A loss there waits for no return: it is thrown, and the next load succeeds.
+        rig.submitter.pages.change { $0.lostUploads = 1 }
+        let lost = Self.start(textures, "b", try Library.flat(.red), waits)
+        await waits.arrived(1)
+        try #require(Self.flowing(textures))
+        await #expect(throws: EngineError.gpuFailure("texture upload: lost by the fake")) { _ = try await lost.value }
+        _ = try await textures.load("b", from: try Library.flat(.red))
+        #expect(Self.state(textures, "b") == "resident" && rig.submitter.pages.uploads.count == 3)
+    }
+
+    @Test func `E-LIFE-5 the switch moves the gate at once, both ways`() async throws {
+        let rig = LoopRig()
+        let textures = rig.loop.textures
+        let waits = textures.watchUploadWaits()
+        rig.loop.lifecycle = .background
+        let load = Self.start(textures, "a", try Library.flat(.red), waits)
+        await waits.arrived(1)
+        try #require(Self.parked(textures))
+        // The host says its background keeps the GPU: the waiting load goes on, still in the background.
+        rig.loop.uploadsWaitInBackground = false
+        try #require(Self.flowing(textures))
+        _ = try await load.value
+        #expect(rig.loop.lifecycle == .background && Self.state(textures, "a") == "resident")
+        // And takes it back: the loop keeps the gate again, closed, since it is in the background.
+        rig.loop.uploadsWaitInBackground = true
+        #expect(!textures.uploads.isOpen && textures.uploads.isKept)
+        let second = Self.start(textures, "b", try Library.flat(.red), waits)
+        // The third arrival: the first load parked and ended, and this one parks.
+        await waits.arrived(3)
+        try #require(Self.parked(textures))
+        rig.loop.lifecycle = .active
+        try #require(Self.flowing(textures))
+        _ = try await second.value
+        #expect(rig.submitter.pages.uploads.count == 2 && textures.uploads.isKept)
+    }
+
     // MARK: E-LIFE-5 on the library alone
 
     @Test func `E-LIFE-5 a second load of a waiting id joins it and a purge keeps it`() async throws {
@@ -262,6 +415,55 @@ import Testing
         #expect(!library.uploads.isOpen && library.uploads.waiting == 0)
         // A library nobody closed is open: offscreen and described pages never wait.
         #expect(Self.flowing(TextureLibrary.fake().0) && Self.flowing(TextureLibrary.described()))
+        #expect(!TextureLibrary.fake().0.uploads.isKept && !TextureLibrary.described().uploads.isKept)
+    }
+
+    @Test func `E-LIFE-6 a lost upload on a library without a loop throws gpuFailure and closes nothing`() async throws {
+        let (library, backend) = TextureLibrary.fake(.init(lostUploads: 1))
+        let waits = library.watchUploadWaits()
+        let load = Self.start(library, "a", try Library.flat(.red), waits)
+        await waits.arrived(1)
+        // The arrival is the load's end: nobody keeps this gate, so nothing parked at it.
+        try #require(Self.flowing(library))
+        await #expect(throws: EngineError.gpuFailure("texture upload: lost by the fake")) { _ = try await load.value }
+        #expect(backend.uploads.count == 1 && Self.state(library, "a") == "failed")
+        #expect(library.usage.bytes == 0 && backend.census.live == 0)
+        _ = try await library.load("a", from: try Library.flat(.red))
+        #expect(backend.uploads.count == 2 && Self.state(library, "a") == "resident" && Self.flowing(library))
+    }
+
+    @Test func `E-LIFE-6 the message of a failed upload keeps what Metal said`() throws {
+        // Metal's code 1 is its internal error; 7 is `notPermitted`.
+        let said = NSError(domain: "MTLCommandBufferErrorDomain", code: 1, userInfo: [NSLocalizedDescriptionKey: "Internal Error"])
+        let ended = MetalPageBackend.Ending(status: .error, error: said)
+        #expect(ended.outcome == .failed(.other(code: 1)))
+        let detail = try #require(ended.detail)
+        #expect(detail.contains("MTLCommandBufferErrorDomain") && detail.contains("Code=1") && detail.contains("Internal Error"))
+        #expect(MetalPageBackend.failed(.other(code: 1), detail: ended.detail)
+            == .gpuFailure("texture upload: the command buffer failed (other(code: 1)): \(said)"))
+        let refused = NSError(domain: "MTLCommandBufferErrorDomain", code: 7, userInfo: [NSLocalizedDescriptionKey: "Not Permitted"])
+        let lost = MetalPageBackend.Ending(status: .error, error: refused)
+        #expect(lost.outcome == .failed(.notPermitted) && lost.detail == "\(refused)")
+        // As it ended, the report carries Metal's words; an injected report replaces them, and the outcome.
+        let asEnded = try #require(MetalPageBackend.reported(ended, injected: nil))
+        #expect(asEnded.kind == .other(code: 1))
+        #expect(asEnded.error == .gpuFailure("texture upload: the command buffer failed (other(code: 1)): \(said)"))
+        let asLost = try #require(MetalPageBackend.reported(lost, injected: nil))
+        #expect(asLost.kind == .notPermitted)
+        #expect(asLost.error == .gpuFailure("texture upload: the command buffer failed (notPermitted): \(refused)"))
+        let replaced = try #require(MetalPageBackend.reported(ended, injected: .failed(.accessRevoked)))
+        #expect(replaced.kind == .accessRevoked)
+        #expect(replaced.error == .gpuFailure("texture upload: the command buffer failed (accessRevoked)"))
+        #expect(MetalPageBackend.reported(ended, injected: .completed) == nil)
+        let completed = MetalPageBackend.Ending(status: .completed, error: nil)
+        #expect(MetalPageBackend.reported(completed, injected: nil) == nil)
+        #expect(MetalPageBackend.reported(completed, injected: .failed(.other(code: 3)))?.kind == .other(code: 3))
+        // A buffer that failed without an error, and one that completed, say nothing more.
+        #expect(MetalPageBackend.Ending(status: .error, error: nil).detail == nil)
+        #expect(MetalPageBackend.Ending(status: .error, error: nil).outcome == .failed(.other(code: -1)))
+        #expect(MetalPageBackend.Ending(status: .completed, error: nil).outcome == .completed)
+        #expect(MetalPageBackend.failed(.notPermitted, detail: nil)
+            == .gpuFailure("texture upload: the command buffer failed (notPermitted)"))
     }
 
     // MARK: E-LIFE-6 on the fake
@@ -269,6 +471,8 @@ import Testing
     @Test func `E-LIFE-6 a lost upload on the fake library is repeated into the same page`() async throws {
         let (library, backend) = TextureLibrary.fake(.init(lostUploads: 1))
         let waits = library.watchUploadWaits()
+        // A keeper, as a loop is from its start: only a kept gate closes for a loss.
+        library.setUploads(open: true)
         let load = Self.start(library, "a", try Library.flat(.red), waits)
         await waits.arrived(1)
         // The loss closed the uploads; the id waits, pending, and is not failed.
@@ -309,6 +513,7 @@ import Testing
     @Test func `E-LIFE-6 the GPU lost twice is repeated twice`() async throws {
         let (library, backend) = TextureLibrary.fake(.init(lostUploads: 2))
         let waits = library.watchUploadWaits()
+        library.setUploads(open: true)
         let load = Self.start(library, "a", try Library.flat(.red), waits)
         await waits.arrived(1)
         try #require(Self.parked(library))
@@ -423,6 +628,28 @@ import Testing
             #expect(Self.state(renderer.textures, "a") == "failed" && Self.flowing(renderer.textures))
             #expect(renderer.pages.uploadCommits == 1 && renderer.pages.uploadsInFlight == 0)
             #expect(renderer.pages.idleStagingBytes == 0 && renderer.textures.usage.bytes == 0)
+        }
+    }
+
+    @Test(.requiresGPU) func `E-LIFE-6 offscreen an upload that loses the GPU throws gpuFailure and the next load succeeds`() async throws {
+        let cases: [(CommandBufferFailure, String)] = [(.notPermitted, "notPermitted"), (.accessRevoked, "accessRevoked")]
+        for (failure, name) in cases {
+            let renderer = try await TextureGPUTests.renderer(controls: .init(completion: { $0 == 1 ? .failed(failure) : nil }))
+            let textures = renderer.textures
+            let waits = textures.watchUploadWaits()
+            let load = Self.start(textures, "a", try TextureGPUTests.flat(.red), waits)
+            await waits.arrived(1)
+            // The arrival is the load's end: no loop keeps this library's gate, so the loss closed nothing.
+            try #require(Self.flowing(textures))
+            await #expect(throws: EngineError.gpuFailure("texture upload: the command buffer failed (\(name))")) {
+                _ = try await load.value
+            }
+            #expect(Self.state(textures, "a") == "failed" && textures.info("a") == nil && textures.usage.bytes == 0)
+            #expect(renderer.pages.uploadCommits == 1 && renderer.pages.uploadsInFlight == 0)
+            #expect(renderer.pages.idleStagingBytes == 0)
+            let info = try await textures.load("a", from: try TextureGPUTests.flat(.red))
+            #expect(renderer.pages.uploadCommits == 2 && Self.state(textures, "a") == "resident")
+            #expect(textures.info("a") == info && Self.flowing(textures))
         }
     }
 

@@ -5,6 +5,7 @@ public enum Lifecycle: Sendable, Hashable, CaseIterable {
     /// uploads go on.
     case inactive
     /// Not visible. No GPU work at all: no frame is encoded and no texture upload is committed (E-LIFE-5).
+    /// `HearthHost.HostView` also says it of a macOS window out of sight, where uploads go on.
     case background
 }
 

@@ -198,9 +198,21 @@ public final class FrameLoop {
 
     /// The host's lifecycle. Leaving `.active` stops encoding at once; entering `.background` waits until the last
     /// buffer is scheduled. While it is `.background` no texture upload is committed: loads into `textures` wait,
-    /// pending, and upload when it changes to `.inactive` or `.active` (E-LIFE-5).
+    /// pending, and upload when it changes to `.inactive` or `.active`, or when the loop is invalidated
+    /// (E-LIFE-5). Under `HearthHost.HostView` on macOS, where `.background` is a window out of sight and the GPU
+    /// stays the app's, uploads go on.
     public var lifecycle: Lifecycle = .active {
         didSet { lifecycleChanged() }
+    }
+
+    /// Whether texture uploads wait while `lifecycle` is `.background` (E-LIFE-5). True where the background
+    /// is one the platform forbids GPU work in, which is what a host that sets `lifecycle` from its scene phase
+    /// means by it. A host view whose `.background` only says that nothing is seen sets it to false:
+    /// `HearthHost.HostView` does, for an occluded window. Then no load into `textures` waits for the lifecycle,
+    /// and an upload that loses the GPU throws `gpuFailure`, as in a library without a loop. Frames stop in
+    /// `.background` either way.
+    package var uploadsWaitInBackground = true {
+        didSet { tellUploads() }
     }
 
     /// The user is touching the content (pan, zoom, tap feedback): the interaction rate.
@@ -316,6 +328,9 @@ public final class FrameLoop {
         {
             emit(.warning(warning))
         }
+        // The loop keeps its library's upload gate from here to `invalidate()`, unless a host view says its
+        // background keeps the GPU.
+        tellUploads()
         applyRate()
     }
 
@@ -354,11 +369,14 @@ public final class FrameLoop {
         invalidate()
     }
 
-    /// Stops the link and the observers for good.
+    /// Stops the link and the observers for good, and lets go of the library's upload gate: a load waiting for
+    /// the host's return goes on now, since nobody will tell the library of the return, and from here `textures`
+    /// is a library without a loop (no load waits; an upload that loses the GPU throws `gpuFailure`).
     public func invalidate() {
         link.invalidate()
         systemConditions?.invalidate()
         memoryWarnings?.invalidate()
+        textures.leaveUploads(forGood: true)
     }
 
     /// A memory warning: purge the textures at `level` and tell the host, in any lifecycle state. No frame is
@@ -399,10 +417,20 @@ public final class FrameLoop {
         }
     }
 
+    /// Texture uploads stop for the background only (E-LIFE-5): an inactive app may use the GPU, and a preload
+    /// must not stall behind Control Centre. And only for a background that takes the GPU away: where it does
+    /// not, the loop does not keep the gate at all, so nothing waits there for a return that cures nothing.
+    private func tellUploads() {
+        if uploadsWaitInBackground {
+            textures.setUploads(open: lifecycle != .background)
+        } else {
+            textures.leaveUploads(forGood: false)
+        }
+    }
+
     private func lifecycleChanged() {
-        // Texture uploads stop for the background only (E-LIFE-5): an inactive app may use the GPU, and a
-        // preload must not stall behind Control Centre. Closed before anything else, so no load commits past here.
-        textures.setUploads(open: lifecycle != .background)
+        // Closed before anything else, so no load commits past here.
+        tellUploads()
         if gate.enter(lifecycle), let lastSubmission {
             submitter.waitUntilScheduled(lastSubmission)
             stats.waitsUntilScheduled += 1

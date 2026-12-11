@@ -192,7 +192,7 @@ final class FakePageBackend: PageBackend {
             behaviour.lostUploads -= 1
             return true
         }
-        return lost ? .lostGPU(.notPermitted) : .completed
+        return lost ? .lostGPU(.notPermitted, unrepeated: .gpuFailure("texture upload: lost by the fake")) : .completed
     }
 
     func uploadAndWait(_ container: TextureContainer, to page: any TexturePage) throws(EngineError) {

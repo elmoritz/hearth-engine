@@ -49,8 +49,15 @@ final class RecordingLoop: HostedLoop {
     var calls: [Call] = []
     var onPresented: ((PresentedFrame) -> Void)?
     var lifecycle = Lifecycle.active {
-        didSet { calls.append(.lifecycle(lifecycle)) }
+        didSet {
+            calls.append(.lifecycle(lifecycle))
+            waitedWhenToldLifecycle.append(uploadsWaitInBackground)
+        }
     }
+    /// A loop's default, until a host view says otherwise.
+    var uploadsWaitInBackground = true
+    /// What `uploadsWaitInBackground` was at each write of `lifecycle`.
+    var waitedWhenToldLifecycle: [Bool] = []
 
     var layouts: [Call] { calls.filter { if case .layout = $0 { true } else { false } } }
 
@@ -285,6 +292,58 @@ final class RecordingLoop: HostedLoop {
         // Out of every window: the background again.
         second.contentView = nil
         #expect(loop.lifecycle == .background)
+    }
+
+    @Test func `E-HOST-3 the view's background never closes the uploads, from the first lifecycle it tells`() {
+        // In no window at attach: `.background` is told at once, after the loop heard that uploads go on in it.
+        let loop = RecordingLoop()
+        let view = HostView(frame: NSRect(x: 0, y: 0, width: 300, height: 200))
+        view.attach(hosted: loop)
+        #expect(loop.calls == [.lifecycle(.background)] && loop.waitedWhenToldLifecycle == [false])
+        let window = TestWindow(scale: 1)
+        window.contentView = view
+        window.changeOcclusion(visible: false)
+        window.close()
+        #expect(loop.waitedWhenToldLifecycle == [false, false, false, false] && !loop.uploadsWaitInBackground)
+    }
+
+    @Test func `E-HOST-3 a load begun under an occluded window uploads there, and close leaves no load waiting`() async throws {
+        let window = TestWindow(scale: 1)
+        let rig = LoopRig(layout: false)
+        let textures = rig.loop.textures
+        // A load that waits for the host's return, begun before the view took the loop over.
+        let waits = textures.watchUploadWaits()
+        rig.loop.lifecycle = .background
+        let early = UploadLifecycleTests.start(textures, "early", try TextureLibraryTests.flat(.red), waits)
+        await waits.arrived(1)
+        try #require(UploadLifecycleTests.parked(textures))
+        // Attached: the view's background is not one that takes the GPU away, so that load goes on.
+        window.unoccluded = false
+        _ = hosted(rig.loop, in: window)
+        #expect(rig.loop.lifecycle == .background && !rig.loop.uploadsWaitInBackground)
+        try #require(UploadLifecycleTests.flowing(textures))
+        _ = try await early.value
+        // Occluded: no frame, and a load completes.
+        rig.loop.setNeedsFrame()
+        rig.link.fire()
+        #expect(rig.frames == 0)
+        _ = try await textures.load("a", from: try TextureLibraryTests.flat(.red))
+        #expect(rig.submitter.pages.uploads.count == 2 && textures.info("a") != nil)
+        // Visible and occluded again: the uploads stay open through both.
+        window.changeOcclusion(visible: true)
+        window.changeOcclusion(visible: false)
+        #expect(rig.loop.lifecycle == .background && UploadLifecycleTests.flowing(textures))
+        // Close: the loop is invalidated and its library is one without a loop, whose loads do not wait.
+        window.close()
+        #expect(rig.link.invalidated && rig.loop.lifecycle == .background)
+        try #require(UploadLifecycleTests.flowing(textures) && !textures.uploads.isKept)
+        _ = try await textures.load("b", from: try TextureLibraryTests.flat(.red))
+        #expect(rig.submitter.pages.uploads.count == 3 && textures.info("b") != nil)
+        // The host has the loop back and its lifecycle: nothing closes the dead loop's uploads.
+        rig.loop.uploadsWaitInBackground = true
+        rig.loop.lifecycle = .active
+        rig.loop.lifecycle = .background
+        #expect(UploadLifecycleTests.flowing(textures))
     }
 
     // MARK: E-HOST-4

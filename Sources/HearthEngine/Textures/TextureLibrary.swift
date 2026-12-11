@@ -89,7 +89,8 @@ public final class TextureLibrary: Sendable {
     private let state: OSAllocatedUnfairLock<State>
     /// Told when a load joins one already running, so a test can order itself without sleeping.
     private let onJoin: (@Sendable (TextureID) -> Void)?
-    /// Where loads wait while uploads may not be committed (E-LIFE-5). Open unless `setUploads(open:)` closed it.
+    /// Where loads wait while uploads may not be committed (E-LIFE-5). Open unless its keeper closed it
+    /// (`setUploads(open:)`) or an upload lost the GPU while it had one.
     let uploads: UploadGate
 
     private static let log = Logger(subsystem: "HearthEngine", category: "TextureLibrary")
@@ -114,7 +115,10 @@ public final class TextureLibrary: Sendable {
     ///
     /// In a `FrameLoop`'s library, a load begun while the host is in the background, or whose upload lost the
     /// GPU on the way there, waits and is pending until the host returns, then uploads; it does not fail for
-    /// that, and nothing ends the wait but the return (E-LIFE-5, E-LIFE-6). `replace` and `preload` wait likewise.
+    /// that, and nothing ends the wait but the return or the loop's `invalidate()` (E-LIFE-5, E-LIFE-6).
+    /// `replace` waits likewise, the old page drawing meanwhile, and so does `preload`. In any other library
+    /// (`OffscreenRenderer.textures`; a loop's after `invalidate()`, or under `HearthHost.HostView`) nothing
+    /// waits, and an upload that lost the GPU throws `gpuFailure`.
     @concurrent
     public func load(_ id: TextureID, from source: TextureSource) async throws(EngineError) -> TextureInfo {
         try await run(id, source, kind: .load)
@@ -299,24 +303,35 @@ public final class TextureLibrary: Sendable {
         }
     }
 
-    /// Opens or closes the gate uploads wait at (E-LIFE-5). The frame loop closes it while its host is in the
-    /// background and opens it on every other lifecycle change; nothing else calls it, so a library without a
-    /// loop never waits. Loads waiting at a closed gate are pending and hold their page, no staging buffer. One
+    /// Opens or closes the gate uploads wait at (E-LIFE-5), and makes the caller its keeper. The frame loop is
+    /// the one caller: from its start, closed while its host is in a background that forbids GPU work and open
+    /// otherwise. A library nobody called this on (offscreen, described), or whose keeper left
+    /// (`leaveUploads(forGood:)`), has a gate without a keeper, which never closes. Loads waiting at a closed gate are pending and hold their page, no staging buffer. One
     /// that is unloaded or superseded meanwhile keeps waiting, its page counted in `usage.bytes`, and is dropped
     /// by the registry's token check once the gate opened and its upload ran.
     func setUploads(open: Bool) {
         uploads.set(open: open)
     }
 
+    /// The gate's keeper steps back: every waiting load goes on, and the library is one without a loop, whose
+    /// gate nothing closes, until `setUploads(open:)` is called again or, when `forGood`
+    /// (`FrameLoop.invalidate()`), for ever.
+    func leaveUploads(forGood: Bool) {
+        uploads.leave(forGood: forGood)
+    }
+
     /// Uploads `container` into `page` once uploads may be committed, and again when the upload lost the GPU
     /// (E-LIFE-6): the loss closes the gate for the opening it was committed in, so the repeat waits for the
     /// host's return. A loss reported after the host came back closes nothing and is repeated at once. A
-    /// load attempts at most once per opening of the gate, so nothing spins.
+    /// load attempts at most once per opening of the gate, so nothing spins. On a gate without a keeper nobody
+    /// would end the wait: the loss is thrown, the `gpuFailure` it was before there was a gate.
     private func upload(_ container: TextureContainer, to page: any TexturePage, for id: TextureID) async throws(EngineError) {
         var opening = await uploads.waitUntilOpen()
-        while case .lostGPU(let failure) = try await backend.upload(container, to: page) {
+        while case .lostGPU(let failure, let unrepeated) = try await backend.upload(container, to: page) {
+            guard uploads.revoke(passedAt: opening) else {
+                throw unrepeated
+            }
             TextureLibrary.log.warning("upload of '\(id.name, privacy: .public)' lost the GPU (\(String(describing: failure), privacy: .public)); it is repeated")
-            uploads.revoke(passedAt: opening)
             opening = await uploads.waitUntilOpen()
         }
     }
