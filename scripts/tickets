@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# hearth-engine tickets are GitHub issues in elmoritz/hearth-engine on the IdleVillage board (#18).
+# hearth-engine tickets are GitHub issues in elmoritz/hearth-engine on The-Roundhouse project 2 (https://github.com/orgs/The-Roundhouse/projects/2).
 # HE-NNN is issue #NNN. The one implementation lives in the game repo; this shim points it here,
 # so every command and agent in this repo calls `scripts/tickets` and nothing else.
 #

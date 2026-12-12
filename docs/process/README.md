@@ -1,6 +1,6 @@
 # How the engine gets built
 
-Tickets are GitHub issues in `elmoritz/hearth-engine` on the IdleVillage board (HE-NNN is issue #NNN). A milestone
+Tickets are GitHub issues in `elmoritz/hearth-engine` on The-Roundhouse project 2 (https://github.com/orgs/The-Roundhouse/projects/2; HE-NNN is issue #NNN). A milestone
 is built by `/ticket:auto <M>`: one ticket after another, each implemented, proven by the gate, reviewed and landed
 on `main` without a human in between. The owner decides three things only: which tickets a milestone holds, whether a
 reference image is right, and what the retrospective changes.
