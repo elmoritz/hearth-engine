@@ -40,8 +40,10 @@ TestingBot's API as this script assumes it (from its documentation, not checked 
   A7 a log is an https URL under a key with `log` in its name, in that answer or in GET /tests/<session_id>
 
 Exit codes: 0 the report came back and is written; 1 refused by this script (arguments, credentials, team id, no
-iPad offered, the build, a log without exactly one report for `extract`); 2 TestingBot or the network: a call
-that failed or an answer not as assumed, a run that failed, the poll limit, logs without exactly one report.
+iPad offered, the build or no xcodebuild, a log without exactly one report for `extract`, a saved device list
+for `pick` that is not one); 2 TestingBot or the network: no curl, a call that failed or an answer not as
+assumed, a run that failed, the poll limit, logs without exactly one report or a report holding a credential,
+and an error nobody foresaw.
 """
 import json
 import os
