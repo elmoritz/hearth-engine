@@ -19,6 +19,7 @@ what and when; they point here for the rules, so a rule is written once.
 | `scripts/lint.py` | The catalogue's "a lint fails on ..." rules, with `// lint:allow <rule> - <why>` |
 | `scripts/mutate.py` | Mutation check over the changed lines: would a test notice? When its unmutated run is red it names the tests that failed and the gate keeps the whole output in `<run>/mutation-baseline.log` (E-GATE-2). A mutant whose tests the case limit stopped is a `TIMEOUT`, not a kill; the limit is twice the unmutated run's time; the mutants are taken across the diff, middle first (E-GATE-7) |
 | `scripts/perf.py` | Probes against `docs/perf/baseline.json`: a tripwire on the Mac, not the device budgets |
+| `scripts/device-run` | The device runner on a TestingBot real iPad (HE-158): build, upload, one XCUITest, the report back under `.build/device-runs/`. It reaches the network and reads `~/.testingbot`, so only the owner or the supervisor starts it; no agent and no gate step does, and the gate runs only its `--self-test`, which calls nothing |
 | `scripts/land.sh` | Fast-forwards `main` to an approved branch and pushes it |
 | `scripts/loop-close.sh` | Posts the review, lands, and ships a ticket or leaves it waiting for the owner; a failed ticket write that left the ticket in its end state counts as done |
 | `scripts/references.py` | Reference images to the owner's review gallery and back: what to upload, the rows to write, and the decision step that turns the owner's approval into an approval record. It never talks to the gallery itself |

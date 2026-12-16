@@ -31,7 +31,8 @@ the frame the loop last presented. Since HE-51 the harness reads a consumer's mo
 scene file per frame (D25 consequence 3); the engine reads no trace. Since HE-132 the box sort of the frames on
 screen keeps the frame before in a cache and tests only the boxes that moved (E-SORT-9). Since HE-133 the harness
 plays a converted trace under continuous motion on a frame loop and reports what the loop did against the budgets
-(D25 consequence 4), and an iOS app outside the package, `Apps/DeviceRunner`, hosts that run on a device. Since
+(D25 consequence 4), and an iOS app outside the package, `Apps/DeviceRunner`, hosts that run on a device; since
+HE-158 `scripts/device-run` runs it on a TestingBot real iPad through one XCUITest and brings its report back. Since
 HE-42 a frame may name tile layers as overlays: blended over the ground in list order, a colour and an alpha per
 tile, with the ground's draws untouched. Since HE-15 a frame may hold bars: anchored in the world, sized in view
 points, filled to a fraction by a branch of the sprite shader, in a band over every world sprite and under screen
@@ -97,10 +98,23 @@ target with one source, `App/RunnerApp.swift`, that names the package by a local
 `HearthHarness` and `HearthEngine`, and bundles the pinned trace by reference
 (`Tests/HearthEngineTests/Traces/peak-wave.json`: one copy). It is a host, like a game: a SwiftUI window over a
 `UIView` whose layer is a `CAMetalLayer`, which forwards layout and scene phase, injects the stopwatch and writes
-the report (*Device*, below) to the screen, the console and its Documents folder. Nothing in it decides a number.
-Its shared scheme runs the Release configuration. The gate's `ios` step lists the project and builds that scheme
-for generic iOS, unsigned, after the package; the Mac never runs it, and the clock lint does not read it (its
+the report (*Device*, below) to the screen, its Documents folder and the device log, where it logs
+`DeviceRunReport.consoleLines` through `os.Logger` (one public `notice` per line; no `print`), and then gives its
+status the accessibility identifier `consoleEnd` (`HEARTH-DEVICE-RUN-FAULT` when the run cannot start). Nothing in
+it decides a number. Since HE-158 the project has a second target, `DeviceRunnerUITests`, a UI testing bundle of
+the app with one source, `UITests/RunnerUITests.swift`, and one test: launch the app and wait up to 15 minutes for
+that identifier, failing on the fault. Its shared scheme runs the Release configuration, for Run and for Test. The
+gate's `ios` step lists the project and builds that scheme for testing (`build-for-testing`: the app and the UI
+test) for generic iOS, unsigned, after the package; the Mac never runs it, and the clock lint does not read it (its
 scope is `Sources/` and `Tests/`): its one clock read is held by B-HOST-1's test.
+
+`scripts/device-run` (HE-158, E-BENCH-5..7) runs the runner on a TestingBot real iPad, started by hand and never
+by the gate: it reads `~/.testingbot`, picks an available iPad (9th generation), builds the scheme for testing
+for the device (unsigned for TestingBot to re-sign, or with `--team`), uploads the app as an ipa and the UI test
+runner as a zip, starts the XCUITest, polls, fetches the logs and writes the report it extracts from between the
+console markers, with the log, under `.build/device-runs/<UTC time>/`. Its one network seam is one `curl`
+process per call, with the credentials on its stdin and only for the API's host; every line it prints and every
+file it writes has them masked. Whether a report is evidence stays the report's (`evidence`, E-BENCH-4).
 
 Inside `HearthGrid` (D26, HE-138), every type a `Sendable` value, no stored global, no time and no generator:
 
@@ -1210,10 +1224,12 @@ Inside `HearthHarness`:
   layer, every sheet loaded into the loop's library, attached; what the engine refuses is
   `DeviceRunFault.engine`. `DeviceRunReport` is the result: `encoded()` is `hearth.device-run` version 1
   (`docs/schema/device-run.md`) through the engine's `SceneJSON`, canonical, with no date; `lines` the same for
-  a person. `DeviceIdentity` is `hw.machine`, the GPU's name and the system's version; `isFloor` is true for
+  a person; `consoleLines` (HE-158, E-BENCH-5) the console form: `consoleBegin`, every line of `encoded()` behind
+  `consoleTag`, `consoleEnd`, which `scripts/device-run extract` turns back into `encoded()` from any log. `DeviceIdentity` is `hw.machine`, the GPU's name and the system's version; `isFloor` is true for
   `iPad12,1` and `iPad12,2` only, and `evidence` only for a finished run on the floor, so a report from a Mac,
   the Simulator or another iPad is never the measurement. **Not built:** GPU time per frame (the loop hands out
-  no command-buffer times; #13), a reader of the report, any scene but a mover trace, and a run on the Mac.
+  no command-buffer times; #13), a reader of the report in the package (`scripts/device-run` reads one only to
+  print its device, `evidence` and checks), any scene but a mover trace, and a run on the Mac.
 - **`Footprint`**: the process's `phys_footprint` (`current()`), and `reading()`, a `FootprintReading` of it with
   the graphics ledger (`ledger_tag_graphics_footprint`) and `ledger_purgeable_nonvolatile` from the same
   `task_info(TASK_VM_INFO)` call (E-HAR-6, HE-84); `reading(from:)` is the mapping of a filled `task_vm_info`.
@@ -1509,7 +1525,8 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   `Stopwatch`, `playback`, `measurements`, `onFinished`, `loop`, `sortPass()`, `attach(to:)`,
   `layoutChanged(size:scale:)`, `stop()`, `report(name:device:)`), `PeakWavePlayback` with `Position` and
   `PlaybackView`, `MoverLooks` and `MoverSheet`, `SampleSummary`, `BudgetCheck`, `DeviceBudgets`,
-  `RunMeasurements`, `DeviceRunReport` with `Scene`, `DeviceIdentity`, `DeviceRunFault`.
+  `RunMeasurements`, `DeviceRunReport` with `Scene` (and since HE-158 `consoleLines`, `consoleBegin`,
+  `consoleTag`, `consoleEnd`), `DeviceIdentity`, `DeviceRunFault`.
 - The oracle tier (HE-35): `OracleTier` (`vendor(export:tier:views:)`, `container(_:)`, `reference(_:pages:)`,
   `stampFile`, `listingFile`, `indexFile`) with `Vendored`; `OracleSources` (`init(data:)`) with `Container`,
   `Part` and `Reference`; `OracleFault`, carried by `HarnessError.oracle`; `ForeignPNG.decode`.

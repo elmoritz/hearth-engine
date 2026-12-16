@@ -624,17 +624,20 @@ import Testing
         #expect(project.contains("isa = XCLocalSwiftPackageReference;\n\t\t\trelativePath = ../..;"))
         #expect(RunnerProject.values(of: "productName", in: project, section: "XCSwiftPackageProductDependency") == ["HearthHarness", "HearthEngine"])
         #expect(RunnerProject.count("isa = XCRemoteSwiftPackageReference", in: project) == 0)
-        // One source and one resource, the trace where the tests pin it: a reference, not a copy.
+        // One source of the app and one of its UI test (HE-158), and one resource, the trace where the tests pin
+        // it: a reference, not a copy.
         let references = RunnerProject.references(in: project)
-        #expect(references.map(\.path) == ["App/RunnerApp.swift", "../../Tests/HearthEngineTests/Traces/peak-wave.json"])
-        #expect(RunnerProject.count("in Sources */ = {isa = PBXBuildFile;", in: project) == 1)
+        #expect(references.map(\.path) == ["App/RunnerApp.swift", "../../Tests/HearthEngineTests/Traces/peak-wave.json", "UITests/RunnerUITests.swift"])
+        #expect(RunnerProject.count("in Sources */ = {isa = PBXBuildFile;", in: project) == 2)
         #expect(RunnerProject.count("RunnerApp.swift in Sources */ = {isa = PBXBuildFile;", in: project) == 1)
+        #expect(RunnerProject.count("RunnerUITests.swift in Sources */ = {isa = PBXBuildFile;", in: project) == 1)
         #expect(RunnerProject.count("in Resources */ = {isa = PBXBuildFile;", in: project) == 1)
         #expect(RunnerProject.count("peak-wave.json in Resources */ = {isa = PBXBuildFile;", in: project) == 1)
         let trace = RunnerProject.resolved(references[1].path)
         #expect(trace.path == Repo.root.appendingPathComponent("Tests/HearthEngineTests/Traces/peak-wave.json").standardizedFileURL.path)
-        // Swift 6 in both configurations, on the package's own iOS floor, as an application.
-        #expect(RunnerProject.count("SWIFT_VERSION = 6.0;", in: project) == 2)
+        // Swift 6 in both configurations of both targets, on the package's own iOS floor (set once for the
+        // project), the app as an application.
+        #expect(RunnerProject.count("SWIFT_VERSION = 6.0;", in: project) == 4)
         #expect(RunnerProject.count("IPHONEOS_DEPLOYMENT_TARGET = 26.4;", in: project) == 2)
         #expect(try Repo.read("Package.swift").contains(".iOS(\"26.4\")"))
         #expect(project.contains("productType = \"com.apple.product-type.application\";"))
@@ -655,23 +658,26 @@ import Testing
         #expect(package.lowerBound < runner.lowerBound)
         #expect(step[runner.upperBound...].contains("if not runner_listed(code, out):"))
         #expect(step[runner.upperBound...].contains("code, out = sh(build, r.log(\"ios\"), timeout=3600)"))
+        // That build is for testing: the app and its UI test target (HE-158).
+        #expect(gate.contains("[\"xcodebuild\", \"build-for-testing\", \"-project\", project, \"-scheme\", RUNNER_SCHEME,"))
         #expect(gate.contains("STEPS_FULL = [\"lint\", \"selftest\", \"build\", \"test\", \"trace\", \"receipt\", \"validation\", \"repeat\", \"tsan\", \"ios\","))
     }
 
     @Test func `B-HOST-1 every file the runner's project names exists`() throws {
         let project = try Repo.read(RunnerProject.file)
         let references = RunnerProject.references(in: project)
-        #expect(references.count == 2)
+        #expect(references.count == 3)
         for reference in references {
             #expect(FileManager.default.fileExists(atPath: RunnerProject.resolved(reference.path).path), "\(reference.path)")
-            // Both are found from the project's own folder, whatever the group they are listed in.
+            // Each is found from the project's own folder, whatever the group it is listed in.
             #expect(["\"<group>\"", "SOURCE_ROOT"].contains(reference.tree), "\(reference.path)")
         }
-        // The one file reference that is no file of the checkout is the product.
-        #expect(RunnerProject.count("isa = PBXFileReference;", in: project) == 3)
+        // The two file references that are no file of the checkout are the products: the app and the UI test.
+        #expect(RunnerProject.count("isa = PBXFileReference;", in: project) == 5)
         #expect(RunnerProject.count("path = DeviceRunner.app; sourceTree = BUILT_PRODUCTS_DIR;", in: project) == 1)
-        // And the shell has no source the project does not build.
-        #expect(RunnerProject.sources() == ["App/RunnerApp.swift"])
+        #expect(RunnerProject.count("path = DeviceRunnerUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR;", in: project) == 1)
+        // And the runner has no source the project does not build: the shell's and the UI test's.
+        #expect(RunnerProject.sources() == ["App/RunnerApp.swift", "UITests/RunnerUITests.swift"])
         // A path that is not there is seen: the check is of the file, not of the text.
         #expect(!FileManager.default.fileExists(atPath: RunnerProject.resolved("App/Absent.swift").path))
     }
@@ -696,6 +702,41 @@ import Testing
         for path in Repo.sourceFiles() where path.hasPrefix("Sources/") && path.hasSuffix(".swift") {
             #expect(try !Repo.read(path).contains(marker), "\(path)")
         }
+    }
+
+    @Test func `B-HOST-1 the UI test target tests the app in Release`() throws {
+        let project = try Repo.read(RunnerProject.file)
+        // A UI testing bundle of the app, built after it.
+        #expect(RunnerProject.count("productType = \"com.apple.product-type.bundle.ui-testing\";", in: project) == 1)
+        #expect(project.contains("DC0000000000000000000002 /* DeviceRunnerUITests */ = {\n\t\t\tisa = PBXNativeTarget;"))
+        #expect(RunnerProject.count("TEST_TARGET_NAME = DeviceRunner;", in: project) == 2)
+        #expect(RunnerProject.values(of: "remoteGlobalIDString", in: project, section: "PBXContainerItemProxy") == ["DC0000000000000000000001"])
+        #expect(RunnerProject.values(of: "target", in: project, section: "PBXTargetDependency") == ["DC0000000000000000000001 /* DeviceRunner */"])
+        // It takes no package product: it launches the app and reads its screen, nothing more.
+        #expect(RunnerProject.count("packageProductDependencies", in: project) == 1)
+        // The scheme builds it for testing and its Test action runs it in Release: what is measured is what ships.
+        let scheme = try Repo.read(RunnerProject.folder + "/DeviceRunner.xcodeproj/xcshareddata/xcschemes/DeviceRunner.xcscheme")
+        #expect(scheme.contains("<TestAction\n      buildConfiguration = \"Release\""))
+        #expect(RunnerProject.count("BlueprintIdentifier = \"DC0000000000000000000002\"", in: scheme) == 2)
+        #expect(RunnerProject.count("<TestableReference", in: scheme) == 1)
+        #expect(RunnerProject.count("buildForTesting = \"YES\"", in: scheme) == 2)
+        // One test, which launches the app and waits.
+        let test = try Repo.read(RunnerProject.folder + "/UITests/RunnerUITests.swift")
+        #expect(RunnerProject.count("func test", in: test) == 1)
+        #expect(test.contains("app.launch()"))
+        #expect(test.contains("waitForExistence(timeout: Self.limit)"))
+        #expect(test.contains("static let limit: TimeInterval = 15 * 60\n"))
+    }
+
+    @Test func `B-HOST-1 nothing in the gate reaches the network`() throws {
+        // The gate's one way to the device-run script is the selftest step's --self-test, which calls nothing
+        // (E-BENCH-7); it names no tool, host or file a network call or its credentials would need.
+        let gate = try Repo.read("scripts/gate").lowercased()
+        for word in ["curl", "http", "testingbot", "urllib", "socket", "device-run", "wget", "nscurl"] {
+            #expect(!gate.contains(word), "\(word)")
+        }
+        // The check would see one.
+        #expect(("x = sh([\"curl\", url])").lowercased().contains("curl"))
     }
 }
 

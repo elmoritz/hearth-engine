@@ -11,12 +11,25 @@
 		DA0000000000000000000002 /* peak-wave.json in Resources */ = {isa = PBXBuildFile; fileRef = DF0000000000000000000002 /* peak-wave.json */; };
 		DA0000000000000000000003 /* HearthHarness in Frameworks */ = {isa = PBXBuildFile; productRef = DD0000000000000000000001 /* HearthHarness */; };
 		DA0000000000000000000004 /* HearthEngine in Frameworks */ = {isa = PBXBuildFile; productRef = DD0000000000000000000002 /* HearthEngine */; };
+		DA0000000000000000000005 /* RunnerUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF0000000000000000000004 /* RunnerUITests.swift */; };
 /* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		D50000000000000000000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = D90000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = DC0000000000000000000001;
+			remoteInfo = DeviceRunner;
+		};
+/* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
 		DF0000000000000000000001 /* RunnerApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RunnerApp.swift; path = App/RunnerApp.swift; sourceTree = "<group>"; };
 		DF0000000000000000000002 /* peak-wave.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = "peak-wave.json"; path = "../../Tests/HearthEngineTests/Traces/peak-wave.json"; sourceTree = SOURCE_ROOT; };
 		DF0000000000000000000003 /* DeviceRunner.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = DeviceRunner.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		DF0000000000000000000004 /* RunnerUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RunnerUITests.swift; path = UITests/RunnerUITests.swift; sourceTree = "<group>"; };
+		DF0000000000000000000005 /* DeviceRunnerUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = DeviceRunnerUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -29,6 +42,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		DB0000000000000000000004 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -37,6 +57,7 @@
 			children = (
 				DF0000000000000000000001 /* RunnerApp.swift */,
 				DF0000000000000000000002 /* peak-wave.json */,
+				DF0000000000000000000004 /* RunnerUITests.swift */,
 				DE0000000000000000000002 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -45,6 +66,7 @@
 			isa = PBXGroup;
 			children = (
 				DF0000000000000000000003 /* DeviceRunner.app */,
+				DF0000000000000000000005 /* DeviceRunnerUITests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -73,6 +95,24 @@
 			productReference = DF0000000000000000000003 /* DeviceRunner.app */;
 			productType = "com.apple.product-type.application";
 		};
+		DC0000000000000000000002 /* DeviceRunnerUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = D80000000000000000000003 /* Build configuration list for PBXNativeTarget "DeviceRunnerUITests" */;
+			buildPhases = (
+				DB0000000000000000000005 /* Sources */,
+				DB0000000000000000000004 /* Frameworks */,
+				DB0000000000000000000006 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				D40000000000000000000001 /* PBXTargetDependency */,
+			);
+			name = DeviceRunnerUITests;
+			productName = DeviceRunnerUITests;
+			productReference = DF0000000000000000000005 /* DeviceRunnerUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -82,6 +122,11 @@
 				BuildIndependentTargetsInParallel = 1;
 				LastSwiftUpdateCheck = 2600;
 				LastUpgradeCheck = 2600;
+				TargetAttributes = {
+					DC0000000000000000000002 = {
+						TestTargetID = DC0000000000000000000001;
+					};
+				};
 			};
 			buildConfigurationList = D80000000000000000000001 /* Build configuration list for PBXProject "DeviceRunner" */;
 			compatibilityVersion = "Xcode 15.0";
@@ -100,6 +145,7 @@
 			projectRoot = "";
 			targets = (
 				DC0000000000000000000001 /* DeviceRunner */,
+				DC0000000000000000000002 /* DeviceRunnerUITests */,
 			);
 		};
 /* End PBXProject section */
@@ -110,6 +156,13 @@
 			buildActionMask = 2147483647;
 			files = (
 				DA0000000000000000000002 /* peak-wave.json in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		DB0000000000000000000006 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -124,7 +177,23 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		DB0000000000000000000005 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				DA0000000000000000000005 /* RunnerUITests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		D40000000000000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = DC0000000000000000000001 /* DeviceRunner */;
+			targetProxy = D50000000000000000000001 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		D60000000000000000000001 /* Debug */ = {
@@ -215,6 +284,42 @@
 			};
 			name = Release;
 		};
+		D60000000000000000000005 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.hearth.DeviceRunnerUITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = DeviceRunner;
+			};
+			name = Debug;
+		};
+		D60000000000000000000006 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.hearth.DeviceRunnerUITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = DeviceRunner;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -232,6 +337,15 @@
 			buildConfigurations = (
 				D60000000000000000000003 /* Debug */,
 				D60000000000000000000004 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		D80000000000000000000003 /* Build configuration list for PBXNativeTarget "DeviceRunnerUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				D60000000000000000000005 /* Debug */,
+				D60000000000000000000006 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

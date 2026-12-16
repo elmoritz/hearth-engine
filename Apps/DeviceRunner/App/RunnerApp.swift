@@ -4,11 +4,14 @@ import Metal
 import QuartzCore
 import SwiftUI
 import UIKit
+import os
 
 // The device runner's shell (HE-133, B-HOST-1): a window with one Metal layer, the pinned peak-wave trace from the
 // bundle, and `DeviceRun` from HearthHarness, which decides every number. The shell hosts: it forwards layout and
 // scene phase, injects the stopwatch and writes the report. It is built by the gate's `ios` step and tested by
-// nothing else; whatever can be wrong in a way a test would catch belongs in HearthHarness.
+// nothing else; whatever can be wrong in a way a test would catch belongs in HearthHarness. The report goes to the
+// device log between its console markers, and the status's identifier tells the UI test the run has ended
+// (HE-158, E-BENCH-5).
 
 @main
 struct DeviceRunnerApp: App {
@@ -21,6 +24,7 @@ struct DeviceRunnerApp: App {
                 MetalSurface(model: model)
                     .ignoresSafeArea()
                 Text(model.status)
+                    .accessibilityIdentifier(model.identifier)
                     .font(.system(.footnote, design: .monospaced))
                     .foregroundStyle(.white)
                     .padding(8)
@@ -39,8 +43,14 @@ struct DeviceRunnerApp: App {
 final class RunnerModel: ObservableObject {
     /// The name of the bundled trace and of the scene in the report.
     static let scene = "peak-wave"
+    /// The status's identifier when the run cannot start: the UI test stops waiting and fails with the status.
+    static let faultIdentifier = "HEARTH-DEVICE-RUN-FAULT"
 
     @Published var status = "starting"
+    /// The status's accessibility identifier: `status` while the run starts and measures, then the end marker or
+    /// the fault, which is what the UI test waits for.
+    @Published var identifier = "status"
+    private let log = Logger(subsystem: "dev.hearth.DeviceRunner", category: "report")
     private var run: DeviceRun?
     private var started = false
     private var gpu = ""
@@ -59,6 +69,7 @@ final class RunnerModel: ObservableObject {
     private func begin(on layer: CAMetalLayer) async {
         guard let url = Bundle.main.url(forResource: Self.scene, withExtension: "json") else {
             status = "the trace is not in the bundle"
+            identifier = Self.faultIdentifier
             return
         }
         let device = MTLCreateSystemDefaultDevice()
@@ -81,10 +92,13 @@ final class RunnerModel: ObservableObject {
             status = "measuring \(Int(run.configuration.displaySeconds)) s: do not touch the screen"
         } catch let fault as DeviceRunFault {
             status = fault.message
+            identifier = Self.faultIdentifier
         } catch let fault as MoverTraceFault {
             status = fault.message
+            identifier = Self.faultIdentifier
         } catch {
             status = "\(error)"
+            identifier = Self.faultIdentifier
         }
     }
 
@@ -102,14 +116,17 @@ final class RunnerModel: ObservableObject {
         }
     }
 
-    /// The run reached its duration: the report goes to the console, to Documents and to the screen.
+    /// The run reached its duration: the report goes to the device log between its markers, one message per line,
+    /// to Documents and to the screen, and then the status names the end marker.
     private func finished() {
         guard let run else { return }
         UIApplication.shared.isIdleTimerDisabled = false
         let report = run.report(name: Self.scene, device: DeviceIdentity.current(gpu: gpu))
         let data = report.encoded()
         var lines = report.lines
-        print(String(decoding: data, as: UTF8.self))
+        for line in report.consoleLines {
+            log.notice("\(line, privacy: .public)")
+        }
         if let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
             let file = folder.appendingPathComponent("device-run.json")
             do {
@@ -120,6 +137,7 @@ final class RunnerModel: ObservableObject {
             }
         }
         status = lines.joined(separator: "\n")
+        identifier = DeviceRunReport.consoleEnd
     }
 }
 
