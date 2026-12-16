@@ -182,6 +182,15 @@ import Testing
             ("a session id that is no id",
              Array(good[0...2]) + [.init("GET", api + "/app-automate/xcuitest/4242", 200, "{\"completed\": true, \"runs\": [{\"session_id\": \"a/b\"}]}")],
              "device-run: status: a session id that is no id\n", false),
+            ("the session refused",
+             Array(good[0...2]) + [
+                 .init("GET", api + "/app-automate/xcuitest/4242", 200, "{\"completed\": true, \"runs\": [{\"session_id\": \"ab_12-c\"}]}"),
+                 .init("GET", api + "/tests/ab_12-c", 404, "{\"message\": \"no such test\"}"),
+             ],
+             "device-run: session: TestingBot answered 404: no such test\n", false),
+            ("a report that holds the secret",
+             Array(good[0...4]) + [.init("GET", logURL, 200, deviceLog(report(DeviceIdentity(model: "iPad12,1", gpu: "Apple A13 GPU", system: "Version " + secret))))],
+             "device-run: logs: the report holds the key or the secret, so it is not written\n", true),
             ("a device list that is no list", [.init("GET", api + "/devices", 200, "{\"devices\": []}")],
              "device-run: devices: TestingBot's answer is not a list of devices\n", false),
             ("curl fails", [.init("GET", api + "/devices", 200, "", curlExit: 6)], "device-run: devices: curl exit 6: stand-in: could not resolve\n", false),
@@ -208,6 +217,8 @@ import Testing
         #expect(folders.count == (failure.written ? 1 : 0), "\(failure.name)")
         for folder in folders {
             #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["console.log"], "\(failure.name)")
+            let console = try String(contentsOf: folder.appendingPathComponent("console.log"), encoding: .utf8)
+            #expect(!console.contains(Self.secret) && !console.contains(Self.key), "\(failure.name)")
         }
         #expect(!(result.output + result.error).contains(Self.secret) && !(result.output + result.error).contains(Self.key))
     }
@@ -244,6 +255,105 @@ import Testing
         #expect(try standIn.calls().map(\.tool) == ["curl", "xcodebuild"])
     }
 
+    @Test func `E-BENCH-7 a run TestingBot marks failed whose log holds a report writes it and still ends with exit 2`() throws {
+        let standIn = try DeviceRunStandIn("failed-with-report")
+        defer { standIn.remove() }
+        let report = Self.report()
+        let log = Self.deviceLog(report)
+        let good = Self.answers(log: log)
+        let answers = Array(good[0...2]) + [
+            .init(
+                "GET", Self.api + "/app-automate/xcuitest/4242", 200,
+                "{\"completed\": true, \"success\": false, \"runs\": [{\"status\": \"FAILED\", \"logs\": {\"device\": \"\(Self.logURL)\"}}]}"),
+            .init("GET", Self.logURL, 200, log),
+        ]
+        try standIn.credentials(Self.key + ":" + Self.secret)
+        try standIn.answer(answers)
+
+        let result = try standIn.run(["run"])
+
+        #expect(result.code == 2)
+        #expect(result.error == "device-run: status: TestingBot marks the XCUITest failed (a report came back)\n")
+        #expect(try standIn.calls().map(\.tool) == ["curl", "xcodebuild", "curl", "curl", "curl", "curl"])
+        #expect(try standIn.calls().filter { $0.tool == "curl" }.map(\.url) == answers.map(\.url))
+        let folder = try #require(try standIn.runFolders().first)
+        #expect(try standIn.runFolders().count == 1)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == ["console.log", "device-run.json"])
+        #expect(try Data(contentsOf: folder.appendingPathComponent("device-run.json")) == report.encoded())
+        // A failed run prints no summary of its report: the report is the file's.
+        #expect(!result.output.contains("report:") && !result.output.contains("evidence:"))
+    }
+
+    @Test func `E-BENCH-7 no curl on PATH ends with exit 2 before anything is built`() throws {
+        let standIn = try DeviceRunStandIn("no-curl")
+        defer { standIn.remove() }
+        try standIn.credentials(Self.key + ":" + Self.secret)
+        try standIn.without("curl")
+
+        let result = try standIn.run(["run"])
+
+        #expect(result.code == 2)
+        #expect(result.output == "")
+        #expect(result.error == "device-run: devices: curl not found\n")
+        #expect(try standIn.calls().isEmpty)
+        #expect(try standIn.runFolders().isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: standIn.derived.path))
+    }
+
+    @Test func `E-BENCH-7 no xcodebuild on PATH ends with exit 1 and nothing is uploaded`() throws {
+        let standIn = try DeviceRunStandIn("no-xcodebuild")
+        defer { standIn.remove() }
+        try standIn.credentials(Self.key + ":" + Self.secret)
+        try standIn.answer([.init("GET", Self.api + "/devices", 200, Self.devices)])
+        try standIn.without("xcodebuild")
+
+        let result = try standIn.run(["run"])
+
+        #expect(result.code == 1)
+        #expect(result.output == "device: iPad (9th generation), iOS 17.4, iPad12,2 (the floor iPad)\n")
+        #expect(result.error == "device-run: build: xcodebuild not found on PATH\n")
+        #expect(try standIn.calls().map(\.tool) == ["curl"])
+        #expect(try standIn.runFolders().isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: standIn.derived.path).isEmpty)
+    }
+
+    @Test func `E-BENCH-7 an error nobody foresaw ends with exit 2 and shows no key or secret`() throws {
+        let standIn = try DeviceRunStandIn("unforeseen")
+        defer { standIn.remove() }
+        // A report the markers and the format accept whose device is a string: the summary cannot read it.
+        let body = "{\"device\": \"iPad\", \"format\": \"hearth.device-run\", \"version\": 1}"
+        let log = "HEARTH-DEVICE-RUN-BEGIN\nHEARTH-DEVICE-RUN| \(body)\nHEARTH-DEVICE-RUN-END\n"
+        let answers = Self.answers(log: log)
+        try standIn.credentials(Self.key + ":" + Self.secret)
+        try standIn.answer(answers)
+
+        let result = try standIn.run(["run"])
+
+        #expect(result.code == 2)
+        #expect(result.error == "device-run: unexpected AttributeError: 'str' object has no attribute 'get'\n")
+        #expect(try standIn.calls().filter { $0.tool == "curl" }.map(\.url) == answers.map(\.url))
+        let folder = try #require(try standIn.runFolders().first)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == ["console.log", "device-run.json"])
+        #expect(try Data(contentsOf: folder.appendingPathComponent("device-run.json")) == Data((body + "\n").utf8))
+        let said = result.output + result.error
+        #expect(!said.contains(Self.key) && !said.contains(Self.secret))
+    }
+
+    @Test func `E-BENCH-7 a saved device list that is no list of devices is refused with exit 1`() throws {
+        let standIn = try DeviceRunStandIn("pick-no-list")
+        defer { standIn.remove() }
+        let object = try standIn.file("object.json", "{\"devices\": []}")
+        let numbers = try standIn.file("numbers.json", "[1]")
+
+        let fromObject = try standIn.run(["pick", object])
+        let fromNumbers = try standIn.run(["pick", numbers])
+
+        #expect(fromObject.code == 1 && fromObject.error == "device-run: \(object) is not a list of devices\n")
+        #expect(fromNumbers.code == 1 && fromNumbers.error == "device-run: \(numbers) is not a list of devices\n")
+        #expect(fromObject.output == "" && fromNumbers.output == "")
+        #expect(try standIn.calls().isEmpty)
+    }
+
     @Test(arguments: ["", "ABCDE1234", "ABCDE123456", "abcde12345", "ABCDE-1234", "ABCDE 1234"])
     func `E-BENCH-7 a team id that is not ten letters or digits is refused`(team: String) throws {
         let standIn = try DeviceRunStandIn("team-" + DeviceRunStandIn.spelled(team))
@@ -271,6 +381,35 @@ import Testing
         let build = try #require(try standIn.calls().first { $0.tool == "xcodebuild" })
         #expect(Array(build.args.suffix(3)) == ["-allowProvisioningUpdates", "DEVELOPMENT_TEAM=ABCDE12345", "CODE_SIGN_STYLE=Automatic"])
         #expect(!build.args.contains("CODE_SIGNING_ALLOWED=NO"))
+    }
+
+    @Test func `E-BENCH-7 a log named by the session's test answer is fetched and named by where it was found`() throws {
+        let standIn = try DeviceRunStandIn("session")
+        defer { standIn.remove() }
+        let report = Self.report()
+        let log = Self.deviceLog(report)
+        let good = Self.answers(log: log)
+        let answers = Array(good[0...3]) + [
+            .init(
+                "GET", Self.api + "/app-automate/xcuitest/4242", 200,
+                "{\"completed\": true, \"success\": true, \"runs\": [{\"status\": \"DONE\", \"success\": 1, \"session_id\": \"ab_12-c\"}]}"),
+            .init("GET", Self.api + "/tests/ab_12-c", 200, "{\"session_id\": \"ab_12-c\", \"logs\": {\"device\": \"\(Self.logURL)\"}}"),
+            .init("GET", Self.logURL, 200, log),
+        ]
+        try standIn.credentials(Self.key + ":" + Self.secret)
+        try standIn.answer(answers)
+
+        let result = try standIn.run(["run"])
+
+        #expect(result.code == 0, "\(result.error)")
+        let curls = try standIn.calls().filter { $0.tool == "curl" }
+        #expect(curls.map(\.url) == answers.map(\.url))
+        // The session's answer is the API's and carries the credentials; the log's URL is not and does not.
+        #expect(curls[5].stdin == "user = \"\(Self.key):\(Self.secret)\"\n")
+        #expect(curls[6].stdin == "")
+        let folder = try #require(try standIn.runFolders().first)
+        #expect(try String(contentsOf: folder.appendingPathComponent("console.log"), encoding: .utf8) == "==== tests[0].logs.device\n" + log + "\n")
+        #expect(try Data(contentsOf: folder.appendingPathComponent("device-run.json")) == report.encoded())
     }
 
     @Test func `E-BENCH-7 a busy floor iPad a simulator and an iPad Pro 12.9 are not picked`() throws {
@@ -328,8 +467,8 @@ import Testing
         #expect(result.code == 0, "\(result.output)")
         #expect(!result.output.contains("FAIL"))
         #expect(counts.count == 2 && counts.first == counts.last)
-        // 21 checks as built (HE-158), the seeded properties among them.
-        #expect((counts.first ?? 0) >= 21)
+        // 24 checks as built (HE-158), the seeded properties among them.
+        #expect((counts.first ?? 0) >= 24)
         #expect(try standIn.calls().isEmpty)
         let script = try Repo.read("scripts/device-run")
         for property in ["(1000 seeded logs)", "(1000 seeded cuts)", "(1000 seeded shuffles)", "(1000 seeded texts)"] {
@@ -407,6 +546,22 @@ import Testing
         #expect(result.code == 1)
         #expect(result.error == "device-run: ~/.testingbot has mode 0\(octal); it must be 600 (chmod 600 ~/.testingbot)\n")
         #expect(try standIn.calls().isEmpty)
+    }
+
+    @Test(arguments: [0o000, 0o200])
+    func `E-BENCH-6 a credentials file that cannot be read is refused as unreadable and not as malformed`(mode: Int) throws {
+        let standIn = try DeviceRunStandIn("credentials-unreadable-\(String(mode, radix: 8))")
+        defer { standIn.remove() }
+        try standIn.credentials(Self.key + ":" + Self.secret, mode: mode)
+        try standIn.answer(Self.answers(log: ""))
+
+        let result = try standIn.run(["run"])
+
+        #expect(result.code == 1)
+        #expect(result.output == "")
+        #expect(result.error == "device-run: ~/.testingbot cannot be read (mode \(String(format: "%04o", mode))): chmod 600 ~/.testingbot\n")
+        #expect(try standIn.calls().isEmpty)
+        #expect(try standIn.runFolders().isEmpty)
     }
 
     @Test(arguments: ["", "\n", "qqqq", ":qqqq", "qqqq:", "qqqq:qqqq:qqqq", "qqqq:qqqq\nqqqq", "qqqq :qqqq", "qqqq:qq\"qq", "qqqq:qqqq\r\n", "qqqq:qq\u{E9}qq"])
@@ -609,6 +764,32 @@ struct DeviceRunStandIn {
         try json.write(to: bin.appendingPathComponent("build.json"))
     }
 
+    /// Takes the stand-in `tool` away and leaves `bin` alone on `PATH`, with a `python3` there that runs this
+    /// Mac's by its absolute path: a run that finds no `curl` or no `xcodebuild` anywhere.
+    func without(_ tool: String) throws {
+        try FileManager.default.removeItem(at: bin.appendingPathComponent(tool))
+        let python = try Self.interpreter()
+        let wrapper = bin.appendingPathComponent("python3")
+        try "#!/bin/sh\nexec '\(python)' \"$@\"\n".write(to: wrapper, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: wrapper.path)
+        try "".write(to: bin.appendingPathComponent("alone"), atomically: true, encoding: .utf8)
+    }
+
+    /// The absolute path of the `python3` on this process's `PATH`, as it names itself.
+    static func interpreter() throws -> String {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = ["python3", "-I", "-c", "import sys; print(sys.executable)"]
+        let output = Pipe()
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = output
+        try process.run()
+        let said = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        let path = String(decoding: said, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return try #require(path.hasPrefix("/") ? path : nil, "python3 names no absolute path: \(path)")
+    }
+
     func file(_ name: String, _ text: String) throws -> String {
         let file = url.appendingPathComponent(name)
         try text.write(to: file, atomically: true, encoding: .utf8)
@@ -628,7 +809,8 @@ struct DeviceRunStandIn {
         process.currentDirectoryURL = Repo.root
         var environment = ProcessInfo.processInfo.environment
         environment["HOME"] = home.path
-        environment["PATH"] = bin.path + ":" + (environment["PATH"] ?? "/usr/bin:/bin")
+        let alone = FileManager.default.fileExists(atPath: bin.appendingPathComponent("alone").path)
+        environment["PATH"] = alone ? bin.path : bin.path + ":" + (environment["PATH"] ?? "/usr/bin:/bin")
         environment["LLVM_PROFILE_FILE"] = nil
         process.environment = environment
         let output = Pipe()

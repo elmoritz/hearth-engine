@@ -114,8 +114,12 @@ def read_credentials(home):
         raise Refusal(1, "%s has mode %04o; it must be 600 (chmod 600 %s)" % (CREDENTIALS, mode & 0o777, CREDENTIALS))
     try:
         with open(path, "rb") as f:
-            text = f.read().decode("ascii")
-    except (OSError, UnicodeDecodeError):
+            data = f.read()
+    except OSError:
+        raise Refusal(1, "%s cannot be read (mode %04o): chmod 600 %s" % (CREDENTIALS, mode & 0o777, CREDENTIALS))
+    try:
+        text = data.decode("ascii")
+    except UnicodeDecodeError:
         raise Refusal(1, "%s is not one line KEY:SECRET (letters, digits, '.', '_' or '-' on each side)" % CREDENTIALS)
     return parse_credentials(text)
 
@@ -297,9 +301,9 @@ def build(root, derived, team):
     command = build_command(root, derived, team)
     try:
         done = subprocess.run(command, capture_output=True, text=True, cwd=root)
-        code, out = done.returncode, done.stdout + done.stderr
     except FileNotFoundError:
-        code, out = 127, "xcodebuild not found"
+        raise Refusal(1, "build: xcodebuild not found on PATH")
+    code, out = done.returncode, done.stdout + done.stderr
     with open(os.path.join(derived, "build.log"), "w", encoding="utf-8") as f:
         f.write(redact(out, SECRETS))
     if code != 0:
@@ -359,7 +363,8 @@ def answer(credentials, step, method, url, fields=(), files=(), decode=True):
         said = ""
         try:
             value = json.loads(data.decode("utf-8"))
-            said = ": " + str(value.get("error") or value.get("message") or "")[:200] if isinstance(value, dict) else ""
+            named = (value.get("error") or value.get("message")) if isinstance(value, dict) else None
+            said = ": " + str(named)[:200] if named else ""
         except (ValueError, UnicodeDecodeError):
             pass
         raise Refusal(2, "%s: TestingBot answered %d%s" % (step, status, said))
@@ -476,8 +481,10 @@ def run(options, sleep=time.sleep):
     logs = []
     for where, url in found:
         data = answer(credentials, "log %s" % where, "GET", url, decode=False)
-        logs.append((where, redact(data.decode("utf-8", errors="replace"), SECRETS)))
+        logs.append((where, data.decode("utf-8", errors="replace")))
     folder = stamp_folder(options.runs)
+    # `write` masks the credentials in the console log; the report is taken from the logs as they came, so that
+    # a mask never changes its bytes, and one that holds a credential is not written at all.
     write(os.path.join(folder, "console.log"), "".join("==== %s\n%s\n" % (where, text) for where, text in logs))
     say("written: %s" % (os.path.relpath(folder, ROOT) if folder.startswith(ROOT + os.sep) else folder))
     report = None
@@ -486,6 +493,8 @@ def run(options, sleep=time.sleep):
     except NoReport as fault:
         if state == "passed":
             raise Refusal(2, "logs: %s" % fault)
+    if report is not None and redact(report.decode("utf-8"), SECRETS) != report.decode("utf-8"):
+        raise Refusal(2, "logs: the report holds the key or the secret, so it is not written")
     if report is not None:
         with open(os.path.join(folder, "device-run.json"), "wb") as f:
             f.write(report)
@@ -577,6 +586,8 @@ def main(arguments):
             devices = json.loads(read_text(positional[0]))
         except ValueError:
             raise Refusal(1, "%s is not JSON" % positional[0])
+        if not isinstance(devices, list) or not all(isinstance(d, dict) for d in devices):
+            raise Refusal(1, "%s is not a list of devices" % positional[0])
         device, floor = pick(devices, options.rehearsal)
         say(device_line(device, floor))
         say("capabilities: %s" % json.dumps(capabilities(device), sort_keys=True))
@@ -673,6 +684,16 @@ def self_test():
                 return False
         return True
 
+    def refused_bodies():
+        global HTTP
+        said = []
+        for body in (b'{"message": "busy"}', b'{"error": "no", "message": "busy"}', b'[]', b'<html>', b'{}'):
+            HTTP = lambda *arguments: (500, body)
+            said.append(refuses(answer, ("k", "s"), "step", "GET", API + "/x"))
+        HTTP = no_network
+        return said == ["step: TestingBot answered 500: busy", "step: TestingBot answered 500: no",
+                        "step: TestingBot answered 500", "step: TestingBot answered 500", "step: TestingBot answered 500"]
+
     two = lines[:-1] + lines
     checks = [
         ("a report under any prefix and among other lines comes back byte for byte (1000 seeded logs)", round_trips()),
@@ -724,6 +745,17 @@ def self_test():
                              {"completed": True, "runs": [{"status": "FAILED"}]}, {"completed": True, "success": False},
                              {"completed": True, "runs": [{"success": 0}]})]
          == ["running", "running", "passed", "failed", "failed", "failed"]),
+        ("a run of status error is failed, in any case",
+         [judge({"completed": True, "runs": [{"status": s}]}) for s in ("error", "ERROR", "Error", "errored")]
+         == ["failed", "failed", "failed", "passed"]),
+        ("a refused answer names TestingBot's error, else its message, and nothing of a body that is no object",
+         refused_bodies()),
+        ("--polls takes 1 and not 0, --poll-seconds takes 0 and not less",
+         parse(["run", "--polls", "1"])[2].polls == 1 and refuses(parse, ["run", "--polls", "0"]) is not None
+         and parse(["run", "--poll-seconds", "0"])[2].poll_seconds == 0
+         and refuses(parse, ["run", "--poll-seconds", "-1"]) == "--poll-seconds must be a number, 0 or more"
+         and refuses(parse, ["run", "--poll-seconds", "-0.001"]) == "--poll-seconds must be a number, 0 or more"
+         and refuses(parse, ["run", "--polls", "-1"]) == "--polls must be a number, 1 or more"),
         ("log URLs are the https values under keys with log in their name, named by where they are",
          log_urls({"runs": [{"logs": {"device": "https://a/x"}, "video": "https://a/v", "deviceLog": "https://a/y",
                              "log": "http://a/z"}]})
