@@ -1225,9 +1225,10 @@ Inside `HearthHarness`:
   `DeviceRunFault.engine`. `DeviceRunReport` is the result: `encoded()` is `hearth.device-run` version 1
   (`docs/schema/device-run.md`) through the engine's `SceneJSON`, canonical, with no date; `lines` the same for
   a person; `consoleLines` (HE-158, E-BENCH-5) the console form: `consoleBegin`, every line of `encoded()` behind
-  `consoleTag`, `consoleEnd`, which `scripts/device-run extract` turns back into `encoded()` from any log. `DeviceIdentity` is `hw.machine`, the GPU's name and the system's version; `isFloor` is true for
-  `iPad12,1` and `iPad12,2` only, and `evidence` only for a finished run on the floor, so a report from a Mac,
-  the Simulator or another iPad is never the measurement. **Not built:** GPU time per frame (the loop hands out
+  `consoleTag`, `consoleEnd`, which `scripts/device-run extract` turns back into `encoded()` from any log.
+  `DeviceIdentity` is `hw.machine`, the GPU's name and the system's version; `isFloor` is true for `iPad12,1` and
+  `iPad12,2` only, and `evidence` only for a finished run on the floor, so a report from a Mac, the Simulator or
+  another iPad is never the measurement. **Not built:** GPU time per frame (the loop hands out
   no command-buffer times; #13), a reader of the report in the package (`scripts/device-run` reads one only to
   print its device, `evidence` and checks), any scene but a mover trace, and a run on the Mac.
 - **`Footprint`**: the process's `phys_footprint` (`current()`), and `reading()`, a `FootprintReading` of it with
