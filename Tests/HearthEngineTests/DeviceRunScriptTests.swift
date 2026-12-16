@@ -185,6 +185,7 @@ import Testing
             ("a device list that is no list", [.init("GET", api + "/devices", 200, "{\"devices\": []}")],
              "device-run: devices: TestingBot's answer is not a list of devices\n", false),
             ("curl fails", [.init("GET", api + "/devices", 200, "", curlExit: 6)], "device-run: devices: curl exit 6: stand-in: could not resolve\n", false),
+            ("an answer that is not JSON", [.init("GET", api + "/devices", 200, "<html>")], "device-run: devices: TestingBot's answer is not JSON\n", false),
         ]
     }()
 
@@ -229,6 +230,20 @@ import Testing
         #expect(try standIn.runFolders().isEmpty)
     }
 
+    @Test func `E-BENCH-7 a build that leaves no app or no runner ends with exit 1 and nothing is uploaded`() throws {
+        let standIn = try DeviceRunStandIn("build-no-products")
+        defer { standIn.remove() }
+        try standIn.credentials(Self.key + ":" + Self.secret)
+        try standIn.answer([.init("GET", Self.api + "/devices", 200, Self.devices)])
+        try standIn.build(exit: 0, output: "", products: false)
+
+        let result = try standIn.run(["run"])
+
+        #expect(result.code == 1)
+        #expect(result.error == "device-run: build: xcodebuild left no DeviceRunner.app\n")
+        #expect(try standIn.calls().map(\.tool) == ["curl", "xcodebuild"])
+    }
+
     @Test(arguments: ["", "ABCDE1234", "ABCDE123456", "abcde12345", "ABCDE-1234", "ABCDE 1234"])
     func `E-BENCH-7 a team id that is not ten letters or digits is refused`(team: String) throws {
         let standIn = try DeviceRunStandIn("team-" + DeviceRunStandIn.spelled(team))
@@ -271,6 +286,11 @@ import Testing
         #expect(refused.error.hasPrefix("device-run: TestingBot offers no available iPad (9th generation) (iPad12,1 or iPad12,2): 3 real iPad(s)"))
         #expect(rehearsal.code == 0)
         #expect(rehearsal.output.hasPrefix("device: iPad Pro 12.9, iOS 18.0, iPad13,8 (a rehearsal: its report is not evidence)\n"))
+        let notJSON = try standIn.file("broken.json", "[{")
+        let broken = try standIn.run(["pick", notJSON])
+        let missing = try standIn.run(["pick", notJSON + ".absent"])
+        #expect(broken.code == 1 && broken.error == "device-run: \(notJSON) is not JSON\n")
+        #expect(missing.code == 1 && missing.error == "device-run: cannot read \(notJSON).absent\n")
         #expect(iPhones.code == 1)
         #expect(
             iPhones.error == "device-run: TestingBot offers no available real iPad at all: 0 real iPad(s) offered, "
@@ -359,6 +379,21 @@ import Testing
         #expect(try standIn.calls().isEmpty)
     }
 
+    @Test func `E-BENCH-6 a folder where the credentials file should be is refused`() throws {
+        let standIn = try DeviceRunStandIn("credentials-folder")
+        defer { standIn.remove() }
+        let folder = standIn.home.appendingPathComponent(".testingbot")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: folder.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
+
+        let result = try standIn.run(["run"])
+
+        #expect(result.code == 1)
+        #expect(result.error == "device-run: ~/.testingbot is not a file\n")
+        #expect(try standIn.calls().isEmpty)
+    }
+
     @Test(arguments: [0o644, 0o640, 0o604, 0o700, 0o610, 0o601])
     func `E-BENCH-6 a mode wider than 600 is refused`(mode: Int) throws {
         let standIn = try DeviceRunStandIn("credentials-mode-\(String(mode, radix: 8))")
@@ -374,7 +409,7 @@ import Testing
         #expect(try standIn.calls().isEmpty)
     }
 
-    @Test(arguments: ["", "\n", "qqqq", ":qqqq", "qqqq:", "qqqq:qqqq:qqqq", "qqqq:qqqq\nqqqq", "qqqq :qqqq", "qqqq:qq\"qq", "qqqq:qqqq\r\n"])
+    @Test(arguments: ["", "\n", "qqqq", ":qqqq", "qqqq:", "qqqq:qqqq:qqqq", "qqqq:qqqq\nqqqq", "qqqq :qqqq", "qqqq:qq\"qq", "qqqq:qqqq\r\n", "qqqq:qq\u{E9}qq"])
     func `E-BENCH-6 a line that is not KEY:SECRET is refused without being shown`(line: String) throws {
         let standIn = try DeviceRunStandIn("credentials-line-" + DeviceRunStandIn.spelled(line))
         defer { standIn.remove() }
@@ -528,7 +563,7 @@ struct DeviceRunStandIn {
         with open(os.path.join(here, "build.json")) as f:
             build = json.load(f)
         sys.stdout.write(build["output"])
-        if build["exit"]:
+        if build["exit"] or not build["products"]:
             sys.exit(build["exit"])
         products = os.path.join(args[args.index("-derivedDataPath") + 1], "Build", "Products", "Release-iphoneos")
         for path, mode in (("DeviceRunner.app/DeviceRunner", 0o755), ("DeviceRunner.app/Info.plist", 0o644),
@@ -568,8 +603,9 @@ struct DeviceRunStandIn {
         try JSONEncoder().encode(answers).write(to: bin.appendingPathComponent("answers.json"))
     }
 
-    func build(exit: Int, output: String) throws {
-        let json = try JSONSerialization.data(withJSONObject: ["exit": exit, "output": output])
+    /// What the stand-in `xcodebuild` says and exits with, and whether a green build leaves its products.
+    func build(exit: Int, output: String, products: Bool = true) throws {
+        let json = try JSONSerialization.data(withJSONObject: ["exit": exit, "output": output, "products": products])
         try json.write(to: bin.appendingPathComponent("build.json"))
     }
 
