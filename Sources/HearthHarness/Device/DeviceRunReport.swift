@@ -131,6 +131,23 @@ public struct DeviceRunReport: Sendable, Hashable {
         return Data(json.written())
     }
 
+    /// The line before a report on the console (E-BENCH-5, HE-158).
+    public static let consoleBegin = "HEARTH-DEVICE-RUN-BEGIN"
+    /// What stands before every line of the report on the console, so that the lines are found in a log whatever
+    /// the log puts in front of each, and lines of other processes between them are skipped.
+    public static let consoleTag = "HEARTH-DEVICE-RUN| "
+    /// The line after a report on the console; also the accessibility identifier of the runner's status once the
+    /// run has ended, which is what the UI test waits for.
+    public static let consoleEnd = "HEARTH-DEVICE-RUN-END"
+
+    /// The report as the console carries it: `consoleBegin`, every line of `encoded()` behind `consoleTag`, and
+    /// `consoleEnd`. `scripts/device-run extract` gives `encoded()` back from a log that holds them.
+    public var consoleLines: [String] {
+        let text = String(decoding: encoded(), as: UTF8.self)
+        let body = text.split(separator: "\n", omittingEmptySubsequences: false).dropLast().map { Self.consoleTag + $0 }
+        return [Self.consoleBegin] + body + [Self.consoleEnd]
+    }
+
     /// The report for a person, a line per fact: what ran where, whether it is evidence, and every check.
     public var lines: [String] {
         var lines = [

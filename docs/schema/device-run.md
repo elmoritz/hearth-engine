@@ -2,8 +2,15 @@
 
 `hearth.device-run`, version 1 (HE-133, E-BENCH-4). What one run of the device runner measured and how it compares
 with the budgets: written by `DeviceRunReport.encoded()`, which `Apps/DeviceRunner` saves as `device-run.json` in
-its Documents folder and prints to the console. Nothing reads it back yet; the owner reads it, and the numbers of
-the device rows (D-WAVE-1..3) are taken from it.
+its Documents folder and logs to the console. The owner reads it, and the numbers of the device rows (D-WAVE-1..3)
+are taken from it; `scripts/device-run` (HE-158) brings it back from a TestingBot device and reads only its
+`format`, `version`, `device`, `evidence` and `checks`, to check and print them.
+
+On the console (E-BENCH-5) the report is `DeviceRunReport.consoleLines`: a line `HEARTH-DEVICE-RUN-BEGIN`, each
+line of the bytes behind `HEARTH-DEVICE-RUN| `, and a line `HEARTH-DEVICE-RUN-END`. A log may put anything before
+each line and lines of other processes between them; `scripts/device-run extract` takes the text after the tag of
+every tagged line between the two markers, joins them with newlines and ends them with one, which is the file's
+bytes. A log with two reports, or one cut off before its end marker, gives none.
 
 The bytes are the scene file's JSON spelling: keys sorted by their UTF-8 bytes, two-space indent, a container that
 is empty or holds only scalars on one line. One run is one sequence of bytes. It holds no date. Times are

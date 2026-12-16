@@ -1,0 +1,750 @@
+#!/usr/bin/env python3
+"""The device runner on a TestingBot real iPad (HE-158; E-BENCH-5..7). Started by the owner or the supervisor,
+never by the gate: it reaches the network and reads credentials.
+
+  scripts/device-run run [--rehearsal] [--team TEAMID] [--runs DIR] [--derived-data DIR]
+                         [--poll-seconds S] [--polls N]
+  scripts/device-run extract LOG [LOG ...] [--out FILE]
+  scripts/device-run pick DEVICES.json [--rehearsal]
+  scripts/device-run --self-test
+
+run      Reads the credentials, asks TestingBot for its devices and picks an available real iPad (9th generation)
+         (iPad12,1 or iPad12,2; of several the highest system version), builds Apps/DeviceRunner and its UI test
+         for the device (`xcodebuild build-for-testing`, Release, generic iOS; unsigned for TestingBot to
+         re-sign, or with --team signed by that development team), uploads the app as DeviceRunner.ipa and the
+         UI test runner as a zip, starts the XCUITest on the picked iPad, polls until it ends, fetches the logs,
+         takes the report from between its markers and writes .build/device-runs/<UTC time>/device-run.json
+         beside console.log. Without an iPad (9th generation) it stops before the build; --rehearsal then runs
+         on another real iPad, whose report says `evidence: false`. Whether a report is evidence is the
+         report's own `evidence` (docs/schema/device-run.md), never this script's.
+extract  The report between the markers of one or more saved logs (an Xcode console, a device log), to stdout
+         or FILE. The same report in two logs is one; two different ones are refused.
+pick     The device `run` would pick from a saved device list (the JSON of GET /v1/devices).
+
+Credentials: ~/.testingbot, one line KEY:SECRET, mode 600, and nowhere else. They are read before anything is
+built or called, go to curl on its stdin (never on a command line) and only to https://api.testingbot.com, and
+every line printed and every file written has them replaced by [***]. No URL from an answer is printed or written
+(a signed log URL is a token of its own); answers are not stored.
+
+The one network seam is `http`: every call is one `curl` process. The tests put a stand-in curl and xcodebuild
+first on PATH and replay recorded answers (Tests/HearthEngineTests/DeviceRunScriptTests.swift).
+
+TestingBot's API as this script assumes it (from its documentation, not checked here; each is read in one place):
+  A1 https://api.testingbot.com/v1, basic authentication with key and secret
+  A2 GET /devices: a JSON array of objects with `available`, `name`, `version`, a model identifier in
+     `model_number`, and `real_device` when present (the alternative spellings are in `describe`)
+  A3 POST /app-automate/xcuitest with the files `app` and `testApp`: an object with `id`
+  A4 POST /app-automate/xcuitest/<id>/run with the field `capabilities`, a JSON array of one capability object
+  A5 TestingBot re-signs an uploaded app and runner for its real devices
+  A6 GET /app-automate/xcuitest/<id>: `completed`, `success`, `runs` (each with `status`, `success`)
+  A7 a log is an https URL under a key with `log` in its name, in that answer or in GET /tests/<session_id>
+
+Exit codes: 0 the report came back and is written; 1 refused by this script (arguments, credentials, team id, no
+iPad offered, the build, a log without exactly one report for `extract`); 2 TestingBot or the network: a call
+that failed or an answer not as assumed, a run that failed, the poll limit, logs without exactly one report.
+"""
+import json
+import os
+import random
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import zipfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# The console form of a report: DeviceRunReport.consoleBegin, consoleTag and consoleEnd (E-BENCH-5).
+BEGIN = "HEARTH-DEVICE-RUN-BEGIN"
+TAG = "HEARTH-DEVICE-RUN| "
+END = "HEARTH-DEVICE-RUN-END"
+
+API = "https://api.testingbot.com/v1"
+API_HOST = "api.testingbot.com"
+CREDENTIALS = "~/.testingbot"
+FLOOR_MODELS = ("iPad12,1", "iPad12,2")
+FLOOR_NAME = re.compile(r"iPad\s*\(?\s*9(?:th)?(?:\s*gen(?:eration)?)?\s*\)?", re.I)
+CREDENTIAL = re.compile(r"[A-Za-z0-9._-]+")
+TEAM = re.compile(r"[A-Z0-9]{10}")
+MASK = "[***]"
+
+PROJECT = os.path.join("Apps", "DeviceRunner", "DeviceRunner.xcodeproj")
+SCHEME = "DeviceRunner"
+APP = "DeviceRunner.app"
+RUNNER = "DeviceRunnerUITests-Runner.app"
+
+
+class Refusal(Exception):
+    """A run that stops: the exit code and the one line that says why."""
+
+    def __init__(self, code, message):
+        Exception.__init__(self, message)
+        self.code = code
+        self.message = message
+
+
+class NoReport(Exception):
+    """A log that does not hold exactly one report."""
+
+
+# Credentials -------------------------------------------------------------------------------------------------
+
+def parse_credentials(text):
+    """(key, secret) of the file's text, or Refusal. The refusal carries nothing of the text."""
+    if text.endswith("\n"):
+        text = text[:-1]
+    parts = text.split(":")
+    if "\n" in text or "\r" in text or len(parts) != 2 or not all(CREDENTIAL.fullmatch(p) for p in parts):
+        raise Refusal(1, "%s is not one line KEY:SECRET (letters, digits, '.', '_' or '-' on each side)" % CREDENTIALS)
+    return parts[0], parts[1]
+
+
+def read_credentials(home):
+    """The credentials from <home>/.testingbot: missing, a mode with a bit outside 0600, or not one line
+    KEY:SECRET is a Refusal before anything is built or called."""
+    path = os.path.join(home, ".testingbot")
+    try:
+        mode = os.stat(path).st_mode
+    except OSError:
+        raise Refusal(1, "no %s: write one line KEY:SECRET there and chmod 600 it" % CREDENTIALS)
+    if not (mode & 0o170000) == 0o100000:
+        raise Refusal(1, "%s is not a file" % CREDENTIALS)
+    if mode & 0o777 & ~0o600:
+        raise Refusal(1, "%s has mode %04o; it must be 600 (chmod 600 %s)" % (CREDENTIALS, mode & 0o777, CREDENTIALS))
+    try:
+        with open(path, "rb") as f:
+            text = f.read().decode("ascii")
+    except (OSError, UnicodeDecodeError):
+        raise Refusal(1, "%s is not one line KEY:SECRET (letters, digits, '.', '_' or '-' on each side)" % CREDENTIALS)
+    return parse_credentials(text)
+
+
+def redact(text, secrets):
+    """`text` with every occurrence of each secret replaced by [***], in one pass. A secret is of letters,
+    digits, '.', '_' and '-' only and the mask holds none of them, so the result holds no secret."""
+    secrets = sorted({s for s in secrets if s}, key=len, reverse=True)
+    if not secrets:
+        return text
+    return re.sub("|".join(re.escape(s) for s in secrets), MASK, text)
+
+
+SECRETS = ()
+
+
+def say(line, stream=None):
+    print(redact(line, SECRETS), file=stream or sys.stdout, flush=True)
+
+
+# The console form --------------------------------------------------------------------------------------------
+
+def check_report(data):
+    """`data` when it is a hearth.device-run version 1 object, or NoReport."""
+    try:
+        value = json.loads(data.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        value = None
+    if (not isinstance(value, dict) or value.get("format") != "hearth.device-run"
+            or type(value.get("version")) is not int or value.get("version") != 1):
+        raise NoReport("what lies between the markers is not a hearth.device-run version 1 report")
+    return data
+
+
+def extract_one(text):
+    """The bytes of the one report in a log, or None when the log holds no begin marker. NoReport for a begin
+    without an end, an end before a begin, two reports, or bytes that are no report."""
+    state, body = "before", []
+    for line in text.split("\n"):
+        line = line.rstrip("\r")
+        if BEGIN in line:
+            if state != "before":
+                raise NoReport("two reports in one log")
+            state = "inside"
+        elif END in line:
+            if state != "inside":
+                raise NoReport("an end marker %s without a begin marker before it" % END)
+            state = "after"
+        elif state == "inside":
+            at = line.find(TAG)
+            if at >= 0:
+                body.append(line[at + len(TAG):])
+    if state == "before":
+        return None
+    if state == "inside":
+        raise NoReport("the report is cut off: a begin marker without an end marker %s" % END)
+    return check_report(("\n".join(body) + "\n").encode("utf-8"))
+
+
+def extract(texts):
+    """The one report in the logs: each log alone, the same bytes in two logs one report."""
+    found = []
+    for text in texts:
+        data = extract_one(text)
+        if data is not None and data not in found:
+            found.append(data)
+    if not found:
+        raise NoReport("no report: no log holds the begin marker %s" % BEGIN)
+    if len(found) > 1:
+        raise NoReport("two reports in the logs, and they differ")
+    return found[0]
+
+
+# The device --------------------------------------------------------------------------------------------------
+
+def field(obj, *names):
+    for name in names:
+        if obj.get(name) is not None:
+            return obj[name]
+    return None
+
+
+def describe(device):
+    """A device of the list as the pick reads it (A2)."""
+    name = str(field(device, "name", "deviceName", "device_name") or "")
+    model = str(field(device, "model_number", "modelNumber", "model_id", "model") or "")
+    real = field(device, "real_device", "realDevice")
+    available = field(device, "available")
+    return {
+        "id": str(field(device, "id") or ""),
+        "name": name,
+        "version": str(field(device, "version", "platform_version", "platformVersion") or ""),
+        "model": model,
+        "real": (real is None or bool(real)) and "simulator" not in name.lower(),
+        "available": available is None or bool(available),
+    }
+
+
+def is_ipad(d):
+    return d["name"].lower().startswith("ipad") or d["model"].startswith("iPad")
+
+
+def is_floor(d):
+    return d["model"] in FLOOR_MODELS or bool(FLOOR_NAME.fullmatch(d["name"].strip()))
+
+
+def version_key(version):
+    numbers = [int(n) for n in re.findall(r"\d+", version)][:4]
+    return tuple(numbers + [0] * (4 - len(numbers)))
+
+
+def best(devices):
+    return sorted(devices, key=lambda d: (tuple(-n for n in version_key(d["version"])), d["name"], d["id"]))[0]
+
+
+def pick(devices, rehearsal):
+    """(the device, whether it is the floor iPad) of a device list, or Refusal(1)."""
+    if not isinstance(devices, list) or not all(isinstance(d, dict) for d in devices):
+        raise Refusal(2, "devices: TestingBot's answer is not a list of devices")
+    ipads = [d for d in map(describe, devices) if d["real"] and is_ipad(d)]
+    floor = [d for d in ipads if is_floor(d)]
+    free = [d for d in floor if d["available"]]
+    if free:
+        return best(free), True
+    counts = "%d real iPad(s) offered, %d an iPad (9th generation), %d of those available" % (
+        len(ipads), len(floor), len(free))
+    if not rehearsal:
+        raise Refusal(1, "TestingBot offers no available iPad (9th generation) (%s): %s. --rehearsal runs on another "
+                         "real iPad, and its report is not evidence" % (" or ".join(FLOOR_MODELS), counts))
+    others = [d for d in ipads if d["available"]]
+    if not others:
+        raise Refusal(1, "TestingBot offers no available real iPad at all: %s" % counts)
+    return best(others), False
+
+
+def capabilities(device):
+    return {"platformName": "iOS", "deviceName": device["name"], "version": device["version"], "realDevice": True}
+
+
+def device_line(device, floor):
+    return "device: %s, iOS %s, %s (%s)" % (
+        device["name"], device["version"] or "?", device["model"] or "model not named",
+        "the floor iPad" if floor else "a rehearsal: its report is not evidence")
+
+
+# The build ---------------------------------------------------------------------------------------------------
+
+def build_command(root, derived, team):
+    command = ["xcodebuild", "build-for-testing", "-project", os.path.join(root, PROJECT), "-scheme", SCHEME,
+               "-configuration", "Release", "-destination", "generic/platform=iOS", "-derivedDataPath", derived, "-quiet"]
+    if team:
+        return command + ["-allowProvisioningUpdates", "DEVELOPMENT_TEAM=" + team, "CODE_SIGN_STYLE=Automatic"]
+    return command + ["CODE_SIGNING_ALLOWED=NO"]
+
+
+def products(derived):
+    folder = os.path.join(derived, "Build", "Products", "Release-iphoneos")
+    return os.path.join(folder, APP), os.path.join(folder, RUNNER)
+
+
+def zip_tree(source, prefix, destination):
+    """Every file under `source` as `prefix` + its path, in sorted order, with its mode kept."""
+    with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED) as z:
+        for folder, folders, files in os.walk(source):
+            folders.sort()
+            for name in sorted(files):
+                path = os.path.join(folder, name)
+                info = zipfile.ZipInfo(prefix + os.path.relpath(path, source).replace(os.sep, "/"), (1980, 1, 1, 0, 0, 0))
+                info.external_attr = (os.stat(path).st_mode & 0xFFFF) << 16
+                info.compress_type = zipfile.ZIP_DEFLATED
+                with open(path, "rb") as f:
+                    z.writestr(info, f.read())
+    return destination
+
+
+def build(root, derived, team):
+    """Builds the app and its UI test; returns the paths of the ipa and the runner's zip, or Refusal(1)."""
+    os.makedirs(derived, exist_ok=True)
+    command = build_command(root, derived, team)
+    try:
+        done = subprocess.run(command, capture_output=True, text=True, cwd=root)
+        code, out = done.returncode, done.stdout + done.stderr
+    except FileNotFoundError:
+        code, out = 127, "xcodebuild not found"
+    with open(os.path.join(derived, "build.log"), "w", encoding="utf-8") as f:
+        f.write(redact(out, SECRETS))
+    if code != 0:
+        for line in [l for l in out.splitlines() if "error" in l.lower()][:8]:
+            say("  " + line, sys.stderr)
+        raise Refusal(1, "build: xcodebuild exit %d (the whole output is in %s)" % (code, os.path.join(derived, "build.log")))
+    app, runner = products(derived)
+    for path in (app, runner):
+        if not os.path.isdir(path):
+            raise Refusal(1, "build: xcodebuild left no %s" % os.path.basename(path))
+    return (zip_tree(app, "Payload/%s/" % APP, os.path.join(derived, "DeviceRunner.ipa")),
+            zip_tree(runner, "%s/" % RUNNER, os.path.join(derived, "DeviceRunnerUITests-Runner.zip")))
+
+
+# The network: the one seam -----------------------------------------------------------------------------------
+
+def to_api(url):
+    return url.startswith("https://%s/" % API_HOST)
+
+
+def http(credentials, step, method, url, fields=(), files=()):
+    """The one network call: (status, body bytes) of one curl process. The credentials go on curl's stdin, and
+    only to the API's host; nothing secret is on the command line."""
+    with tempfile.TemporaryDirectory() as tmp:
+        body = os.path.join(tmp, "body")
+        command = ["curl", "--silent", "--show-error", "--location", "--proto", "=https", "--request", method,
+                   "--output", body, "--write-out", "%{http_code}", "--max-time", "900"]
+        stdin = ""
+        if to_api(url):
+            command += ["--config", "-"]
+            stdin = 'user = "%s:%s"\n' % credentials
+        for name, value in fields:
+            command += ["--form-string", "%s=%s" % (name, value)]
+        for name, path in files:
+            command += ["--form", "%s=@%s" % (name, path)]
+        command.append(url)
+        try:
+            done = subprocess.run(command, input=stdin, capture_output=True, text=True)
+        except FileNotFoundError:
+            raise Refusal(2, "%s: curl not found" % step)
+        if done.returncode != 0:
+            raise Refusal(2, "%s: curl exit %d: %s" % (step, done.returncode, done.stderr.strip()[-200:]))
+        status = done.stdout.strip()[-3:]
+        data = b""
+        if os.path.exists(body):
+            with open(body, "rb") as f:
+                data = f.read()
+        return (int(status) if status.isdigit() else 0), data
+
+
+HTTP = http
+
+
+def answer(credentials, step, method, url, fields=(), files=(), decode=True):
+    status, data = HTTP(credentials, step, method, url, fields, files)
+    if not 200 <= status < 300:
+        said = ""
+        try:
+            value = json.loads(data.decode("utf-8"))
+            said = ": " + str(value.get("error") or value.get("message") or "")[:200] if isinstance(value, dict) else ""
+        except (ValueError, UnicodeDecodeError):
+            pass
+        raise Refusal(2, "%s: TestingBot answered %d%s" % (step, status, said))
+    if not decode:
+        return data
+    try:
+        return json.loads(data.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        raise Refusal(2, "%s: TestingBot's answer is not JSON" % step)
+
+
+def judge(status):
+    """'running', 'passed' or 'failed' of a status answer (A6)."""
+    if not isinstance(status, dict):
+        raise Refusal(2, "status: TestingBot's answer is not an object")
+    if not status.get("completed"):
+        return "running"
+    runs = [r for r in (status.get("runs") or []) if isinstance(r, dict)]
+    failed = [r for r in runs if str(r.get("status", "")).lower() in ("failed", "error")
+              or r.get("success") is False or r.get("success") == 0]
+    return "failed" if failed or status.get("success") is False or status.get("success") == 0 else "passed"
+
+
+def log_urls(value, path="", under_log=False):
+    """(where, URL) of every https URL under a key with `log` in its name, at any depth below it (A7), in the
+    answer's order."""
+    found = []
+    if isinstance(value, dict):
+        for key in value:
+            here = "%s.%s" % (path, key) if path else str(key)
+            item, logged = value[key], under_log or "log" in str(key).lower()
+            if isinstance(item, str):
+                if logged and item.startswith("https://"):
+                    found.append((here, item))
+            else:
+                found += log_urls(item, here, logged)
+    elif isinstance(value, list):
+        for i, item in enumerate(value):
+            found += log_urls(item, "%s[%d]" % (path, i), under_log)
+    return found
+
+
+def sessions(status):
+    return [str(r["session_id"]) for r in (status.get("runs") or []) if isinstance(r, dict) and r.get("session_id")]
+
+
+# The run -----------------------------------------------------------------------------------------------------
+
+def stamp_folder(runs):
+    os.makedirs(runs, exist_ok=True)
+    base = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    for n in range(1, 100):
+        folder = os.path.join(runs, base if n == 1 else "%s-%d" % (base, n))
+        try:
+            os.mkdir(folder)
+            return folder
+        except FileExistsError:
+            continue
+    raise Refusal(1, "no new folder under %s" % runs)
+
+
+def write(path, text):
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(redact(text, SECRETS))
+
+
+def summary_lines(report):
+    value = json.loads(report.decode("utf-8"))
+    device = value.get("device") or {}
+    lines = ["report: %s, %s, %s" % (device.get("model"), device.get("gpu"), device.get("system")),
+             "evidence: %s" % ("true" if value.get("evidence") is True else
+                               "false (a rehearsal: not the floor device, or the run did not finish)")]
+    for check in value.get("checks") or []:
+        lines.append("%s %s: %s %s, limit %s (%s): %s" % (
+            check.get("id"), check.get("measure"), "-" if check.get("value") is None else check.get("value"),
+            check.get("unit"), check.get("limit"), check.get("source"), check.get("verdict")))
+    return lines
+
+
+def run(options, sleep=time.sleep):
+    global SECRETS
+    started = time.monotonic()
+    if options.team is not None and not TEAM.fullmatch(options.team):
+        raise Refusal(1, "--team must be a development team id: ten upper-case letters or digits")
+    credentials = read_credentials(os.path.expanduser("~"))
+    SECRETS = credentials
+    devices = answer(credentials, "devices", "GET", API + "/devices")
+    device, floor = pick(devices, options.rehearsal)
+    say(device_line(device, floor))
+    ipa, runner = build(ROOT, options.derived_data, options.team)
+    say("built: %s and %s" % (os.path.basename(ipa), os.path.basename(runner)))
+    uploaded = answer(credentials, "upload", "POST", API + "/app-automate/xcuitest", files=[("app", ipa), ("testApp", runner)])
+    test = uploaded.get("id") if isinstance(uploaded, dict) else None
+    if test is None or not re.fullmatch(r"[A-Za-z0-9_-]+", str(test)):
+        raise Refusal(2, "upload: TestingBot's answer names no id")
+    base = "%s/app-automate/xcuitest/%s" % (API, test)
+    answer(credentials, "start", "POST", base + "/run", fields=[("capabilities", json.dumps([capabilities(device)]))])
+    say("started on TestingBot; polling every %g s, %d times at most" % (options.poll_seconds, options.polls))
+    state, status = "running", None
+    for n in range(options.polls):
+        if n:
+            sleep(options.poll_seconds)
+        status = answer(credentials, "status", "GET", base)
+        state = judge(status)
+        if state != "running":
+            break
+    if state == "running":
+        raise Refusal(2, "status: the run had not ended after %d polls %g s apart" % (options.polls, options.poll_seconds))
+    found = log_urls(status)
+    for i, session in enumerate(sessions(status)):
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", session):
+            raise Refusal(2, "status: a session id that is no id")
+        found += log_urls(answer(credentials, "session", "GET", "%s/tests/%s" % (API, session)), "tests[%d]" % i)
+    logs = []
+    for where, url in found:
+        data = answer(credentials, "log %s" % where, "GET", url, decode=False)
+        logs.append((where, redact(data.decode("utf-8", errors="replace"), SECRETS)))
+    folder = stamp_folder(options.runs)
+    write(os.path.join(folder, "console.log"), "".join("==== %s\n%s\n" % (where, text) for where, text in logs))
+    say("written: %s" % (os.path.relpath(folder, ROOT) if folder.startswith(ROOT + os.sep) else folder))
+    report = None
+    try:
+        report = extract([text for _, text in logs]) if logs else None
+    except NoReport as fault:
+        if state == "passed":
+            raise Refusal(2, "logs: %s" % fault)
+    if report is not None:
+        with open(os.path.join(folder, "device-run.json"), "wb") as f:
+            f.write(report)
+    if state == "failed":
+        raise Refusal(2, "status: TestingBot marks the XCUITest failed%s" % ("" if report is None else " (a report came back)"))
+    if not logs:
+        raise Refusal(2, "logs: TestingBot's answers name no log")
+    for line in summary_lines(report):
+        say(line)
+    say("took %d s" % round(time.monotonic() - started))
+    return 0
+
+
+# The command line --------------------------------------------------------------------------------------------
+
+class Options:
+    rehearsal = False
+    team = None
+    runs = os.path.join(ROOT, ".build", "device-runs")
+    derived_data = os.path.join(ROOT, ".build", "device-run-build")
+    poll_seconds = 15.0
+    polls = 120
+    out = None
+
+
+def parse(arguments):
+    """(command, positional arguments, Options), or Refusal(1)."""
+    if not arguments or arguments[0] not in ("run", "extract", "pick"):
+        raise Refusal(1, "usage: scripts/device-run run|extract|pick ... (see the script's header)")
+    command, rest, options, positional = arguments[0], list(arguments[1:]), Options(), []
+    allowed = {"run": ("--rehearsal", "--team", "--runs", "--derived-data", "--poll-seconds", "--polls"),
+               "extract": ("--out",), "pick": ("--rehearsal",)}[command]
+    while rest:
+        word = rest.pop(0)
+        if not word.startswith("--"):
+            positional.append(word)
+            continue
+        if word not in allowed:
+            raise Refusal(1, "%s takes no %s" % (command, word))
+        if word == "--rehearsal":
+            options.rehearsal = True
+            continue
+        if not rest:
+            raise Refusal(1, "%s needs a value" % word)
+        value = rest.pop(0)
+        if word in ("--poll-seconds", "--polls"):
+            try:
+                number = float(value) if word == "--poll-seconds" else int(value)
+            except ValueError:
+                number = -1
+            if not (0 <= number < float("inf")) or (word == "--polls" and number < 1):
+                raise Refusal(1, "%s must be a number, %s" % (word, "1 or more" if word == "--polls" else "0 or more"))
+            setattr(options, word[2:].replace("-", "_"), number)
+        else:
+            setattr(options, word[2:].replace("-", "_"), os.path.abspath(value) if word in ("--runs", "--derived-data", "--out") else value)
+    wanted = {"run": (0, 0), "extract": (1, None), "pick": (1, 1)}[command]
+    if len(positional) < wanted[0] or (wanted[1] is not None and len(positional) > wanted[1]):
+        raise Refusal(1, "usage: scripts/device-run %s" % {"run": "run [options]", "extract": "extract LOG [LOG ...] [--out FILE]",
+                                                             "pick": "pick DEVICES.json [--rehearsal]"}[command])
+    return command, positional, options
+
+
+def read_text(path):
+    try:
+        with open(path, "rb") as f:
+            return f.read().decode("utf-8", errors="replace")
+    except OSError:
+        raise Refusal(1, "cannot read %s" % path)
+
+
+def main(arguments):
+    try:
+        command, positional, options = parse(arguments)
+        if command == "run":
+            return run(options)
+        if command == "extract":
+            try:
+                report = extract([read_text(p) for p in positional])
+            except NoReport as fault:
+                raise Refusal(1, str(fault))
+            if options.out:
+                with open(options.out, "wb") as f:
+                    f.write(report)
+            else:
+                sys.stdout.buffer.write(report)
+                sys.stdout.flush()
+            return 0
+        try:
+            devices = json.loads(read_text(positional[0]))
+        except ValueError:
+            raise Refusal(1, "%s is not JSON" % positional[0])
+        device, floor = pick(devices, options.rehearsal)
+        say(device_line(device, floor))
+        say("capabilities: %s" % json.dumps(capabilities(device), sort_keys=True))
+        return 0
+    except Refusal as stop:
+        say("device-run: %s" % stop.message, sys.stderr)
+        return stop.code
+    except Exception as fault:  # an error nobody foresaw still carries no secret
+        say("device-run: unexpected %s: %s" % (type(fault).__name__, fault), sys.stderr)
+        return 2
+
+
+# The self-test -----------------------------------------------------------------------------------------------
+
+def refuses(function, *arguments):
+    try:
+        function(*arguments)
+    except (Refusal, NoReport) as stop:
+        return getattr(stop, "message", None) or str(stop)
+    return None
+
+
+def self_test():
+    global HTTP
+    calls = []
+
+    def no_network(*arguments):
+        calls.append(arguments)
+        raise Refusal(2, "the self-test reaches no network")
+
+    HTTP = no_network
+    rng = random.Random(158)
+    report = b'{\n  "checks": [],\n  "evidence": true,\n  "format": "hearth.device-run",\n  "version": 1\n}\n'
+    lines = [BEGIN] + [TAG + l for l in report.decode().split("\n")[:-1]] + [END]
+    prefixes = ["", "Dec 16 12:00:01 iPad DeviceRunner(HearthHarness)[412] <Notice>: ",
+                "2026-12-16 12:00:01.123 DeviceRunner[412:9001] ", "\t"]
+    noise = ["Dec 16 12:00:01 iPad SpringBoard[58] <Notice>: hello", "", "kernel[0]: AppleKeyStore", "{\"a\": 1}"]
+
+    def logged(lines, prefix_of=lambda i: "", noise_after=()):
+        out = []
+        for i, line in enumerate(lines):
+            out.append(prefix_of(i) + line)
+            if i in noise_after:
+                out.append(rng.choice(noise))
+        return "\n".join(out) + "\n"
+
+    def round_trips():
+        for _ in range(1000):
+            chosen = [rng.choice(prefixes) for _ in lines]
+            after = {i for i in range(len(lines) - 1) if rng.random() < 0.3}
+            text = rng.choice(noise) + "\n" + logged(lines, lambda i: chosen[i], after) + rng.choice(noise)
+            if extract([text]) != report:
+                return False
+        return True
+
+    def cut_refused():
+        for _ in range(1000):
+            cut = rng.randrange(1, len(lines) - 1)
+            text = logged(lines[:cut + 1], lambda i: rng.choice(prefixes))
+            if refuses(extract, [text]) != "the report is cut off: a begin marker without an end marker %s" % END:
+                return False
+        return True
+
+    devices = [
+        {"id": 1, "name": "iPhone 15", "version": "17.4", "available": True, "model_number": "iPhone15,4"},
+        {"id": 2, "name": "iPad (9th generation)", "version": "16.6", "available": True, "model_number": "iPad12,1"},
+        {"id": 3, "name": "iPad 9", "version": "17.4", "available": True},
+        {"id": 4, "name": "iPad Pro 12.9", "version": "18.0", "available": True, "model_number": "iPad13,8"},
+        {"id": 5, "name": "iPad (9th generation)", "version": "18.1", "available": False, "model_number": "iPad12,2"},
+        {"id": 6, "name": "iPad (9th generation) Simulator", "version": "18.2", "available": True},
+        {"id": 7, "name": "iPad 9th Gen", "version": "17.4", "available": True, "real_device": True},
+    ]
+
+    def order_free():
+        first = pick(devices, False)
+        for _ in range(1000):
+            shuffled = list(devices)
+            rng.shuffle(shuffled)
+            if pick(shuffled, False) != first:
+                return False
+        return first[0]["id"] == "3" and first[1] is True
+
+    def redacts():
+        alphabet = "abcAB01._-"
+        for _ in range(1000):
+            key = "".join(rng.choice(alphabet) for _ in range(rng.randint(1, 6)))
+            secret = "".join(rng.choice(alphabet) for _ in range(rng.randint(1, 6)))
+            pieces = [rng.choice([key, secret, key + secret, secret[:-1], "x", " ", "redacted", MASK]) for _ in range(8)]
+            out = redact("".join(pieces), (key, secret))
+            if key in out or secret in out:
+                return False
+            clean = "".join(rng.choice("xyz []*") for _ in range(12))
+            if redact(clean, (key, secret)) != clean:
+                return False
+        return True
+
+    two = lines[:-1] + lines
+    checks = [
+        ("a report under any prefix and among other lines comes back byte for byte (1000 seeded logs)", round_trips()),
+        ("a log cut before its end marker is refused (1000 seeded cuts)", cut_refused()),
+        ("a log without a begin marker holds no report", extract_one("nothing\nhere\n") is None
+         and refuses(extract, ["nothing"]) == "no report: no log holds the begin marker %s" % BEGIN),
+        ("an end before a begin is refused", refuses(extract, [END + "\n" + "\n".join(lines)])
+         == "an end marker %s without a begin marker before it" % END),
+        ("two reports in one log are refused, and a begin inside a report too",
+         refuses(extract, ["\n".join(lines + lines)]) == "two reports in one log"
+         and refuses(extract, ["\n".join(two)]) == "two reports in one log"),
+        ("the same report in two logs is one, two different ones are refused",
+         extract(["\n".join(lines), "x\n" + "\n".join(lines)]) == report
+         and refuses(extract, ["\n".join(lines), "\n".join(lines).replace('"checks": []', '"checks": [1]')])
+         == "two reports in the logs, and they differ"),
+        ("a tagged line outside the markers is not read and an untagged line inside is skipped",
+         extract([TAG + "x\n" + "\n".join(lines[:2] + ["noise"] + lines[2:]) + "\n" + TAG + "y"]) == report),
+        ("bytes that are not a version 1 report are refused",
+         all(refuses(check_report, b) == "what lies between the markers is not a hearth.device-run version 1 report"
+             for b in (b"", b"[]", b"{", b'{"format": "hearth.device-run", "version": 2}',
+                       b'{"format": "other", "version": 1}', b'{"format": "hearth.device-run", "version": true}'))),
+        ("the pick is the same in any order (1000 seeded shuffles) and is the available floor iPad of the highest version",
+         order_free()),
+        ("the pick reads iPad (9th generation) by model and by name, and not an iPad Pro 12.9 or a simulator",
+         [is_floor(describe(d)) for d in devices] == [False, True, True, False, True, False, True]
+         and [describe(d)["real"] for d in devices] == [True, True, True, True, True, False, True]),
+        ("without a floor iPad the pick refuses, and a rehearsal takes the newest other real iPad",
+         refuses(pick, devices[:1] + devices[3:6], False).startswith("TestingBot offers no available iPad (9th generation)")
+         and pick(devices[:1] + devices[3:6], True) == (describe(devices[3]), False)
+         and refuses(pick, devices[:1], True).startswith("TestingBot offers no available real iPad at all")),
+        ("a device list that is not a list of objects is TestingBot's fault",
+         refuses(pick, {"devices": []}, False) == "devices: TestingBot's answer is not a list of devices"
+         and refuses(pick, [1], False) == "devices: TestingBot's answer is not a list of devices"),
+        ("versions are ordered as numbers", version_key("17.10") > version_key("17.9") > version_key("17") == (17, 0, 0, 0)),
+        ("credentials are one line KEY:SECRET, and a refusal shows nothing of the file",
+         parse_credentials("ab12:cd.-_\n") == ("ab12", "cd.-_")
+         and all(refuses(parse_credentials, t) is not None and "zz" not in refuses(parse_credentials, t)
+                 for t in ("", "\n", "zz", ":zz", "zz:", "zz:zz:zz", "zz:zz\nzz", "zz :zz", 'zz:z"z', "zz:zz\r\n"))),
+        ("redaction leaves no key or secret (1000 seeded texts) and changes nothing else", redacts()),
+        ("the build is build-for-testing of the runner's scheme in Release for generic iOS, unsigned without a team",
+         build_command("/r", "/d", None) == ["xcodebuild", "build-for-testing", "-project",
+                                              "/r/Apps/DeviceRunner/DeviceRunner.xcodeproj", "-scheme", "DeviceRunner",
+                                              "-configuration", "Release", "-destination", "generic/platform=iOS",
+                                              "-derivedDataPath", "/d", "-quiet", "CODE_SIGNING_ALLOWED=NO"]
+         and build_command("/r", "/d", "ABCDE12345")[-3:] == ["-allowProvisioningUpdates", "DEVELOPMENT_TEAM=ABCDE12345",
+                                                              "CODE_SIGN_STYLE=Automatic"]),
+        ("a status is running until completed, then passed or failed",
+         [judge(s) for s in ({}, {"completed": False, "success": False}, {"completed": True, "runs": [{"status": "DONE", "success": 1}]},
+                             {"completed": True, "runs": [{"status": "FAILED"}]}, {"completed": True, "success": False},
+                             {"completed": True, "runs": [{"success": 0}]})]
+         == ["running", "running", "passed", "failed", "failed", "failed"]),
+        ("log URLs are the https values under keys with log in their name, named by where they are",
+         log_urls({"runs": [{"logs": {"device": "https://a/x"}, "video": "https://a/v", "deviceLog": "https://a/y",
+                             "log": "http://a/z"}]})
+         == [("runs[0].logs.device", "https://a/x"), ("runs[0].deviceLog", "https://a/y")]),
+        ("credentials go only to the API's host", to_api(API + "/devices") and not to_api("https://storage.example/x")
+         and not to_api("https://api.testingbot.com.example/x") and not to_api("http://api.testingbot.com/x")),
+        ("the command line refuses what it does not take",
+         refuses(parse, []) is not None and refuses(parse, ["run", "--out", "x"]) == "run takes no --out"
+         and refuses(parse, ["run", "--polls", "0"]) is not None and refuses(parse, ["run", "--poll-seconds", "nan"]) is not None
+         and refuses(parse, ["pick"]) is not None and refuses(parse, ["run", "--team"]) == "--team needs a value"
+         and parse(["pick", "d.json", "--rehearsal"])[2].rehearsal is True),
+        ("the self-test called no network", calls == []),
+    ]
+    failed = [name for name, ok in checks if not ok]
+    for name in failed:
+        print("FAIL %s" % name)
+    print("device-run self-test: %d/%d" % (len(checks) - len(failed), len(checks)))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--self-test"]:
+        sys.exit(self_test())
+    sys.exit(main(sys.argv[1:]))
