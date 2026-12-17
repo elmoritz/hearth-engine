@@ -18,19 +18,36 @@ import Testing
     static let logURL = "https://storage.example.invalid/runs/7/device.log?token=signed0123"
     static let start = "{\"capabilities\":[{\"deviceName\":\"iPad (9th generation)\",\"platformName\":\"iOS\",\"realDevice\":true}]}"
 
+    // The iOS versions are on the runner's deployment target, 26.4 (HE-180), or above it: 26.10 is above 26.4.
     static let devices = """
-        [{"id": 1, "name": "iPhone 15", "platform_name": "iOS", "version": "17.4", "available": true, "model_number": "iPhone15,4"},
-         {"id": 2, "name": "iPad (9th generation)", "platform_name": "iOS", "version": "16.6", "available": true, "model_number": "iPad12,1"},
-         {"id": 3, "name": "iPad (9th generation)", "platform_name": "iOS", "version": "17.4", "available": true, "model_number": "iPad12,2"},
-         {"id": 4, "name": "iPad Pro 12.9", "platform_name": "iOS", "version": "18.0", "available": true, "model_number": "iPad13,8"}]
+        [{"id": 1, "name": "iPhone 15", "platform_name": "iOS", "version": "26.4", "available": true, "model_number": "iPhone15,4"},
+         {"id": 2, "name": "iPad (9th generation)", "platform_name": "iOS", "version": "26.4", "available": true, "model_number": "iPad12,1"},
+         {"id": 3, "name": "iPad (9th generation)", "platform_name": "iOS", "version": "26.10", "available": true, "model_number": "iPad12,2"},
+         {"id": 4, "name": "iPad Pro 12.9", "platform_name": "iOS", "version": "27.0", "available": true, "model_number": "iPad13,8"}]
         """
     static let noFloor = """
-        [{"id": 1, "name": "iPhone 15", "version": "17.4", "available": true},
-         {"id": 4, "name": "iPad Pro 12.9", "version": "18.0", "available": true, "model_number": "iPad13,8"},
-         {"id": 5, "name": "iPad Air", "version": "17.2", "available": true},
-         {"id": 6, "name": "iPad (9th generation)", "version": "17.4", "available": false, "model_number": "iPad12,1"},
-         {"id": 7, "name": "iPad (9th generation) Simulator", "version": "18.0", "available": true, "real_device": false}]
+        [{"id": 1, "name": "iPhone 15", "version": "26.4", "available": true},
+         {"id": 4, "name": "iPad Pro 12.9", "version": "26.5", "available": true, "model_number": "iPad13,8"},
+         {"id": 5, "name": "iPad Air", "version": "26.4", "available": true},
+         {"id": 6, "name": "iPad (9th generation)", "version": "26.4", "available": false, "model_number": "iPad12,1"},
+         {"id": 7, "name": "iPad (9th generation) Simulator", "version": "27.0", "available": true, "real_device": false}]
         """
+    static let floorLine = "device: iPad (9th generation), iOS 26.10, iPad12,2 (the floor iPad)"
+    static let noFloorRefusal = "device-run: TestingBot offers no available iPad (9th generation) (iPad12,1 or iPad12,2) on iOS 26.4 "
+        + "or later, the runner's deployment target (Apps/DeviceRunner/DeviceRunner.xcodeproj): 3 real iPad(s) offered, 1 an "
+        + "iPad (9th generation), 0 of those available, 0 of those on iOS 26.4 or later. iPad (9th generation): iPad (9th "
+        + "generation) (iPad12,1, iOS 26.4, busy); rehearsal candidate: iPad Pro 12.9 (iPad13,8, iOS 26.5, available). "
+        + "--rehearsal runs on another real iPad on iOS 26.4 or later, and its report is not evidence\n"
+    static let logFile = "log-run-77.logs.device.txt"
+
+    /// Every `IPHONEOS_DEPLOYMENT_TARGET` of the runner's project file, read here as the script reads it.
+    static func targets() throws -> [String] {
+        try Repo.read("Apps/DeviceRunner/DeviceRunner.xcodeproj/project.pbxproj").split(separator: "\n").compactMap { line in
+            let parts = line.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+            guard parts.count == 2, parts[0] == "IPHONEOS_DEPLOYMENT_TARGET" else { return nil }
+            return parts[1].trimmingCharacters(in: CharacterSet(charactersIn: ";\""))
+        }
+    }
 
     static func report(_ device: DeviceIdentity = DeviceRunReportTests.floor) -> DeviceRunReport {
         DeviceRunReport(device: device, scene: DeviceRunReportTests.scene, measurements: DeviceRunReportTests.finished())
@@ -143,16 +160,16 @@ import Testing
         #expect(folders.count == 1)
         let folder = try #require(folders.first)
         #expect(folder.lastPathComponent.range(of: #"^\d{8}T\d{6}Z$"#, options: .regularExpression) != nil)
-        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == ["console.log", "device-run.json", "junit-77.xml"])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == ["device-run.json", "junit-77.xml", Self.logFile])
         #expect(try Data(contentsOf: folder.appendingPathComponent("device-run.json")) == report.encoded())
-        #expect(try String(contentsOf: folder.appendingPathComponent("console.log"), encoding: .utf8) == "==== run-77.logs.device\n" + log + "\n")
+        #expect(try String(contentsOf: folder.appendingPathComponent(Self.logFile), encoding: .utf8) == log)
         #expect(try String(contentsOf: folder.appendingPathComponent("junit-77.xml"), encoding: .utf8) == Self.junit(carrying: report))
         // What it says: the device, the files, the source, the report's device, evidence and every check, the time.
         let lines = result.output.split(separator: "\n").map(String.init)
-        #expect(lines.first == "device: iPad (9th generation), iOS 17.4, iPad12,2 (the floor iPad)")
+        #expect(lines.first == Self.floorLine)
         #expect(lines.contains("built: DeviceRunner.ipa and DeviceRunnerUITests-Runner.zip"))
         #expect(lines.contains { $0.hasPrefix("written: /") && $0.hasSuffix("/runs/" + folder.lastPathComponent) })
-        #expect(lines.contains("report from: the session's logs (console.log)"))
+        #expect(lines.contains("report from: the session's logs (log-*.txt)"))
         #expect(lines.contains("report: iPad12,1, Apple A13 GPU, Version 27.0 (Build 24A1)"))
         #expect(lines.contains("evidence: true"))
         #expect(lines.contains("D-WAVE-1 CPU per frame, p99: 1.5 ms, limit 2 (D-GPU-1): within"))
@@ -190,7 +207,7 @@ import Testing
 
         #expect(result.code == 0, "\(result.error)")
         #expect(
-            result.output == "device: iPad (9th generation), iOS 17.4, iPad12,2 (the floor iPad)\n"
+            result.output == Self.floorLine + "\n"
                 + "capabilities: {\"deviceName\": \"iPad (9th generation)\", \"platformName\": \"iOS\", \"realDevice\": true}\n")
         #expect(try standIn.calls().isEmpty)
     }
@@ -207,18 +224,97 @@ import Testing
 
         #expect(result.code == 1)
         #expect(result.output == "")
-        #expect(
-            result.error == "device-run: TestingBot offers no available iPad (9th generation) (iPad12,1 or iPad12,2): "
-                + "3 real iPad(s) offered, 1 an iPad (9th generation), 0 of those available. --rehearsal runs on another "
-                + "real iPad, and its report is not evidence\n")
+        #expect(result.error == Self.noFloorRefusal)
         #expect(try standIn.calls().map(\.tool) == ["curl"])
         #expect(try standIn.runFolders().isEmpty)
+    }
+
+    @Test func `E-BENCH-7 a floor iPad below the OS floor is refused with its version named`() throws {
+        // The second rehearsal's case (HE-180): the floor iPad and the rehearsal's iPad on iOS 15.0, below 26.4.
+        let standIn = try DeviceRunStandIn("below-floor")
+        defer { standIn.remove() }
+        let list = """
+            [{"id": 2, "name": "iPad (9th generation)", "version": "15.0", "available": true, "model_number": "iPad12,1"},
+             {"id": 8, "name": "iPad (8th generation)", "os_version": "15.0", "available": true, "model_number": "iPad11,6"},
+             {"id": 9, "name": "iPad Air", "version": "26.3.9", "available": false}]
+            """
+        try standIn.credentials(Self.key + ":" + Self.secret)
+        try standIn.answer([.init("GET", Self.api + "/devices", 200, list)])
+
+        let result = try standIn.run(["run"])
+        let rehearsal = try standIn.run(["pick", try standIn.file("below.json", list), "--rehearsal"])
+
+        #expect(result.code == 1)
+        #expect(result.output == "")
+        let named = "3 real iPad(s) offered, 1 an iPad (9th generation), 1 of those available, 0 of those on iOS 26.4 or later. "
+            + "iPad (9th generation): iPad (9th generation) (iPad12,1, iOS 15.0, available, below the floor); rehearsal "
+            + "candidate: iPad (8th generation) (iPad11,6, iOS 15.0, available, below the floor)"
+        #expect(
+            result.error == "device-run: TestingBot offers no available iPad (9th generation) (iPad12,1 or iPad12,2) on iOS "
+                + "26.4 or later, the runner's deployment target (Apps/DeviceRunner/DeviceRunner.xcodeproj): " + named
+                + ". --rehearsal runs on another real iPad on iOS 26.4 or later, and its report is not evidence\n")
+        // Nothing is built or uploaded for a device that cannot install the runner.
+        #expect(try standIn.calls().map(\.tool) == ["curl"])
+        #expect(try standIn.runFolders().isEmpty)
+        #expect(rehearsal.code == 1 && rehearsal.output == "")
+        #expect(
+            rehearsal.error == "device-run: TestingBot offers no available real iPad on iOS 26.4 or later, the runner's "
+                + "deployment target (Apps/DeviceRunner/DeviceRunner.xcodeproj): " + named + "\n")
+    }
+
+    @Test func `E-BENCH-7 the OS floor is the project file's deployment target`() throws {
+        let standIn = try DeviceRunStandIn("floor-read")
+        defer { standIn.remove() }
+        let targets = try Self.targets()
+        let target = try #require(targets.first)
+        #expect(!targets.isEmpty && targets.allSatisfy { $0 == target })
+        // A floor iPad on exactly the target is picked; one on iOS 15.0 is not, and the refusal names the target.
+        let at = try standIn.file("at.json", "[{\"name\": \"iPad (9th generation)\", \"version\": \"\(target)\", \"model_number\": \"iPad12,1\"}]")
+        let below = try standIn.file("below.json", "[{\"name\": \"iPad (9th generation)\", \"version\": \"15.0\", \"model_number\": \"iPad12,1\"}]")
+
+        let picked = try standIn.run(["pick", at])
+        let refused = try standIn.run(["pick", below])
+
+        #expect(picked.code == 0, "\(picked.error)")
+        #expect(picked.output.hasPrefix("device: iPad (9th generation), iOS \(target), iPad12,1 (the floor iPad)\n"))
+        #expect(refused.code == 1)
+        #expect(refused.error.contains(" on iOS \(target) or later, the runner's deployment target (Apps/DeviceRunner/DeviceRunner.xcodeproj): "))
+        #expect(refused.error.contains("(iPad12,1, iOS 15.0, available, below the floor)"))
+    }
+
+    @Test func `E-BENCH-7 a rehearsal takes only an iPad on the OS floor`() throws {
+        let standIn = try DeviceRunStandIn("rehearsal-floor")
+        defer { standIn.remove() }
+        // An iPad a patch below the floor is passed over for one on it exactly, and a busy one on it too.
+        let some = try standIn.file(
+            "some.json",
+            """
+            [{"name": "iPad Air", "version": "26.3.9", "available": true},
+             {"name": "iPad mini", "version": "26.4", "available": true},
+             {"name": "iPad Pro 11", "version": "27.0", "available": false}]
+            """)
+        let none = try standIn.file("none.json", "[{\"name\": \"iPad Air\", \"version\": \"26.3.9\", \"available\": true}]")
+
+        let picked = try standIn.run(["pick", some, "--rehearsal"])
+        let refused = try standIn.run(["pick", none, "--rehearsal"])
+
+        #expect(picked.code == 0, "\(picked.error)")
+        #expect(picked.output.hasPrefix("device: iPad mini, iOS 26.4, model not named (a rehearsal: its report is not evidence)\n"))
+        #expect(refused.code == 1)
+        #expect(
+            refused.error == "device-run: TestingBot offers no available real iPad on iOS 26.4 or later, the runner's deployment "
+                + "target (Apps/DeviceRunner/DeviceRunner.xcodeproj): 1 real iPad(s) offered, 0 an iPad (9th generation), 0 of those "
+                + "available, 0 of those on iOS 26.4 or later. iPad (9th generation): none offered; rehearsal candidate: iPad Air "
+                + "(model not named, iOS 26.3.9, available, below the floor)\n")
     }
 
     /// The answers of a run that fails at one step, the step's line, and the files written (none: no folder).
     static let failures: [(name: String, answers: [DeviceRunStandIn.Answer], said: String, written: [String])] = {
         let good = answers(log: deviceLog(report()))
-        let sources = ["console.log", "junit-77.xml"]
+        let sources = ["junit-77.xml", logFile]
+        let noTests = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites tests=\"0\" failures=\"0\"></testsuites>\n"
+        let notInstalled = "{\"status\": \"FAILED\", \"success\": false, \"error\": \"Failed to install\\n the app on the device\", "
+            + "\"test\": {\"sessionId\": \"ab_12-c\"}}"
         func junitAnswer(_ xml: String) -> DeviceRunStandIn.Answer {
             .init("GET", project + "/77/junit_report", 200, Self.junitAnswer(xml))
         }
@@ -267,17 +363,28 @@ import Testing
                 + "junit: no failure in the JUnit report carries a report\n", sources),
             ("the measuring test failed", Array(good[0...9]) + [junitAnswer(junit(carrying: report(), failure: "the run did not end within 900 s"))],
              "device-run: junit: the measuring test testTheRunReachesItsEnd failed: the run did not end within 900 s (a report came back)\n",
-             ["console.log", "device-run.json", "junit-77.xml"]),
+             ["device-run.json", "junit-77.xml", logFile]),
             ("the measuring test failed with an empty message: its text is said",
              Array(good[0...9]) + [junitAnswer(junit(carrying: report(), failure: ""))],
              "device-run: junit: the measuring test testTheRunReachesItsEnd failed: RunnerUITests.swift:22: (a report came back)\n",
-             ["console.log", "device-run.json", "junit-77.xml"]),
+             ["device-run.json", "junit-77.xml", logFile]),
+            // HE-180: the second rehearsal's end, a JUnit report of tests="0", is no test ran and not no measuring test.
+            ("a JUnit report with no test case",
+             Array(good[0...8]) + [.init("GET", logURL, 200, "nothing\n"), junitAnswer(noTests)],
+             "device-run: junit: no test ran: the JUnit report holds no test case; saved: \(logFile), junit-77.xml\n", sources),
+            ("a JUnit report with no test case and no session log",
+             Array(good[0...6]) + [run("{\"status\": \"FAILED\"}"), junitAnswer(noTests)],
+             "device-run: junit: no test ran: the JUnit report holds no test case; saved: junit-77.xml\n", ["junit-77.xml"]),
+            ("a run that says the app did not install, whatever its JUnit report",
+             Array(good[0...6]) + [run(notInstalled), good[8], .init("GET", logURL, 200, "nothing\n"), junitAnswer(junit(carrying: nil))],
+             "device-run: run 77: TestingBot says the app did not install: Failed to install the app on the device; no test ran; "
+                + "saved: \(logFile), junit-77.xml\n", sources),
             ("the measuring test failed without a report",
              Array(good[0...8]) + [.init("GET", logURL, 200, "nothing\n"), junitAnswer(junit(carrying: nil, failure: "HEARTH-DEVICE-RUN-FAULT"))],
              "device-run: junit: the measuring test testTheRunReachesItsEnd failed: HEARTH-DEVICE-RUN-FAULT\n", sources),
             ("no measuring test", Array(good[0...9]) + [junitAnswer(junit(carrying: report(), measured: false))],
              "device-run: junit: no test case is the measuring test testTheRunReachesItsEnd\n",
-             ["console.log", "device-run.json", "junit-77.xml"]),
+             ["device-run.json", "junit-77.xml", logFile]),
             ("a report that holds the secret", Array(good[0...8]) + [.init("GET", logURL, 200, deviceLog(holdingSecret)), good[10]],
              "device-run: report: it holds the key or the secret, so it is not written\n", sources),
             ("a device list that is no list", [.init("GET", api + "/devices", 200, "{\"devices\": []}")],
@@ -421,7 +528,7 @@ import Testing
         let carried = Self.report(DeviceIdentity(model: "iPad12,2", gpu: "Apple A13 GPU", system: "Version 27.1"))
         let two = Self.deviceLog(logs) + Self.deviceLog(carried)
         let cases: [(name: String, log: String, wins: DeviceRunReport, from: String)] = [
-            ("one report in the logs", Self.deviceLog(logs), logs, "the session's logs (console.log)"),
+            ("one report in the logs", Self.deviceLog(logs), logs, "the session's logs (log-*.txt)"),
             ("two different reports in the logs", two, carried, "the carrier test's failure (junit-*.xml)"),
             ("none in the logs", "nothing\n", carried, "the carrier test's failure (junit-*.xml)"),
         ]
@@ -491,7 +598,7 @@ import Testing
         #expect(try standIn.calls().filter { $0.tool == "curl" }.map(\.url) == answers.map(\.url))
         let folder = try #require(try standIn.runFolders().first)
         #expect(try standIn.runFolders().count == 1)
-        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == ["console.log", "device-run.json", "junit-77.xml"])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == ["device-run.json", "junit-77.xml", Self.logFile])
         #expect(try Data(contentsOf: folder.appendingPathComponent("device-run.json")) == report.encoded())
         #expect(result.output.contains("report from: the carrier test's failure (junit-*.xml)\n"))
         // A failed run prints no summary of its report: the report is the file's.
@@ -524,7 +631,7 @@ import Testing
         let result = try standIn.run(["run"])
 
         #expect(result.code == 1)
-        #expect(result.output == "device: iPad (9th generation), iOS 17.4, iPad12,2 (the floor iPad)\n")
+        #expect(result.output == Self.floorLine + "\n")
         #expect(result.error == "device-run: build: xcodebuild not found on PATH\n")
         #expect(try standIn.calls().map(\.tool) == ["curl"])
         #expect(try standIn.runFolders().isEmpty)
@@ -547,7 +654,7 @@ import Testing
         #expect(result.error == "device-run: unexpected AttributeError: 'str' object has no attribute 'get'\n")
         #expect(try standIn.calls().filter { $0.tool == "curl" }.map(\.url) == answers.map(\.url))
         let folder = try #require(try standIn.runFolders().first)
-        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == ["console.log", "device-run.json", "junit-77.xml"])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == ["device-run.json", "junit-77.xml", Self.logFile])
         #expect(try Data(contentsOf: folder.appendingPathComponent("device-run.json")) == Data((body + "\n").utf8))
         let said = result.output + result.error
         #expect(!said.contains(Self.key) && !said.contains(Self.secret))
@@ -625,11 +732,82 @@ import Testing
         // The session's answer is the API's and carries the credentials; the logs' URLs are not and do not.
         #expect(curls[8].stdin == "user = \"\(Self.key):\(Self.secret)\"\n")
         #expect(curls[9].stdin == "" && curls[10].stdin == "")
+        // Each log in a file of its own, named by where it was found, `[0]` written as `_0_`.
         let folder = try #require(try standIn.runFolders().first)
         #expect(
-            try String(contentsOf: folder.appendingPathComponent("console.log"), encoding: .utf8)
-                == "==== run-77.logs.device\n" + log + "\n==== run-77.logs.more[0]\nan XCUITest log without a report\n\n")
+            try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted()
+                == ["device-run.json", "junit-77.xml", Self.logFile, "log-run-77.logs.more_0_.txt"])
+        #expect(try String(contentsOf: folder.appendingPathComponent(Self.logFile), encoding: .utf8) == log)
+        #expect(
+            try String(contentsOf: folder.appendingPathComponent("log-run-77.logs.more_0_.txt"), encoding: .utf8)
+                == "an XCUITest log without a report\n")
         #expect(try Data(contentsOf: folder.appendingPathComponent("device-run.json")) == report.encoded())
+    }
+
+    /// A run whose session log is `data` as TestingBot serves it, its JUnit report carrying `carried`.
+    static func run(log data: Data, carried: DeviceRunReport?, _ name: String) throws -> (DeviceRunStandIn, (code: Int32, output: String, error: String)) {
+        let standIn = try DeviceRunStandIn(name)
+        var answers = Self.answers(log: "", carried: carried)
+        answers[9] = .init("GET", Self.logURL, 200, data: data)
+        try standIn.credentials(Self.key + ":" + Self.secret)
+        try standIn.answer(answers)
+        return (standIn, try standIn.run(["run"]))
+    }
+
+    @Test func `E-BENCH-7 a gzip log is decompressed saved and searched for the report`() throws {
+        // HE-180: TestingBot serves its session logs gzip-compressed; here in two members, as a gzip may come.
+        let report = Self.report()
+        let log = Data(Self.deviceLog(report).utf8)
+        let (standIn, result) = try Self.run(log: Gzip.member(log.prefix(100)) + Gzip.member(log.dropFirst(100)), carried: nil, "gzip")
+        defer { standIn.remove() }
+
+        #expect(result.code == 0, "\(result.output)\(result.error)")
+        #expect(result.output.contains("report from: the session's logs (log-*.txt)\n"))
+        let folder = try #require(try standIn.runFolders().first)
+        #expect(try Data(contentsOf: folder.appendingPathComponent(Self.logFile)) == log)
+        #expect(try Data(contentsOf: folder.appendingPathComponent("device-run.json")) == report.encoded())
+    }
+
+    @Test func `E-BENCH-7 a log that is not gzip is kept byte for byte`() throws {
+        // A lone 1f byte first, and bytes that are not UTF-8: written as they came, the report still read.
+        let report = Self.report()
+        let log = Data([0x1F, 0x41, 0x0A]) + Data(Self.deviceLog(report).utf8) + Data([0xFF, 0xFE, 0x0A])
+        let (standIn, result) = try Self.run(log: log, carried: nil, "not-gzip")
+        defer { standIn.remove() }
+
+        #expect(result.code == 0, "\(result.output)\(result.error)")
+        let folder = try #require(try standIn.runFolders().first)
+        #expect(try Data(contentsOf: folder.appendingPathComponent(Self.logFile)) == log)
+        #expect(try Data(contentsOf: folder.appendingPathComponent("device-run.json")) == report.encoded())
+        #expect(!result.output.contains("does not decompress"))
+    }
+
+    @Test func `E-BENCH-7 a log that starts like gzip and does not decompress is kept and said`() throws {
+        let report = Self.report()
+        let whole = Gzip.member(Data(Self.deviceLog(report).utf8))
+        // Cut inside its first block, before any marker: the stored blocks hold the text as it is.
+        let cut = whole.prefix(40)
+        let (standIn, result) = try Self.run(log: cut, carried: report, "gzip-cut")
+        defer { standIn.remove() }
+
+        #expect(result.code == 0, "\(result.output)\(result.error)")
+        #expect(result.output.contains("log run-77.logs.device: it starts as gzip and does not decompress, so it is kept as it came\n"))
+        #expect(result.output.contains("report from: the carrier test's failure (junit-*.xml)\n"))
+        let folder = try #require(try standIn.runFolders().first)
+        #expect(try Data(contentsOf: folder.appendingPathComponent(Self.logFile)) == cut)
+    }
+
+    @Test func `E-BENCH-7 extract reads a gzip log`() throws {
+        let standIn = try DeviceRunStandIn("extract-gzip")
+        defer { standIn.remove() }
+        let report = Self.report()
+        let file = standIn.url.appendingPathComponent("device.log.gz")
+        try Gzip.member(Data(Self.deviceLog(report).utf8)).write(to: file)
+
+        let result = try standIn.run(["extract", file.path])
+
+        #expect(result.code == 0, "\(result.error)")
+        #expect(Data(result.output.utf8) == report.encoded())
     }
 
     @Test func `E-BENCH-7 a busy floor iPad a simulator and an iPad Pro 12.9 are not picked`() throws {
@@ -642,9 +820,9 @@ import Testing
         let iPhones = try standIn.run(["pick", try standIn.file("phones.json", "[{\"name\": \"iPhone 15\", \"version\": \"17\"}]"), "--rehearsal"])
 
         #expect(refused.code == 1)
-        #expect(refused.error.hasPrefix("device-run: TestingBot offers no available iPad (9th generation) (iPad12,1 or iPad12,2): 3 real iPad(s)"))
+        #expect(refused.error == Self.noFloorRefusal)
         #expect(rehearsal.code == 0)
-        #expect(rehearsal.output.hasPrefix("device: iPad Pro 12.9, iOS 18.0, iPad13,8 (a rehearsal: its report is not evidence)\n"))
+        #expect(rehearsal.output.hasPrefix("device: iPad Pro 12.9, iOS 26.5, iPad13,8 (a rehearsal: its report is not evidence)\n"))
         let notJSON = try standIn.file("broken.json", "[{")
         let broken = try standIn.run(["pick", notJSON])
         let missing = try standIn.run(["pick", notJSON + ".absent"])
@@ -652,8 +830,9 @@ import Testing
         #expect(missing.code == 1 && missing.error == "device-run: cannot read \(notJSON).absent\n")
         #expect(iPhones.code == 1)
         #expect(
-            iPhones.error == "device-run: TestingBot offers no available real iPad at all: 0 real iPad(s) offered, "
-                + "0 an iPad (9th generation), 0 of those available\n")
+            iPhones.error == "device-run: TestingBot offers no available real iPad on iOS 26.4 or later, the runner's deployment "
+                + "target (Apps/DeviceRunner/DeviceRunner.xcodeproj): 0 real iPad(s) offered, 0 an iPad (9th generation), 0 of "
+                + "those available, 0 of those on iOS 26.4 or later. iPad (9th generation): none offered; rehearsal candidate: none\n")
     }
 
     @Test func `E-BENCH-7 a rehearsal run writes a report that is no evidence and says so`() throws {
@@ -668,7 +847,7 @@ import Testing
 
         #expect(result.code == 0, "\(result.error)")
         let lines = result.output.split(separator: "\n").map(String.init)
-        #expect(lines.first == "device: iPad Pro 12.9, iOS 18.0, iPad13,8 (a rehearsal: its report is not evidence)")
+        #expect(lines.first == "device: iPad Pro 12.9, iOS 26.5, iPad13,8 (a rehearsal: its report is not evidence)")
         #expect(lines.contains("evidence: false (a rehearsal: not the floor device, or the run did not finish)"))
         let folder = try #require(try standIn.runFolders().first)
         #expect(try Data(contentsOf: folder.appendingPathComponent("device-run.json")) == report.encoded())
@@ -687,12 +866,12 @@ import Testing
         #expect(result.code == 0, "\(result.output)")
         #expect(!result.output.contains("FAIL"))
         #expect(counts.count == 2 && counts.first == counts.last)
-        // 31 checks as built (HE-176), the seeded properties among them.
-        #expect((counts.first ?? 0) >= 31)
+        // 38 checks as built (HE-180), the seeded properties among them.
+        #expect((counts.first ?? 0) >= 38)
         #expect(try standIn.calls().isEmpty)
         let script = try Repo.read("scripts/device-run")
         for property in [
-            "(1000 seeded logs)", "(1000 seeded cuts)", "(1000 seeded shuffles)", "(1000 seeded texts)",
+            "(1000 seeded logs)", "(1000 seeded cuts)", "(1000 seeded shuffles)", "(1000 seeded texts)", "(1000 seeded byte strings)",
             "a carried report under any prefix and among other lines comes back byte for byte (1000 seeded logs)",
             "a zip keeps a symlink as a symlink and does not walk a linked folder",
         ] {
@@ -825,7 +1004,7 @@ import Testing
             #expect(!text.contains("signed0123"), "\(file.path)")
         }
         let folder = try #require(try standIn.runFolders().first)
-        let console = try String(contentsOf: folder.appendingPathComponent("console.log"), encoding: .utf8)
+        let console = try String(contentsOf: folder.appendingPathComponent(Self.logFile), encoding: .utf8)
         #expect(console.contains("launching dev.hearth.DeviceRunner [***]:[***] key=[***] secret=[***]"))
         // The report itself came through as it was.
         #expect(try Data(contentsOf: folder.appendingPathComponent("device-run.json")) == report.encoded())
@@ -833,6 +1012,25 @@ import Testing
             let args = call.args.joined(separator: " ")
             #expect(!args.contains(Self.key) && !args.contains(Self.secret), "\(call.tool)")
         }
+    }
+
+    @Test func `E-BENCH-6 a gzip log that echoes the credentials is written masked`() throws {
+        // Masked after it is decompressed: in the compressed bytes the echo could not be seen. A byte that is not
+        // UTF-8 beside it is kept.
+        let report = Self.report()
+        let echo = " \(Self.key):\(Self.secret)"
+        let log = Data(Self.deviceLog(report, echo: echo).utf8) + Data([0xFF, 0x0A])
+        let (standIn, result) = try Self.run(log: Gzip.member(log), carried: nil, "gzip-echo")
+        defer { standIn.remove() }
+
+        #expect(result.code == 0, "\(result.output)\(result.error)")
+        let folder = try #require(try standIn.runFolders().first)
+        let written = try Data(contentsOf: folder.appendingPathComponent(Self.logFile))
+        let masked = String(decoding: log, as: UTF8.self).replacingOccurrences(of: echo, with: " [***]:[***]")
+        #expect(written == Data(masked.utf8).dropLast(4) + Data([0xFF, 0x0A]))
+        let text = String(decoding: written, as: UTF8.self)
+        #expect(!text.contains(Self.key) && !text.contains(Self.secret))
+        #expect(try Data(contentsOf: folder.appendingPathComponent("device-run.json")) == report.encoded())
     }
 
     @Test func `E-BENCH-6 a final newline is taken and the self-test reads no credentials`() throws {
@@ -864,6 +1062,8 @@ struct DeviceRunStandIn {
         let status: Int
         let body: String
         let curlExit: Int
+        /// A body of bytes, sent instead of `body` when there is one (a gzip log, bytes that are not UTF-8).
+        let bodyBase64: String?
 
         init(_ method: String, _ url: String, _ status: Int, _ body: String, curlExit: Int = 0) {
             self.method = method
@@ -871,6 +1071,16 @@ struct DeviceRunStandIn {
             self.status = status
             self.body = body
             self.curlExit = curlExit
+            self.bodyBase64 = nil
+        }
+
+        init(_ method: String, _ url: String, _ status: Int, data: Data) {
+            self.method = method
+            self.url = url
+            self.status = status
+            self.body = ""
+            self.curlExit = 0
+            self.bodyBase64 = data.base64EncodedString()
         }
     }
 
@@ -936,8 +1146,13 @@ struct DeviceRunStandIn {
         if answer["curlExit"]:
             sys.stderr.write("stand-in: could not resolve\n")
             sys.exit(answer["curlExit"])
-        with open(after("--output"), "w") as f:
-            f.write(answer["body"])
+        if answer.get("bodyBase64") is not None:
+            import base64
+            with open(after("--output"), "wb") as f:
+                f.write(base64.b64decode(answer["bodyBase64"]))
+        else:
+            with open(after("--output"), "w") as f:
+                f.write(answer["body"])
         sys.stdout.write(str(answer["status"]))
         """#
 
@@ -1093,6 +1308,41 @@ struct DeviceRunStandIn {
     /// A folder name for an argument: its characters as numbers, so two arguments never share a folder.
     static func spelled(_ text: String) -> String {
         "x" + text.unicodeScalars.map { String($0.value) }.joined(separator: "-")
+    }
+}
+
+/// One gzip member (RFC 1952) of `data`, its deflate stream of stored blocks (RFC 1951): a log as TestingBot
+/// serves it, made without a compressor.
+enum Gzip {
+    static func member(_ data: Data) -> Data {
+        var out = Data([0x1F, 0x8B, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03])
+        let bytes = [UInt8](data)
+        var start = 0
+        repeat {
+            let count = min(65_535, bytes.count - start)
+            let last: UInt8 = start + count == bytes.count ? 1 : 0
+            out.append(last)
+            out.append(contentsOf: little(UInt32(count), 2) + little(UInt32(~UInt16(count)), 2))
+            out.append(contentsOf: bytes[start..<(start + count)])
+            start += count
+        } while start < bytes.count
+        out.append(contentsOf: little(crc32(bytes), 4) + little(UInt32(truncatingIfNeeded: bytes.count), 4))
+        return out
+    }
+
+    static func little(_ value: UInt32, _ count: Int) -> [UInt8] {
+        (0..<count).map { UInt8(truncatingIfNeeded: value >> (8 * $0)) }
+    }
+
+    static func crc32(_ bytes: [UInt8]) -> UInt32 {
+        var crc: UInt32 = 0xFFFF_FFFF
+        for byte in bytes {
+            crc ^= UInt32(byte)
+            for _ in 0..<8 {
+                crc = crc & 1 == 1 ? (crc >> 1) ^ 0xEDB8_8320 : crc >> 1
+            }
+        }
+        return ~crc
     }
 }
 #endif

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The device runner on a TestingBot real iPad (HE-158, HE-176; E-BENCH-5..8). Started by the owner or the
+"""The device runner on a TestingBot real iPad (HE-158, HE-176, HE-180; E-BENCH-5..8). Started by the owner or the
 supervisor, never by the gate: it reaches the network and reads credentials.
 
   scripts/device-run run [--rehearsal] [--team TEAMID] [--runs DIR] [--derived-data DIR]
@@ -8,28 +8,34 @@ supervisor, never by the gate: it reaches the network and reads credentials.
   scripts/device-run pick DEVICES.json [--rehearsal]
   scripts/device-run --self-test
 
-run      Reads the credentials, asks TestingBot for its devices and picks an available real iPad (9th generation)
-         (iPad12,1 or iPad12,2; of several the highest system version), builds Apps/DeviceRunner and its UI test
+run      Reads the credentials and the runner's OS floor (the highest IPHONEOS_DEPLOYMENT_TARGET of
+         Apps/DeviceRunner/DeviceRunner.xcodeproj, read at run time), asks TestingBot for its devices and picks an
+         available real iPad (9th generation) (iPad12,1 or iPad12,2; of several the highest system version) whose
+         iOS version is at least that floor, compared as dotted numbers; builds Apps/DeviceRunner and its UI test
          for the device (`xcodebuild build-for-testing`, Release, generic iOS; unsigned for TestingBot to
          re-sign, or with --team signed by that development team), uploads the app as DeviceRunner.ipa and then
          the UI test runner as a zip to that app's project, starts the XCUITest on the picked iPad, polls each
          run until it ends (at the poll limit, or when TestingBot cancelled a run, it stops every run still
-         going), reads each run's session logs
+         going), reads each run's session logs as bytes (a gzip one decompressed, anything else kept as it came)
          and its JUnit report, and writes .build/device-runs/<UTC time>/device-run.json beside the sources it
-         read: console.log and junit-<run id>.xml. The report is taken from the logs when they hold exactly one,
-         else from the carrier test's failure in the JUnit report; the measuring test's verdict is read from the
-         JUnit report apart from the carrier. Without an iPad (9th generation) it stops before the build;
-         --rehearsal then runs on another real iPad, whose report says `evidence: false`. Whether a report is
+         read: log-<where>.txt per log and junit-<run id>.xml. The report is taken from the logs when they hold
+         exactly one, else from the carrier test's failure in the JUnit report. A run whose answer says the app
+         did not install, or JUnit reports holding no test case, end saying that no test ran and naming the
+         files saved; otherwise the measuring test's verdict is read from the JUnit report apart from the
+         carrier. Without an iPad (9th generation) on the OS floor it stops before the build, naming each one
+         offered and the best rehearsal candidate with model, iOS version and availability; --rehearsal then
+         runs on another real iPad on the OS floor, whose report says `evidence: false`. Whether a report is
          evidence is the report's own `evidence` (docs/schema/device-run.md), never this script's.
-extract  The report of one or more saved logs (an Xcode console, a device log, a JUnit report): its console lines
-         between the markers, or its carried line, to stdout or FILE. The same report in two logs, or in both
-         forms in one, is one; two different ones are refused.
+extract  The report of one or more saved logs (an Xcode console, a device log, a JUnit report; a gzip file is
+         decompressed first): its console lines between the markers, or its carried line, to stdout or FILE.
+         The same report in two logs, or in both forms in one, is one; two different ones are refused.
 pick     The device `run` would pick from a saved device list (the JSON of GET /v1/devices).
 
 Credentials: ~/.testingbot, one line KEY:SECRET, mode 600, and nowhere else. They are read before anything is
 built or called, go to curl on its stdin (never on a command line) and only to https://api.testingbot.com, and
 every line printed and every file written has them replaced by [***]. No URL from an answer is printed or written
-(a signed log URL is a token of its own); answers are not stored, except the logs and JUnit reports, masked.
+(a signed log URL is a token of its own); answers are not stored, except the logs and JUnit reports, masked
+(a log's bytes, decompressed, with the credentials replaced and every other byte kept).
 
 The one network seam is `http`: every call is one `curl` process. The tests put a stand-in curl and xcodebuild
 first on PATH and replay recorded answers (Tests/HearthEngineTests/DeviceRunScriptTests.swift).
@@ -39,7 +45,8 @@ support/api/app-automate, support/api/devices, support/api/tests; read by the su
 Not checked here; each is read in one place:
   A1 documented: https://api.testingbot.com/v1, basic authentication with key and secret
   A2 documented: GET /devices, a JSON array of objects with `available`, `name`, `version`, a model identifier
-     in `model_number`, and `real_device` when present (the alternative spellings in `describe` are ours)
+     in `model_number`, and `real_device` when present (the alternative spellings in `describe` are ours; the
+     OS version is also read as `os_version`, HE-180)
   A3 documented: POST /app-automate/xcuitest/app, multipart `file` the .ipa, answers {"id": <project id>}; then
      POST /app-automate/xcuitest/<id>/tests, multipart `file` a zip whose root is the runner bundle.
      Assumed: the second answer is not documented, so any 2xx is taken
@@ -58,16 +65,22 @@ Not checked here; each is read in one place:
      measuring test read; XCUITest gives the carrier test the label's whole accessibility value, and the
      JUnit failure's message and text keep its one base64 line of several KB whole (neither Apple nor
      TestingBot documents either: a line cut short is refused as not base64 or not a version 3 report)
+     Seen on 2026-12-17 (the second rehearsal, HE-180): the session logs come gzip-compressed
+  A8 assumed: a run that could not install the app or its runner says so in its answer, a string value (at any
+     depth, holding no URL) naming `install` with `fail`, `error`, `unable`, `could not`, `cannot` or `not`; its
+     words are said, cut at 200 characters
 
 Exit codes: 0 the report came back, is written and the measuring test passed; 1 refused by this script
-(arguments, credentials, team id, no iPad offered, the build or no xcodebuild, a log without exactly one report
-for `extract`, a saved device list for `pick` that is not one); 2 TestingBot or the network: no curl, a call that
-failed or an answer not as documented, a run TestingBot cancelled or the poll limit (each after the stops), a
-JUnit report without the measuring test or with it failed, no report in either source or a report holding a
-credential, and an error nobody foresaw.
+(arguments, credentials, team id, a project file naming no deployment target, no iPad offered on the OS floor,
+the build or no xcodebuild, a log without exactly one report for `extract`, a saved device list for `pick` that
+is not one); 2 TestingBot or the network: no curl, a call that failed or an answer not as documented, a run
+TestingBot cancelled or the poll limit (each after the stops), a run that says it did not install or JUnit
+reports holding no test case (no test ran), a JUnit report without the measuring test or with it failed, no
+report in either source or a report holding a credential, and an error nobody foresaw.
 """
 import base64
 import binascii
+import gzip
 import json
 import os
 import random
@@ -78,6 +91,7 @@ import sys
 import tempfile
 import time
 import zipfile
+import zlib
 from xml.etree import ElementTree
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -102,6 +116,8 @@ ID = re.compile(r"[A-Za-z0-9_-]+")
 MASK = "[***]"
 
 PROJECT = os.path.join("Apps", "DeviceRunner", "DeviceRunner.xcodeproj")
+# The runner's OS floor is the project's own setting, read at run time (HE-180): a device below it cannot install.
+TARGET = re.compile(r'IPHONEOS_DEPLOYMENT_TARGET\s*=\s*"?([0-9][0-9.]*)"?\s*;')
 SCHEME = "DeviceRunner"
 APP = "DeviceRunner.app"
 RUNNER = "DeviceRunnerUITests-Runner.app"
@@ -321,7 +337,7 @@ def describe(device):
     return {
         "id": str(field(device, "id") or ""),
         "name": name,
-        "version": str(field(device, "version", "platform_version", "platformVersion") or ""),
+        "version": str(field(device, "version", "os_version", "platform_version", "platformVersion") or ""),
         "model": model,
         "real": (real is None or bool(real)) and "simulator" not in name.lower(),
         "available": available is None or bool(available),
@@ -341,28 +357,72 @@ def version_key(version):
     return tuple(numbers + [0] * (4 - len(numbers)))
 
 
+def meets(device, minimum):
+    """Whether the device's OS version is at least `minimum`, both read as dotted numbers. A version that is
+    missing or holds no number meets nothing: an unknown OS is not shown to install the runner."""
+    return bool(re.search(r"\d", device["version"])) and version_key(device["version"]) >= version_key(minimum)
+
+
+def shown(path):
+    return os.path.relpath(path, ROOT) if path.startswith(ROOT + os.sep) else path
+
+
+def deployment_target(path):
+    """The runner's OS floor: the highest IPHONEOS_DEPLOYMENT_TARGET of the project file at `path` (a device must
+    install every configuration), or Refusal(1) for a file that cannot be read or names none."""
+    try:
+        with open(path, "rb") as f:
+            text = f.read().decode("utf-8", errors="replace")
+    except OSError:
+        raise Refusal(1, "cannot read %s for the runner's deployment target" % shown(path))
+    found = TARGET.findall(text)
+    if not found:
+        raise Refusal(1, "%s names no IPHONEOS_DEPLOYMENT_TARGET" % shown(path))
+    return max(found, key=version_key)
+
+
+def order(devices):
+    return sorted(devices, key=lambda d: (tuple(-n for n in version_key(d["version"])), d["name"], d["id"]))
+
+
 def best(devices):
-    return sorted(devices, key=lambda d: (tuple(-n for n in version_key(d["version"])), d["name"], d["id"]))[0]
+    return order(devices)[0]
 
 
-def pick(devices, rehearsal):
-    """(the device, whether it is the floor iPad) of a device list, or Refusal(1)."""
+def listed(device, minimum):
+    return "%s (%s, iOS %s, %s%s)" % (
+        device["name"], device["model"] or "model not named", device["version"] or "?",
+        "available" if device["available"] else "busy", "" if meets(device, minimum) else ", below the floor")
+
+
+def pick(devices, rehearsal, minimum):
+    """(the device, whether it is the floor iPad) of a device list, or Refusal(1). Every device picked is a real
+    iPad, available, on iOS `minimum` (the runner's deployment target) or later. A refusal names each iPad
+    (9th generation) offered and the best rehearsal candidate, with its model, OS version and availability."""
     if not isinstance(devices, list) or not all(isinstance(d, dict) for d in devices):
         raise Refusal(2, "devices: TestingBot's answer is not a list of devices")
     ipads = [d for d in map(describe, devices) if d["real"] and is_ipad(d)]
     floor = [d for d in ipads if is_floor(d)]
     free = [d for d in floor if d["available"]]
-    if free:
-        return best(free), True
-    counts = "%d real iPad(s) offered, %d an iPad (9th generation), %d of those available" % (
-        len(ipads), len(floor), len(free))
+    able = [d for d in free if meets(d, minimum)]
+    if able:
+        return best(able), True
+    others = [d for d in ipads if d["available"] and meets(d, minimum)]
+    if rehearsal and others:
+        return best(others), False
+    below = [d for d in ipads if d["available"] and not is_floor(d)]
+    candidate = best(others or below) if others or below else None
+    named = "iPad (9th generation): %s; rehearsal candidate: %s" % (
+        ", ".join(listed(d, minimum) for d in order(floor)) or "none offered",
+        listed(candidate, minimum) if candidate else "none")
+    counts = "%d real iPad(s) offered, %d an iPad (9th generation), %d of those available, %d of those on iOS %s or later" % (
+        len(ipads), len(floor), len(free), len(able), minimum)
+    on = "on iOS %s or later, the runner's deployment target (%s)" % (minimum, PROJECT)
     if not rehearsal:
-        raise Refusal(1, "TestingBot offers no available iPad (9th generation) (%s): %s. --rehearsal runs on another "
-                         "real iPad, and its report is not evidence" % (" or ".join(FLOOR_MODELS), counts))
-    others = [d for d in ipads if d["available"]]
-    if not others:
-        raise Refusal(1, "TestingBot offers no available real iPad at all: %s" % counts)
-    return best(others), False
+        raise Refusal(1, "TestingBot offers no available iPad (9th generation) (%s) %s: %s. %s. --rehearsal runs on "
+                         "another real iPad on iOS %s or later, and its report is not evidence" % (
+                             " or ".join(FLOOR_MODELS), on, counts, named, minimum))
+    raise Refusal(1, "TestingBot offers no available real iPad %s: %s. %s" % (on, counts, named))
 
 
 def capabilities(device):
@@ -583,8 +643,47 @@ def stop_going(credentials, base, last):
     return len(going)
 
 
+GZIP = b"\x1f\x8b"
+
+
+def log_bytes(data):
+    """(the bytes of a log, whether it starts as gzip and does not decompress). A gzip body (TestingBot serves its
+    session logs so, HE-180) is decompressed, several members too; anything else, and a gzip that does not
+    decompress, is kept as it came. Nothing here decodes text: a log is saved as bytes."""
+    if not data.startswith(GZIP):
+        return data, False
+    try:
+        return gzip.decompress(data), False
+    except (OSError, EOFError, zlib.error):
+        return data, True
+
+
+def text_of(data):
+    """A log's text, for the marker search only."""
+    return data.decode("utf-8", errors="replace")
+
+
+def redact_bytes(data, secrets):
+    """`redact` of bytes, through latin-1, which maps every byte to one character and back: the credentials are
+    ASCII, so they are masked, and every other byte, UTF-8 or not, is kept."""
+    return redact(data.decode("latin-1"), secrets).encode("latin-1")
+
+
+def log_names(wheres):
+    """One file name per log, `log-<where>.txt`: a character outside letters, digits, '.', '_' and '-' becomes
+    '_', a stem is cut at 200 characters, and a name already taken gets -2, -3 and so on."""
+    names = []
+    for where in wheres:
+        stem = "log-" + re.sub(r"[^A-Za-z0-9._-]", "_", where)[:200]
+        name, n = stem + ".txt", 2
+        while name in names:
+            name, n = "%s-%d.txt" % (stem, n), n + 1
+        names.append(name)
+    return names
+
+
 def sources(credentials, base, runs):
-    """The logs of each run's session and each run's JUnit report: ([(where, text)], [(run id, xml)], cases)."""
+    """The logs of each run's session and each run's JUnit report: ([(where, bytes)], [(run id, xml)], cases)."""
     logs, junits, cases = [], [], []
     for rid, value in runs:
         step = "run %s" % rid
@@ -592,8 +691,10 @@ def sources(credentials, base, runs):
         if session is not None:
             named = answer(credentials, "session", "GET", "%s/tests/%s" % (API, session))
             for where, url in log_urls(named, "run-%s" % rid):
-                data = answer(credentials, "log %s" % where, "GET", url, decode=False)
-                logs.append((where, data.decode("utf-8", errors="replace")))
+                data, broken = log_bytes(answer(credentials, "log %s" % where, "GET", url, decode=False))
+                if broken:
+                    say("log %s: it starts as gzip and does not decompress, so it is kept as it came" % where)
+                logs.append((where, data))
         step = "junit %s" % rid
         got = answer(credentials, step, "GET", "%s/%s/junit_report" % (base, rid))
         xml = got.get("junit_report") if isinstance(got, dict) else None
@@ -629,6 +730,31 @@ def log_urls(value, path="", under_log=False):
             else:
                 found += log_urls(item, here, under_log)
     return found
+
+
+INSTALL = re.compile(r"install", re.I)
+FAULT = re.compile(r"fail|error|unable|could not|couldn't|cannot|can't|\bnot\b", re.I)
+
+
+def strings(value):
+    """Every string value of an answer, at any depth, in its order."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [s for item in value.values() for s in strings(item)]
+    if isinstance(value, list):
+        return [s for item in value for s in strings(item)]
+    return []
+
+
+def not_installed(runs):
+    """(run id, its words) of the first run whose last answer says the app or its runner did not install (A8), or
+    None. A string holding a URL is not read: no URL from an answer is printed."""
+    for rid, value in runs:
+        for said in strings(value):
+            if INSTALL.search(said) and FAULT.search(said) and "://" not in said:
+                return rid, " ".join(said.split())[:200]
+    return None
 
 
 # The run -----------------------------------------------------------------------------------------------------
@@ -671,8 +797,9 @@ def run(options, sleep=time.sleep):
         raise Refusal(1, "--team must be a development team id: ten upper-case letters or digits")
     credentials = read_credentials(os.path.expanduser("~"))
     SECRETS = credentials
+    minimum = deployment_target(os.path.join(ROOT, PROJECT, "project.pbxproj"))
     devices = answer(credentials, "devices", "GET", API + "/devices")
-    device, floor = pick(devices, options.rehearsal)
+    device, floor = pick(devices, options.rehearsal, minimum)
     say(device_line(device, floor))
     ipa, runner = build(ROOT, options.derived_data, options.team)
     say("built: %s and %s" % (os.path.basename(ipa), os.path.basename(runner)))
@@ -687,18 +814,23 @@ def run(options, sleep=time.sleep):
     runs = poll(credentials, base, options, sleep)
     logs, junits, cases = sources(credentials, base, runs)
     folder = stamp_folder(options.runs)
-    # `write` masks the credentials in the sources; the report is taken from them as they came, so that a mask
-    # never changes its bytes, and one that holds a credential is not written at all.
-    if logs:
-        write(os.path.join(folder, "console.log"), "".join("==== %s\n%s\n" % (where, text) for where, text in logs))
+    # Each log goes to its own file, its bytes as they came (decompressed) with the credentials masked; the report
+    # is taken from the sources as they came, so that a mask never changes its bytes, and one that holds a
+    # credential is not written at all.
+    saved = []
+    for (where, data), name in zip(logs, log_names([where for where, _ in logs])):
+        with open(os.path.join(folder, name), "wb") as f:
+            f.write(redact_bytes(data, SECRETS))
+        saved.append(name)
     for rid, xml in junits:
         write(os.path.join(folder, "junit-%s.xml" % rid), xml)
-    say("written: %s" % (os.path.relpath(folder, ROOT) if folder.startswith(ROOT + os.sep) else folder))
+        saved.append("junit-%s.xml" % rid)
+    say("written: %s" % shown(folder))
     # The logs win when they hold exactly one report; else the carrier test's failure in the JUnit report.
     report, source, why = None, None, []
     if logs:
         try:
-            report, source = extract([text for _, text in logs]), "the session's logs (console.log)"
+            report, source = extract([text_of(data) for _, data in logs]), "the session's logs (log-*.txt)"
         except NoReport as fault:
             why.append("logs: %s" % fault)
     else:
@@ -714,6 +846,13 @@ def run(options, sleep=time.sleep):
         with open(os.path.join(folder, "device-run.json"), "wb") as f:
             f.write(report)
         say("report from: %s" % source)
+    # A run that installed nothing ran no test: said so, with what was saved to read why, before the verdict.
+    failed = not_installed(runs)
+    if failed is not None:
+        raise Refusal(2, "run %s: TestingBot says the app did not install: %s; no test ran; saved: %s" % (
+            failed[0], failed[1], ", ".join(saved)))
+    if not cases:
+        raise Refusal(2, "junit: no test ran: the JUnit report holds no test case; saved: %s" % ", ".join(saved))
     found = measured(cases)
     if found is None:
         raise Refusal(2, "junit: no test case is the measuring test %s" % MEASURING)
@@ -779,11 +918,13 @@ def parse(arguments):
 
 
 def read_text(path):
+    """The text of a saved file, a gzip one decompressed first (a log saved as TestingBot serves it)."""
     try:
         with open(path, "rb") as f:
-            return f.read().decode("utf-8", errors="replace")
+            data = f.read()
     except OSError:
         raise Refusal(1, "cannot read %s" % path)
+    return text_of(log_bytes(data)[0])
 
 
 def main(arguments):
@@ -809,7 +950,7 @@ def main(arguments):
             raise Refusal(1, "%s is not JSON" % positional[0])
         if not isinstance(devices, list) or not all(isinstance(d, dict) for d in devices):
             raise Refusal(1, "%s is not a list of devices" % positional[0])
-        device, floor = pick(devices, options.rehearsal)
+        device, floor = pick(devices, options.rehearsal, deployment_target(os.path.join(ROOT, PROJECT, "project.pbxproj")))
         say(device_line(device, floor))
         say("capabilities: %s" % json.dumps(capabilities(device), sort_keys=True))
         return 0
@@ -883,13 +1024,41 @@ def self_test():
     ]
 
     def order_free():
-        first = pick(devices, False)
+        first = pick(devices, False, "16.0")
+        refused = refuses(pick, devices, False, "18.0")
         for _ in range(1000):
             shuffled = list(devices)
             rng.shuffle(shuffled)
-            if pick(shuffled, False) != first:
+            if pick(shuffled, False, "16.0") != first or refuses(pick, shuffled, False, "18.0") != refused:
                 return False
-        return first[0]["id"] == "3" and first[1] is True
+        return first[0]["id"] == "3" and first[1] is True and refused is not None
+
+    def floor_read():
+        with tempfile.TemporaryDirectory() as tmp:
+            def target(text):
+                path = os.path.join(tmp, "project.pbxproj")
+                with open(path, "w") as f:
+                    f.write(text)
+                return refuses(deployment_target, path) or deployment_target(path)
+            path = os.path.join(tmp, "project.pbxproj")
+            return (target("a\n\t\tIPHONEOS_DEPLOYMENT_TARGET = 26.4;\n\t\tIPHONEOS_DEPLOYMENT_TARGET = 26.10;\nb") == "26.10"
+                    and target('IPHONEOS_DEPLOYMENT_TARGET = "17.0";') == "17.0"
+                    and target("MACOSX_DEPLOYMENT_TARGET = 14.0;") == "%s names no IPHONEOS_DEPLOYMENT_TARGET" % path
+                    and refuses(deployment_target, path + ".absent")
+                    == "cannot read %s.absent for the runner's deployment target" % path
+                    and deployment_target(os.path.join(ROOT, PROJECT, "project.pbxproj")) == "26.4")
+
+    def masks_bytes():
+        for _ in range(1000):
+            key = "".join(rng.choice("abAB01._-") for _ in range(rng.randint(1, 6)))
+            data = bytes(rng.randrange(256) for _ in range(rng.randint(0, 24)))
+            mixed = data + key.encode() + data
+            out = redact_bytes(mixed, (key, "zz"))
+            if key.encode() in out or redact_bytes(data, ("q" * 30,)) != data:
+                return False
+            if key.encode() not in data and out.split(MASK.encode()) != mixed.split(key.encode()):
+                return False
+        return True
 
     def redacts():
         alphabet = "abcAB01._-"
@@ -969,19 +1138,66 @@ def self_test():
                  for b in (b"", b"[]", b"{", b'{"format": "hearth.device-run", "version": 1}',
                            b'{"format": "hearth.device-run", "version": 2}', b'{"format": "hearth.device-run", "version": 4}',
                            b'{"format": "other", "version": 3}', b'{"format": "hearth.device-run", "version": true}'))),
-        ("the pick is the same in any order (1000 seeded shuffles) and is the available floor iPad of the highest version",
-         order_free()),
+        ("the pick and its refusal are the same in any order (1000 seeded shuffles) and the pick is the available floor "
+         "iPad of the highest version", order_free()),
         ("the pick reads iPad (9th generation) by model and by name, and not an iPad Pro 12.9 or a simulator",
          [is_floor(describe(d)) for d in devices] == [False, True, True, False, True, False, True]
          and [describe(d)["real"] for d in devices] == [True, True, True, True, True, False, True]),
         ("without a floor iPad the pick refuses, and a rehearsal takes the newest other real iPad",
-         refuses(pick, devices[:1] + devices[3:6], False).startswith("TestingBot offers no available iPad (9th generation)")
-         and pick(devices[:1] + devices[3:6], True) == (describe(devices[3]), False)
-         and refuses(pick, devices[:1], True).startswith("TestingBot offers no available real iPad at all")),
+         refuses(pick, devices[:1] + devices[3:6], False, "16.0").startswith("TestingBot offers no available iPad (9th generation)")
+         and pick(devices[:1] + devices[3:6], True, "16.0") == (describe(devices[3]), False)
+         and refuses(pick, devices[:1], True, "16.0").startswith("TestingBot offers no available real iPad on iOS 16.0 or later")),
         ("a device list that is not a list of objects is TestingBot's fault",
-         refuses(pick, {"devices": []}, False) == "devices: TestingBot's answer is not a list of devices"
-         and refuses(pick, [1], False) == "devices: TestingBot's answer is not a list of devices"),
+         refuses(pick, {"devices": []}, False, "16.0") == "devices: TestingBot's answer is not a list of devices"
+         and refuses(pick, [1], False, "16.0") == "devices: TestingBot's answer is not a list of devices"),
         ("versions are ordered as numbers", version_key("17.10") > version_key("17.9") > version_key("17") == (17, 0, 0, 0)),
+        ("a device meets the OS floor by its version as dotted numbers, version or os_version, and no version meets none",
+         [meets(describe({"version": v}), "26.4") for v in ("26.4", "26.4.0", "26.10", "27", "26.3.9", "15.0", "", "beta")]
+         == [True, True, True, True, False, False, False, False]
+         and not version_key("26.4") > version_key("26.10") and version_key("15.0") < version_key("26.4")
+         and describe({"os_version": "26.4"})["version"] == "26.4"
+         and describe({"version": "26.5", "os_version": "15.0"})["version"] == "26.5"),
+        ("the OS floor is the project file's highest IPHONEOS_DEPLOYMENT_TARGET, and a file without one is refused",
+         floor_read()),
+        ("the pick takes only a device on the OS floor, a rehearsal too, and a refusal names each floor iPad and the "
+         "candidate with its model, version and availability",
+         pick(devices, False, "17.4") == (describe(devices[2]), True)
+         and refuses(pick, devices, False, "18.0") == (
+             "TestingBot offers no available iPad (9th generation) (iPad12,1 or iPad12,2) on iOS 18.0 or later, the "
+             "runner's deployment target (%s): 5 real iPad(s) offered, 4 an iPad (9th generation), 3 of those available, "
+             "0 of those on iOS 18.0 or later. iPad (9th generation): iPad (9th generation) (iPad12,2, iOS 18.1, busy), "
+             "iPad 9 (model not named, iOS 17.4, available, below the floor), iPad 9th Gen (model not named, iOS 17.4, "
+             "available, below the floor), iPad (9th generation) (iPad12,1, iOS 16.6, available, below the floor); "
+             "rehearsal candidate: iPad Pro 12.9 (iPad13,8, iOS 18.0, available). --rehearsal runs on another real "
+             "iPad on iOS 18.0 or later, and its report is not evidence" % PROJECT)
+         and pick(devices, True, "18.0") == (describe(devices[3]), False)
+         and refuses(pick, devices, True, "18.1") == (
+             "TestingBot offers no available real iPad on iOS 18.1 or later, the runner's deployment target (%s): "
+             "5 real iPad(s) offered, 4 an iPad (9th generation), 3 of those available, 0 of those on iOS 18.1 or later. "
+             "iPad (9th generation): iPad (9th generation) (iPad12,2, iOS 18.1, busy), iPad 9 (model not named, iOS "
+             "17.4, available, below the floor), iPad 9th Gen (model not named, iOS 17.4, available, below the floor), "
+             "iPad (9th generation) (iPad12,1, iOS 16.6, available, below the floor); rehearsal candidate: iPad Pro "
+             "12.9 (iPad13,8, iOS 18.0, available, below the floor)" % PROJECT)
+         and refuses(pick, [], True, "1").endswith("iPad (9th generation): none offered; rehearsal candidate: none")),
+        ("a gzip log is decompressed, several members too, anything else is kept, and a gzip that does not decompress "
+         "is kept as it came and said",
+         log_bytes(gzip.compress(b"a\xff") + gzip.compress(b"b")) == (b"a\xffb", False)
+         and log_bytes(b"\x1fplain\xfe") == (b"\x1fplain\xfe", False) and log_bytes(b"") == (b"", False)
+         and log_bytes(GZIP + b"broken") == (GZIP + b"broken", True)
+         and log_bytes(gzip.compress(b"long" * 100)[:-9]) == (gzip.compress(b"long" * 100)[:-9], True)),
+        ("redacting bytes masks the credentials and keeps every other byte (1000 seeded byte strings)", masks_bytes()),
+        ("each log has its own file name, its odd characters as _, a long one cut and a name taken twice numbered",
+         log_names(["run-7.logs.device", "run-7.logs.more[0]", "run-7.logs/more_0_", "run-7.logs.more_0_"])
+         == ["log-run-7.logs.device.txt", "log-run-7.logs.more_0_.txt", "log-run-7.logs_more_0_.txt",
+             "log-run-7.logs.more_0_-2.txt"]
+         and log_names(["x" * 300]) == ["log-" + "x" * 200 + ".txt"]),
+        ("a run that says the app did not install is found at any depth, and install alone or a URL is not",
+         not_installed([("7", {"status": "DONE"}), ("8", {"test": {"errors": ["Failed to install the app"]}})])
+         == ("8", "Failed to install the app")
+         and not_installed([("7", {"message": "  could not\n install  runner "})]) == ("7", "could not install runner")
+         and not_installed([("7", {"note": "app installed"}), ("8", {"log": "https://x/install-failed"}),
+                            ("9", {"status": "FAILED", "n": 1})]) is None
+         and not_installed([("7", {"m": "Installation " + "e" * 300 + " error"})])[1] == ("Installation " + "e" * 300)[:200]),
         ("credentials are one line KEY:SECRET, and a refusal shows nothing of the file",
          parse_credentials("ab12:cd.-_\n") == ("ab12", "cd.-_")
          and all(refuses(parse_credentials, t) is not None and "zz" not in refuses(parse_credentials, t)

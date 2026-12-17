@@ -116,15 +116,19 @@ gate's `ios` step lists the project and builds that scheme for testing (`build-f
 test) for generic iOS, unsigned, after the package; the Mac never runs it, and the clock lint does not read it (its
 scope is `Sources/` and `Tests/`): its one clock read is held by B-HOST-1's test.
 
-`scripts/device-run` (HE-158, HE-176, E-BENCH-5..8) runs the runner on a TestingBot real iPad, started by hand and
-never by the gate: it reads `~/.testingbot`, picks an available iPad (9th generation), builds the scheme for testing
+`scripts/device-run` (HE-158, HE-176, HE-180, E-BENCH-5..8) runs the runner on a TestingBot real iPad, started by
+hand and never by the gate: it reads `~/.testingbot` and the runner's OS floor (the project's highest
+`IPHONEOS_DEPLOYMENT_TARGET`, at run time), picks an available iPad (9th generation) on that iOS version or later
+(a refusal names each one offered and the best rehearsal candidate with version and availability), builds the scheme for testing
 for the device (unsigned for TestingBot to re-sign, or with `--team`), and follows TestingBot's documented XCUITest
 API (its header, A1 to A7, says which answers stay assumptions): it uploads the app as an ipa and then the UI test
 runner as a zip to that app's project, starts the XCUITest with a JSON body, polls each run until it ends and stops
-every run still going at the poll limit or when TestingBot cancelled one, then reads each run's session logs and JUnit report and writes the report,
-from the logs when they hold exactly one and else from the carrier test's failure, with both sources, under
-`.build/device-runs/<UTC time>/`; the measuring test's verdict is read from the JUnit report apart from the
-carrier. Its one network seam is one `curl`
+every run still going at the poll limit or when TestingBot cancelled one, then reads each run's session logs as
+bytes (a gzip one decompressed) and JUnit report and writes the report,
+from the logs when they hold exactly one and else from the carrier test's failure, with both sources (one
+`log-<where>.txt` per log), under `.build/device-runs/<UTC time>/`; a run that says it did not install, or JUnit
+reports holding no test case, end as no test ran, naming the files saved; else the measuring test's verdict is
+read from the JUnit report apart from the carrier. Its one network seam is one `curl`
 process per call, with the credentials on its stdin and only for the API's host; every line it prints and every
 file it writes has them masked. Whether a report is evidence stays the report's (`evidence`, E-BENCH-4).
 
