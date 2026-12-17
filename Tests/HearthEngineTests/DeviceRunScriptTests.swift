@@ -9,12 +9,14 @@ import Testing
 /// script with `HOME` at a folder of its own, so the credentials it reads are the test's, and with a stand-in
 /// `curl` and `xcodebuild` first on `PATH` (`DeviceRunStandIn`): the curl replays recorded answers in order and
 /// refuses any other call, and both record how they were called. The answers are written from TestingBot's
-/// documented shapes as the script assumes them (its header, A1 to A7), not captured from TestingBot.
+/// documented shapes (the script's header, A1 to A7; HE-176), not captured from TestingBot.
 @Suite struct DeviceRunScriptTests {
     static let key = "k3yK3Y0123456789"
     static let secret = "s3cr3t-S3CR3T.0_9"
     static let api = "https://api.testingbot.com/v1"
+    static let project = api + "/app-automate/xcuitest/4242"
     static let logURL = "https://storage.example.invalid/runs/7/device.log?token=signed0123"
+    static let start = "{\"capabilities\":[{\"deviceName\":\"iPad (9th generation)\",\"platformName\":\"iOS\",\"realDevice\":true}]}"
 
     static let devices = """
         [{"id": 1, "name": "iPhone 15", "platform_name": "iOS", "version": "17.4", "available": true, "model_number": "iPhone15,4"},
@@ -42,18 +44,47 @@ import Testing
             .joined(separator: "\n") + "\n"
     }
 
-    /// The answers of a run that goes well: devices, upload, start, one status still running, one done with
-    /// the log, and the log.
-    static func answers(log: String, devices: String = devices, echo: String = "") -> [DeviceRunStandIn.Answer] {
+    /// A JUnit report as TestingBot's would read: the measuring test (passed, failed with `failure`, or not
+    /// there) and the carrier test, failed on purpose with the report's carrier line, or with a line without
+    /// markers when there is no report; `more` is put after them.
+    static func junit(
+        carrying report: DeviceRunReport?, failure: String? = nil, measured: Bool = true, more: String = ""
+    ) -> String {
+        let measuring = "<testcase classname=\"RunnerUITests\" name=\"testTheRunReachesItsEnd()\" time=\"212.4\""
+        let carried = report?.carrierMessage ?? "no report to carry: the measuring test read none"
+        let cases = [
+            measured ? failure.map { measuring + "><failure message=\"\($0)\">RunnerUITests.swift:22: \($0)</failure></testcase>" } ?? measuring + "/>" : "",
+            "<testcase classname=\"RunnerUITests\" name=\"testZCarriesTheReport()\" time=\"0.1\"><failure message=\"failed - \(carried)\">"
+                + "RunnerUITests.swift:40: failed - \(carried)</failure></testcase>",
+        ]
+        return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites><testsuite name=\"RunnerUITests\">" + cases.joined() + more
+            + "</testsuite></testsuites>\n"
+    }
+
+    /// The answer of `junit_report`: an object whose `junit_report` is the XML.
+    static func junitAnswer(_ xml: String) -> String {
+        let data = (try? JSONSerialization.data(withJSONObject: ["junit_report": xml])) ?? Data()
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// The answers of a run that goes well: devices, the app's upload, the runner's, the start, one poll with
+    /// the run ready, one with it ended (`FAILED`, as the carrier test fails on purpose) naming its session, the
+    /// session with its log, the log, and the JUnit report carrying `carried` (by default the log's report).
+    static func answers(
+        log: String, devices: String = devices, echo: String = "", carried: DeviceRunReport? = report()
+    ) -> [DeviceRunStandIn.Answer] {
         [
             .init("GET", api + "/devices", 200, devices),
-            .init("POST", api + "/app-automate/xcuitest", 200, "{\"id\": 4242\(echo)}"),
-            .init("POST", api + "/app-automate/xcuitest/4242/run", 200, "{\"success\": true}"),
-            .init("GET", api + "/app-automate/xcuitest/4242", 200, "{\"completed\": false, \"runs\": [{\"status\": \"RUNNING\"}]}"),
-            .init(
-                "GET", api + "/app-automate/xcuitest/4242", 200,
-                "{\"completed\": true, \"success\": true, \"runs\": [{\"status\": \"DONE\", \"success\": 1, \"logs\": {\"device\": \"\(logURL)\"}}]}"),
+            .init("POST", api + "/app-automate/xcuitest/app", 200, "{\"id\": 4242\(echo)}"),
+            .init("POST", project + "/tests", 200, "{\"success\": true}"),
+            .init("POST", project + "/run", 200, "{\"success\": true}"),
+            .init("GET", project, 200, "{\"completed\": false, \"success\": false, \"runs\": [{\"id\": 77}]}"),
+            .init("GET", project + "/77", 200, "{\"status\": \"READY\", \"success\": false}"),
+            .init("GET", project, 200, "{\"completed\": true, \"success\": false, \"runs\": [{\"id\": 77}]}"),
+            .init("GET", project + "/77", 200, "{\"status\": \"FAILED\", \"success\": false, \"test\": {\"sessionId\": \"ab_12-c\"}}"),
+            .init("GET", api + "/tests/ab_12-c", 200, "{\"session_id\": \"ab_12-c\", \"logs\": {\"device\": \"\(logURL)\"}}"),
             .init("GET", logURL, 200, log),
+            .init("GET", project + "/77/junit_report", 200, junitAnswer(junit(carrying: carried))),
         ]
     }
 
@@ -72,8 +103,9 @@ import Testing
         #expect(result.code == 0, "\(result.output)\(result.error)")
         #expect(result.error == "")
         let calls = try standIn.calls()
-        #expect(calls.map(\.tool) == ["curl", "xcodebuild", "curl", "curl", "curl", "curl", "curl"])
+        #expect(calls.map(\.tool) == ["curl", "xcodebuild"] + Array(repeating: "curl", count: 10))
         #expect(calls.filter { $0.tool == "curl" }.map(\.url) == Self.answers(log: log).map(\.url))
+        #expect(calls.filter { $0.tool == "curl" }.map(\.method) == Self.answers(log: log).map(\.method))
         // The build: for testing, the runner's scheme, Release, generic iOS, unsigned, in the derived data given.
         let build = try #require(calls.first { $0.tool == "xcodebuild" })
         #expect(
@@ -82,35 +114,45 @@ import Testing
                 "-scheme", "DeviceRunner", "-configuration", "Release", "-destination", "generic/platform=iOS",
                 "-derivedDataPath", standIn.derived.path, "-quiet", "CODE_SIGNING_ALLOWED=NO",
             ])
-        // The upload: the app as an ipa under Payload, the runner as a zip of its bundle, the binaries executable.
-        let upload = calls[2]
-        #expect(upload.method == "POST")
-        #expect(upload.uploads["app"]?.names == ["Payload/DeviceRunner.app/DeviceRunner", "Payload/DeviceRunner.app/Info.plist"])
-        #expect(upload.uploads["app"]?.modes.first == 0o755)
+        // The upload, two calls: the app as an ipa under Payload in the field `file`, then the runner's zip, its
+        // root the one runner bundle with its symlink kept, in the field `file` of the project the first named.
+        let app = calls[2]
+        #expect(app.method == "POST" && app.url == Self.api + "/app-automate/xcuitest/app")
+        #expect(app.uploads.keys.sorted() == ["file"])
+        #expect(app.uploads["file"]?.names == ["Payload/DeviceRunner.app/DeviceRunner", "Payload/DeviceRunner.app/Info.plist"])
+        #expect(app.uploads["file"]?.modes.first == 0o755)
+        let runner = calls[3]
+        #expect(runner.method == "POST" && runner.url == Self.project + "/tests")
+        #expect(runner.uploads.keys.sorted() == ["file"])
         #expect(
-            upload.uploads["testApp"]?.names == [
+            runner.uploads["file"]?.names == [
                 "DeviceRunnerUITests-Runner.app/DeviceRunnerUITests-Runner",
+                "DeviceRunnerUITests-Runner.app/current",
                 "DeviceRunnerUITests-Runner.app/PlugIns/DeviceRunnerUITests.xctest/DeviceRunnerUITests",
             ])
-        // The start: the picked iPad, the floor one of the highest version.
-        let start = calls[3]
-        #expect(
-            start.fields == [
-                "capabilities=[{\"platformName\": \"iOS\", \"deviceName\": \"iPad (9th generation)\", \"version\": \"17.4\", \"realDevice\": true}]"
-            ])
-        // The files: one folder named for the UTC time, the report's bytes and the log.
+        #expect(runner.uploads["file"]?.links == ["DeviceRunnerUITests-Runner.app/current": "DeviceRunnerUITests-Runner"])
+        #expect(app.body == "" && runner.body == "")
+        // The start: one JSON body naming the picked iPad by its exact name, and no version.
+        let start = calls[4]
+        #expect(start.method == "POST" && start.url == Self.project + "/run")
+        #expect(start.headers == ["Content-Type: application/json"])
+        #expect(start.body == Self.start)
+        #expect(start.uploads.isEmpty)
+        // The files: one folder named for the UTC time, the report's bytes, the log and the JUnit report.
         let folders = try standIn.runFolders()
         #expect(folders.count == 1)
         let folder = try #require(folders.first)
         #expect(folder.lastPathComponent.range(of: #"^\d{8}T\d{6}Z$"#, options: .regularExpression) != nil)
-        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == ["console.log", "device-run.json"])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == ["console.log", "device-run.json", "junit-77.xml"])
         #expect(try Data(contentsOf: folder.appendingPathComponent("device-run.json")) == report.encoded())
-        #expect(try String(contentsOf: folder.appendingPathComponent("console.log"), encoding: .utf8) == "==== runs[0].logs.device\n" + log + "\n")
-        // What it says: the device, the files, the report's device, evidence and every check, the time it took.
+        #expect(try String(contentsOf: folder.appendingPathComponent("console.log"), encoding: .utf8) == "==== run-77.logs.device\n" + log + "\n")
+        #expect(try String(contentsOf: folder.appendingPathComponent("junit-77.xml"), encoding: .utf8) == Self.junit(carrying: report))
+        // What it says: the device, the files, the source, the report's device, evidence and every check, the time.
         let lines = result.output.split(separator: "\n").map(String.init)
         #expect(lines.first == "device: iPad (9th generation), iOS 17.4, iPad12,2 (the floor iPad)")
         #expect(lines.contains("built: DeviceRunner.ipa and DeviceRunnerUITests-Runner.zip"))
         #expect(lines.contains { $0.hasPrefix("written: /") && $0.hasSuffix("/runs/" + folder.lastPathComponent) })
+        #expect(lines.contains("report from: the session's logs (console.log)"))
         #expect(lines.contains("report: iPad12,1, Apple A13 GPU, Version 27.0 (Build 24A1)"))
         #expect(lines.contains("evidence: true"))
         #expect(lines.contains("D-WAVE-1 CPU per frame, p99: 1.5 ms, limit 2 (D-GPU-1): within"))
@@ -129,7 +171,7 @@ import Testing
         #expect(result.code == 0, "\(result.error)")
         #expect(
             result.output == "device: iPad (9th generation), iOS 17.4, iPad12,2 (the floor iPad)\n"
-                + "capabilities: {\"deviceName\": \"iPad (9th generation)\", \"platformName\": \"iOS\", \"realDevice\": true, \"version\": \"17.4\"}\n")
+                + "capabilities: {\"deviceName\": \"iPad (9th generation)\", \"platformName\": \"iOS\", \"realDevice\": true}\n")
         #expect(try standIn.calls().isEmpty)
     }
 
@@ -153,48 +195,68 @@ import Testing
         #expect(try standIn.runFolders().isEmpty)
     }
 
-    /// The answers of a run that fails at one step, the step's line, and whether a console log is written.
-    static let failures: [(name: String, answers: [DeviceRunStandIn.Answer], said: String, written: Bool)] = {
+    /// The answers of a run that fails at one step, the step's line, and the files written (none: no folder).
+    static let failures: [(name: String, answers: [DeviceRunStandIn.Answer], said: String, written: [String])] = {
         let good = answers(log: deviceLog(report()))
-        let unauthorised = DeviceRunStandIn.Answer("POST", api + "/app-automate/xcuitest", 401, "{\"error\": \"Unauthorized\"}")
-        let refusedStart = DeviceRunStandIn.Answer("POST", api + "/app-automate/xcuitest/4242/run", 422, "not json")
-        let failed = DeviceRunStandIn.Answer(
-            "GET", api + "/app-automate/xcuitest/4242", 200,
-            "{\"completed\": true, \"success\": false, \"runs\": [{\"status\": \"FAILED\", \"logs\": {\"device\": \"\(logURL)\"}}]}")
-        let running = good[3]
+        let sources = ["console.log", "junit-77.xml"]
+        func junitAnswer(_ xml: String) -> DeviceRunStandIn.Answer {
+            .init("GET", project + "/77/junit_report", 200, Self.junitAnswer(xml))
+        }
+        func run(_ body: String) -> DeviceRunStandIn.Answer { .init("GET", project + "/77", 200, body) }
+        func projectAnswer(_ body: String) -> DeviceRunStandIn.Answer { .init("GET", project, 200, body) }
+        let holdingSecret = report(DeviceIdentity(model: "iPad12,1", gpu: "Apple A13 GPU", system: "Version " + secret))
         return [
-            ("the upload refused", [good[0], unauthorised], "device-run: upload: TestingBot answered 401: Unauthorized\n", false),
-            ("no id", [good[0], .init("POST", api + "/app-automate/xcuitest", 200, "{\"id\": \"../x\"}")],
-             "device-run: upload: TestingBot's answer names no id\n", false),
-            ("the start refused", Array(good[0...1]) + [refusedStart], "device-run: start: TestingBot answered 422\n", false),
-            ("a failed run", Array(good[0...2]) + [failed, .init("GET", logURL, 200, "the app stopped\n")],
-             "device-run: status: TestingBot marks the XCUITest failed\n", true),
-            ("the poll limit", Array(good[0...2]) + [running, running, running],
-             "device-run: status: the run had not ended after 3 polls 0 s apart\n", false),
-            ("a log without a report", Array(good[0...4]) + [.init("GET", logURL, 200, "nothing here\n")],
-             "device-run: logs: no report: no log holds the begin marker HEARTH-DEVICE-RUN-BEGIN\n", true),
-            ("a log that is refused", Array(good[0...4]) + [.init("GET", logURL, 403, "")],
-             "device-run: log runs[0].logs.device: TestingBot answered 403\n", false),
-            ("no log", Array(good[0...3]) + [.init("GET", api + "/app-automate/xcuitest/4242", 200, "{\"completed\": true, \"runs\": [{\"status\": \"DONE\"}]}")],
-             "device-run: logs: TestingBot's answers name no log\n", true),
-            ("a status that is no object", Array(good[0...2]) + [.init("GET", api + "/app-automate/xcuitest/4242", 200, "[]")],
-             "device-run: status: TestingBot's answer is not an object\n", false),
-            ("a session id that is no id",
-             Array(good[0...2]) + [.init("GET", api + "/app-automate/xcuitest/4242", 200, "{\"completed\": true, \"runs\": [{\"session_id\": \"a/b\"}]}")],
-             "device-run: status: a session id that is no id\n", false),
-            ("the session refused",
-             Array(good[0...2]) + [
-                 .init("GET", api + "/app-automate/xcuitest/4242", 200, "{\"completed\": true, \"runs\": [{\"session_id\": \"ab_12-c\"}]}"),
-                 .init("GET", api + "/tests/ab_12-c", 404, "{\"message\": \"no such test\"}"),
-             ],
-             "device-run: session: TestingBot answered 404: no such test\n", false),
-            ("a report that holds the secret",
-             Array(good[0...4]) + [.init("GET", logURL, 200, deviceLog(report(DeviceIdentity(model: "iPad12,1", gpu: "Apple A13 GPU", system: "Version " + secret))))],
-             "device-run: logs: the report holds the key or the secret, so it is not written\n", true),
+            ("the app's upload refused", [good[0], .init("POST", api + "/app-automate/xcuitest/app", 401, "{\"error\": \"Unauthorized\"}")],
+             "device-run: upload app: TestingBot answered 401: Unauthorized\n", []),
+            ("no id", [good[0], .init("POST", api + "/app-automate/xcuitest/app", 200, "{\"id\": \"../x\"}")],
+             "device-run: upload app: TestingBot's answer names no id\n", []),
+            ("an id that is true", [good[0], .init("POST", api + "/app-automate/xcuitest/app", 200, "{\"id\": true}")],
+             "device-run: upload app: TestingBot's answer names no id\n", []),
+            ("the runner's upload refused",
+             Array(good[0...1]) + [.init("POST", project + "/tests", 404, "{\"message\": \"No such API call available.\"}")],
+             "device-run: upload runner: TestingBot answered 404: No such API call available.\n", []),
+            ("the start refused", Array(good[0...2]) + [.init("POST", project + "/run", 422, "not json")],
+             "device-run: start: TestingBot answered 422\n", []),
+            ("a project that is no object", Array(good[0...3]) + [projectAnswer("[]")],
+             "device-run: status: TestingBot's answer is not an object\n", []),
+            ("runs that are no list", Array(good[0...3]) + [projectAnswer("{\"runs\": {\"id\": 77}}")],
+             "device-run: status: TestingBot's runs are not a list\n", []),
+            ("a run id that is no id", Array(good[0...3]) + [projectAnswer("{\"runs\": [{\"id\": \"a/b\"}]}")],
+             "device-run: status: a run id that is no id\n", []),
+            ("a run that names no status", Array(good[0...4]) + [run("{\"success\": true}")],
+             "device-run: run 77: TestingBot's answer names no status\n", []),
+            ("a run TestingBot cancelled", Array(good[0...4]) + [run("{\"status\": \"CANCELLED\", \"success\": false}")],
+             "device-run: run 77: TestingBot cancelled it\n", []),
+            ("a session id that is no id", Array(good[0...4]) + [run("{\"status\": \"DONE\", \"test\": {\"sessionId\": \"a/b\"}}")],
+             "device-run: run 77: a session id that is no id\n", []),
+            ("the session refused", Array(good[0...7]) + [.init("GET", api + "/tests/ab_12-c", 404, "{\"message\": \"no such test\"}")],
+             "device-run: session: TestingBot answered 404: no such test\n", []),
+            ("a log that is refused", Array(good[0...8]) + [.init("GET", logURL, 403, "")],
+             "device-run: log run-77.logs.device: TestingBot answered 403\n", []),
+            ("the JUnit report refused", Array(good[0...9]) + [.init("GET", project + "/77/junit_report", 404, "")],
+             "device-run: junit 77: TestingBot answered 404\n", []),
+            ("an answer without junit_report", Array(good[0...9]) + [.init("GET", project + "/77/junit_report", 200, "{\"junit\": \"<a/>\"}")],
+             "device-run: junit 77: TestingBot's answer holds no junit_report\n", []),
+            ("a JUnit report that is not XML", Array(good[0...9]) + [junitAnswer("<testsuite>")],
+             "device-run: junit 77: the JUnit report is not XML\n", []),
+            ("no report in either source", Array(good[0...8]) + [.init("GET", logURL, 200, "nothing here\n"), junitAnswer(junit(carrying: nil))],
+             "device-run: no report: logs: no report: no log holds the begin marker HEARTH-DEVICE-RUN-BEGIN; "
+                + "junit: no failure in the JUnit report carries a report\n", sources),
+            ("the measuring test failed", Array(good[0...9]) + [junitAnswer(junit(carrying: report(), failure: "the run did not end within 900 s"))],
+             "device-run: junit: the measuring test testTheRunReachesItsEnd failed: the run did not end within 900 s (a report came back)\n",
+             ["console.log", "device-run.json", "junit-77.xml"]),
+            ("the measuring test failed without a report",
+             Array(good[0...8]) + [.init("GET", logURL, 200, "nothing\n"), junitAnswer(junit(carrying: nil, failure: "HEARTH-DEVICE-RUN-FAULT"))],
+             "device-run: junit: the measuring test testTheRunReachesItsEnd failed: HEARTH-DEVICE-RUN-FAULT\n", sources),
+            ("no measuring test", Array(good[0...9]) + [junitAnswer(junit(carrying: report(), measured: false))],
+             "device-run: junit: no test case is the measuring test testTheRunReachesItsEnd\n",
+             ["console.log", "device-run.json", "junit-77.xml"]),
+            ("a report that holds the secret", Array(good[0...8]) + [.init("GET", logURL, 200, deviceLog(holdingSecret)), good[10]],
+             "device-run: report: it holds the key or the secret, so it is not written\n", sources),
             ("a device list that is no list", [.init("GET", api + "/devices", 200, "{\"devices\": []}")],
-             "device-run: devices: TestingBot's answer is not a list of devices\n", false),
-            ("curl fails", [.init("GET", api + "/devices", 200, "", curlExit: 6)], "device-run: devices: curl exit 6: stand-in: could not resolve\n", false),
-            ("an answer that is not JSON", [.init("GET", api + "/devices", 200, "<html>")], "device-run: devices: TestingBot's answer is not JSON\n", false),
+             "device-run: devices: TestingBot's answer is not a list of devices\n", []),
+            ("curl fails", [.init("GET", api + "/devices", 200, "", curlExit: 6)], "device-run: devices: curl exit 6: stand-in: could not resolve\n", []),
+            ("an answer that is not JSON", [.init("GET", api + "/devices", 200, "<html>")], "device-run: devices: TestingBot's answer is not JSON\n", []),
         ]
     }()
 
@@ -214,13 +276,114 @@ import Testing
         #expect(try standIn.calls().filter { $0.tool == "curl" }.map(\.url) == failure.answers.map(\.url), "\(failure.name)")
         // What came back is written, and nothing is a report that is none.
         let folders = try standIn.runFolders()
-        #expect(folders.count == (failure.written ? 1 : 0), "\(failure.name)")
+        #expect(folders.count == (failure.written.isEmpty ? 0 : 1), "\(failure.name)")
         for folder in folders {
-            #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["console.log"], "\(failure.name)")
-            let console = try String(contentsOf: folder.appendingPathComponent("console.log"), encoding: .utf8)
-            #expect(!console.contains(Self.secret) && !console.contains(Self.key), "\(failure.name)")
+            #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == failure.written, "\(failure.name)")
+            for file in failure.written {
+                let text = try String(contentsOf: folder.appendingPathComponent(file), encoding: .utf8)
+                #expect(!text.contains(Self.secret) && !text.contains(Self.key), "\(failure.name): \(file)")
+            }
         }
         #expect(!(result.output + result.error).contains(Self.secret) && !(result.output + result.error).contains(Self.key))
+    }
+
+    @Test func `E-BENCH-7 at the poll limit every run still going is stopped and the run ends with exit 2`() throws {
+        let standIn = try DeviceRunStandIn("poll-limit")
+        defer { standIn.remove() }
+        let good = Self.answers(log: "")
+        let runs = "{\"completed\": false, \"runs\": [{\"id\": 77}, {\"id\": 78}, {\"id\": 79}]}"
+        func run(_ id: Int, _ status: String) -> DeviceRunStandIn.Answer {
+            .init("GET", Self.project + "/\(id)", 200, "{\"status\": \"\(status)\", \"success\": false}")
+        }
+        let answers = Array(good[0...3]) + [
+            .init("GET", Self.project, 200, runs), run(77, "READY"), run(78, "WAITING"), run(79, "DONE"),
+            .init("GET", Self.project, 200, runs), run(77, "READY"), run(78, "READY"), run(79, "DONE"),
+            .init("POST", Self.project + "/77/stop", 500, "{\"error\": \"busy\"}"),
+            .init("POST", Self.project + "/78/stop", 200, "{\"stopped\": true}"),
+        ]
+        try standIn.credentials(Self.key + ":" + Self.secret)
+        try standIn.answer(answers)
+
+        let result = try standIn.run(["run", "--polls", "2"])
+
+        #expect(result.code == 2)
+        // The refused stop is said and the next run is still stopped; the run that ended is not.
+        #expect(
+            result.error == "device-run: stop 77: TestingBot answered 500: busy\n"
+                + "device-run: status: the run had not ended after 2 polls 0 s apart; 2 run(s) asked to stop\n")
+        #expect(result.output.split(separator: "\n").last == "stopped run 78: stopped=true")
+        #expect(try standIn.calls().filter { $0.tool == "curl" }.map(\.url) == answers.map(\.url))
+        #expect(try standIn.calls().filter { $0.tool == "curl" }.map(\.method) == answers.map(\.method))
+        #expect(try standIn.runFolders().isEmpty)
+    }
+
+    @Test func `E-BENCH-7 a stop whose answer names nothing is said as null`() throws {
+        let standIn = try DeviceRunStandIn("poll-limit-null")
+        defer { standIn.remove() }
+        let good = Self.answers(log: "")
+        let answers = Array(good[0...5]) + [.init("POST", Self.project + "/77/stop", 200, "[]")]
+        try standIn.credentials(Self.key + ":" + Self.secret)
+        try standIn.answer(answers)
+
+        let result = try standIn.run(["run", "--polls", "1"])
+
+        #expect(result.code == 2)
+        #expect(result.output.split(separator: "\n").last == "stopped run 77: stopped=null")
+        #expect(result.error == "device-run: status: the run had not ended after 1 polls 0 s apart; 1 run(s) asked to stop\n")
+    }
+
+    @Test func `E-BENCH-7 every documented status of a run is read`() throws {
+        let standIn = try DeviceRunStandIn("statuses")
+        defer { standIn.remove() }
+        let report = Self.report()
+        let good = Self.answers(log: "")
+        func run(_ status: String) -> DeviceRunStandIn.Answer {
+            .init("GET", Self.project + "/77", 200, "{\"status\": \"\(status)\", \"success\": false}")
+        }
+        let listed = DeviceRunStandIn.Answer("GET", Self.project, 200, "{\"runs\": [{\"id\": 77}]}")
+        // No runs listed yet (empty, then absent), then WAITING, READY, a status TestingBot does not document,
+        // and DONE: every one but DONE keeps polling. DONE without a session reads the JUnit report alone.
+        let answers = Array(good[0...3]) + [
+            .init("GET", Self.project, 200, "{\"completed\": false, \"runs\": []}"),
+            .init("GET", Self.project, 200, "{\"completed\": false}"),
+            listed, run("WAITING"), listed, run("ready"), listed, run("RUNNING"), listed, run("DONE"),
+            .init("GET", Self.project + "/77/junit_report", 200, Self.junitAnswer(Self.junit(carrying: report))),
+        ]
+        try standIn.credentials(Self.key + ":" + Self.secret)
+        try standIn.answer(answers)
+
+        let result = try standIn.run(["run", "--polls", "6"])
+
+        #expect(result.code == 0, "\(result.error)")
+        #expect(try standIn.calls().filter { $0.tool == "curl" }.map(\.url) == answers.map(\.url))
+        let folder = try #require(try standIn.runFolders().first)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == ["device-run.json", "junit-77.xml"])
+        #expect(try Data(contentsOf: folder.appendingPathComponent("device-run.json")) == report.encoded())
+        #expect(result.output.contains("report from: the carrier test's failure (junit-*.xml)\n"))
+    }
+
+    @Test func `E-BENCH-7 the logs win when they hold exactly one report and the JUnit carrier otherwise`() throws {
+        let logs = Self.report()
+        let carried = Self.report(DeviceIdentity(model: "iPad12,2", gpu: "Apple A13 GPU", system: "Version 27.1"))
+        let two = Self.deviceLog(logs) + Self.deviceLog(carried)
+        let cases: [(name: String, log: String, wins: DeviceRunReport, from: String)] = [
+            ("one report in the logs", Self.deviceLog(logs), logs, "the session's logs (console.log)"),
+            ("two different reports in the logs", two, carried, "the carrier test's failure (junit-*.xml)"),
+            ("none in the logs", "nothing\n", carried, "the carrier test's failure (junit-*.xml)"),
+        ]
+        for (index, item) in cases.enumerated() {
+            let standIn = try DeviceRunStandIn("sources-\(index)")
+            defer { standIn.remove() }
+            try standIn.credentials(Self.key + ":" + Self.secret)
+            try standIn.answer(Self.answers(log: item.log, carried: carried))
+
+            let result = try standIn.run(["run"])
+
+            #expect(result.code == 0, "\(item.name): \(result.error)")
+            let folder = try #require(try standIn.runFolders().first)
+            #expect(try Data(contentsOf: folder.appendingPathComponent("device-run.json")) == item.wins.encoded(), "\(item.name)")
+            #expect(result.output.contains("report from: \(item.from)\n"), "\(item.name)")
+        }
     }
 
     @Test func `E-BENCH-7 a failed build ends with exit 1 and nothing is uploaded`() throws {
@@ -255,17 +418,13 @@ import Testing
         #expect(try standIn.calls().map(\.tool) == ["curl", "xcodebuild"])
     }
 
-    @Test func `E-BENCH-7 a run TestingBot marks failed whose log holds a report writes it and still ends with exit 2`() throws {
+    @Test func `E-BENCH-7 a measuring test that failed with a report writes it and still ends with exit 2`() throws {
         let standIn = try DeviceRunStandIn("failed-with-report")
         defer { standIn.remove() }
         let report = Self.report()
-        let log = Self.deviceLog(report)
-        let good = Self.answers(log: log)
-        let answers = Array(good[0...2]) + [
-            .init(
-                "GET", Self.api + "/app-automate/xcuitest/4242", 200,
-                "{\"completed\": true, \"success\": false, \"runs\": [{\"status\": \"FAILED\", \"logs\": {\"device\": \"\(Self.logURL)\"}}]}"),
-            .init("GET", Self.logURL, 200, log),
+        let good = Self.answers(log: "no report in this log\n")
+        let answers = Array(good[0...9]) + [
+            .init("GET", Self.project + "/77/junit_report", 200, Self.junitAnswer(Self.junit(carrying: report, failure: "the run\nended badly")))
         ]
         try standIn.credentials(Self.key + ":" + Self.secret)
         try standIn.answer(answers)
@@ -273,13 +432,14 @@ import Testing
         let result = try standIn.run(["run"])
 
         #expect(result.code == 2)
-        #expect(result.error == "device-run: status: TestingBot marks the XCUITest failed (a report came back)\n")
-        #expect(try standIn.calls().map(\.tool) == ["curl", "xcodebuild", "curl", "curl", "curl", "curl"])
+        // The failure's message on one line; the report came from the carrier, apart from the verdict.
+        #expect(result.error == "device-run: junit: the measuring test testTheRunReachesItsEnd failed: the run ended badly (a report came back)\n")
         #expect(try standIn.calls().filter { $0.tool == "curl" }.map(\.url) == answers.map(\.url))
         let folder = try #require(try standIn.runFolders().first)
         #expect(try standIn.runFolders().count == 1)
-        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == ["console.log", "device-run.json"])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == ["console.log", "device-run.json", "junit-77.xml"])
         #expect(try Data(contentsOf: folder.appendingPathComponent("device-run.json")) == report.encoded())
+        #expect(result.output.contains("report from: the carrier test's failure (junit-*.xml)\n"))
         // A failed run prints no summary of its report: the report is the file's.
         #expect(!result.output.contains("report:") && !result.output.contains("evidence:"))
     }
@@ -333,7 +493,7 @@ import Testing
         #expect(result.error == "device-run: unexpected AttributeError: 'str' object has no attribute 'get'\n")
         #expect(try standIn.calls().filter { $0.tool == "curl" }.map(\.url) == answers.map(\.url))
         let folder = try #require(try standIn.runFolders().first)
-        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == ["console.log", "device-run.json"])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == ["console.log", "device-run.json", "junit-77.xml"])
         #expect(try Data(contentsOf: folder.appendingPathComponent("device-run.json")) == Data((body + "\n").utf8))
         let said = result.output + result.error
         #expect(!said.contains(Self.key) && !said.contains(Self.secret))
@@ -389,12 +549,16 @@ import Testing
         let report = Self.report()
         let log = Self.deviceLog(report)
         let good = Self.answers(log: log)
-        let answers = Array(good[0...3]) + [
+        let other = "https://storage.example.invalid/runs/7/xcuitest.log?token=signed0123"
+        // The session as `test.session_id`, its logs at two depths under `logs`, a video that is no log.
+        let answers = Array(good[0...6]) + [
+            .init("GET", Self.project + "/77", 200, "{\"status\": \"DONE\", \"success\": true, \"test\": {\"session_id\": \"xy-9\"}}"),
             .init(
-                "GET", Self.api + "/app-automate/xcuitest/4242", 200,
-                "{\"completed\": true, \"success\": true, \"runs\": [{\"status\": \"DONE\", \"success\": 1, \"session_id\": \"ab_12-c\"}]}"),
-            .init("GET", Self.api + "/tests/ab_12-c", 200, "{\"session_id\": \"ab_12-c\", \"logs\": {\"device\": \"\(Self.logURL)\"}}"),
+                "GET", Self.api + "/tests/xy-9", 200,
+                "{\"video\": \"https://storage.example.invalid/v.mp4\", \"logs\": {\"device\": \"\(Self.logURL)\", \"more\": [\"\(other)\"]}}"),
             .init("GET", Self.logURL, 200, log),
+            .init("GET", other, 200, "an XCUITest log without a report\n"),
+            good[10],
         ]
         try standIn.credentials(Self.key + ":" + Self.secret)
         try standIn.answer(answers)
@@ -404,11 +568,13 @@ import Testing
         #expect(result.code == 0, "\(result.error)")
         let curls = try standIn.calls().filter { $0.tool == "curl" }
         #expect(curls.map(\.url) == answers.map(\.url))
-        // The session's answer is the API's and carries the credentials; the log's URL is not and does not.
-        #expect(curls[5].stdin == "user = \"\(Self.key):\(Self.secret)\"\n")
-        #expect(curls[6].stdin == "")
+        // The session's answer is the API's and carries the credentials; the logs' URLs are not and do not.
+        #expect(curls[8].stdin == "user = \"\(Self.key):\(Self.secret)\"\n")
+        #expect(curls[9].stdin == "" && curls[10].stdin == "")
         let folder = try #require(try standIn.runFolders().first)
-        #expect(try String(contentsOf: folder.appendingPathComponent("console.log"), encoding: .utf8) == "==== tests[0].logs.device\n" + log + "\n")
+        #expect(
+            try String(contentsOf: folder.appendingPathComponent("console.log"), encoding: .utf8)
+                == "==== run-77.logs.device\n" + log + "\n==== run-77.logs.more[0]\nan XCUITest log without a report\n\n")
         #expect(try Data(contentsOf: folder.appendingPathComponent("device-run.json")) == report.encoded())
     }
 
@@ -452,8 +618,8 @@ import Testing
         #expect(lines.contains("evidence: false (a rehearsal: not the floor device, or the run did not finish)"))
         let folder = try #require(try standIn.runFolders().first)
         #expect(try Data(contentsOf: folder.appendingPathComponent("device-run.json")) == report.encoded())
-        let start = try standIn.calls().filter { $0.tool == "curl" }[2]
-        #expect(start.fields.first?.contains("\"deviceName\": \"iPad Pro 12.9\"") == true)
+        let start = try standIn.calls().filter { $0.tool == "curl" }[3]
+        #expect(start.body == "{\"capabilities\":[{\"deviceName\":\"iPad Pro 12.9\",\"platformName\":\"iOS\",\"realDevice\":true}]}")
     }
 
     @Test func `E-BENCH-7 the script's self-test passes with its properties and calls nothing`() throws {
@@ -467,11 +633,15 @@ import Testing
         #expect(result.code == 0, "\(result.output)")
         #expect(!result.output.contains("FAIL"))
         #expect(counts.count == 2 && counts.first == counts.last)
-        // 24 checks as built (HE-158), the seeded properties among them.
-        #expect((counts.first ?? 0) >= 24)
+        // 31 checks as built (HE-176), the seeded properties among them.
+        #expect((counts.first ?? 0) >= 31)
         #expect(try standIn.calls().isEmpty)
         let script = try Repo.read("scripts/device-run")
-        for property in ["(1000 seeded logs)", "(1000 seeded cuts)", "(1000 seeded shuffles)", "(1000 seeded texts)"] {
+        for property in [
+            "(1000 seeded logs)", "(1000 seeded cuts)", "(1000 seeded shuffles)", "(1000 seeded texts)",
+            "a carried report under any prefix and among other lines comes back byte for byte (1000 seeded logs)",
+            "a zip keeps a symlink as a symlink and does not walk a linked folder",
+        ] {
             #expect(script.contains(property), "\(property)")
         }
         #expect(script.contains("rng = random.Random(158)"))
@@ -490,7 +660,7 @@ import Testing
 
         #expect(result.code == 0, "\(result.error)")
         let curls = try standIn.calls().filter { $0.tool == "curl" }
-        #expect(curls.count == 6)
+        #expect(curls.count == 11)
         for call in curls {
             #expect(!call.args.joined(separator: " ").contains(Self.key) && !call.args.joined(separator: " ").contains(Self.secret))
             if call.url.hasPrefix("https://api.testingbot.com/") {
@@ -652,9 +822,11 @@ struct DeviceRunStandIn {
 
     /// One call of a stand-in, as it recorded it.
     struct Call: Decodable {
+        /// A zip sent as a form file: its entries' names and modes, and each symlink entry's target.
         struct Upload: Decodable {
             let names: [String]
             let modes: [Int]
+            let links: [String: String]
         }
 
         let tool: String
@@ -662,7 +834,9 @@ struct DeviceRunStandIn {
         let stdin: String
         let method: String
         let url: String
-        let fields: [String]
+        /// The `--header` values, and the request body sent from a file with `--data-binary @file`.
+        let headers: [String]
+        let body: String
         let uploads: [String: Upload]
     }
 
@@ -674,7 +848,7 @@ struct DeviceRunStandIn {
 
     static let curl = #"""
         #!/usr/bin/env python3
-        import json, os, sys, zipfile
+        import json, os, stat, sys, zipfile
         here = os.path.dirname(os.path.abspath(__file__))
         args = sys.argv[1:]
         stdin = sys.stdin.read() if "--config" in args else ""
@@ -687,9 +861,14 @@ struct DeviceRunStandIn {
             name, path = spec.split("=@", 1)
             with zipfile.ZipFile(path) as z:
                 infos = z.infolist()
-                uploads[name] = {"names": [i.filename for i in infos], "modes": [(i.external_attr >> 16) & 0o777 for i in infos]}
+                uploads[name] = {"names": [i.filename for i in infos], "modes": [(i.external_attr >> 16) & 0o777 for i in infos],
+                                 "links": {i.filename: z.read(i).decode() for i in infos if stat.S_ISLNK(i.external_attr >> 16)}}
+        body = ""
+        if after("--data-binary").startswith("@"):
+            with open(after("--data-binary")[1:]) as f:
+                body = f.read()
         call = {"tool": "curl", "args": args, "stdin": stdin, "method": after("--request"), "url": args[-1],
-                "fields": many("--form-string"), "uploads": uploads}
+                "headers": many("--header"), "body": body, "uploads": uploads}
         with open(os.path.join(here, "calls.jsonl"), "a") as f:
             f.write(json.dumps(call) + "\n")
         with open(os.path.join(here, "calls.jsonl")) as f:
@@ -714,7 +893,7 @@ struct DeviceRunStandIn {
         here = os.path.dirname(os.path.abspath(__file__))
         args = sys.argv[1:]
         with open(os.path.join(here, "calls.jsonl"), "a") as f:
-            f.write(json.dumps({"tool": "xcodebuild", "args": args, "stdin": "", "method": "", "url": "", "fields": [], "uploads": {}}) + "\n")
+            f.write(json.dumps({"tool": "xcodebuild", "args": args, "stdin": "", "method": "", "url": "", "headers": [], "body": "", "uploads": {}}) + "\n")
         with open(os.path.join(here, "build.json")) as f:
             build = json.load(f)
         sys.stdout.write(build["output"])
@@ -729,6 +908,7 @@ struct DeviceRunStandIn {
             with open(full, "w") as f:
                 f.write("stand-in " + path)
             os.chmod(full, mode)
+        os.symlink("DeviceRunnerUITests-Runner", os.path.join(products, "DeviceRunnerUITests-Runner.app", "current"))
         """#
 
     init(_ name: String) throws {

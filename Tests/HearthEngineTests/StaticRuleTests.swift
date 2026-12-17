@@ -720,10 +720,10 @@ import Testing
         #expect(RunnerProject.count("BlueprintIdentifier = \"DC0000000000000000000002\"", in: scheme) == 2)
         #expect(RunnerProject.count("<TestableReference", in: scheme) == 1)
         #expect(RunnerProject.count("buildForTesting = \"YES\"", in: scheme) == 2)
-        // One test, which launches the app and waits.
+        // Two tests: one launches the app and waits, the carrier (E-BENCH-8, HE-176) launches nothing.
         let test = try Repo.read(RunnerProject.folder + "/UITests/RunnerUITests.swift")
-        #expect(RunnerProject.count("func test", in: test) == 1)
-        #expect(test.contains("app.launch()"))
+        #expect(RunnerProject.count("func test", in: test) == 2)
+        #expect(RunnerProject.count("app.launch()", in: test) == 1)
         #expect(test.contains("waitForExistence(timeout: Self.limit)"))
         #expect(test.contains("static let limit: TimeInterval = 15 * 60\n"))
     }

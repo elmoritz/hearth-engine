@@ -10,8 +10,9 @@ import os
 // bundle, and `DeviceRun` from HearthHarness, which decides every number. The shell hosts: it forwards layout and
 // scene phase, injects the stopwatch and writes the report. It is built by the gate's `ios` step and tested by
 // nothing else; whatever can be wrong in a way a test would catch belongs in HearthHarness. The report goes to the
-// device log between its console markers, and the status's identifier tells the UI test the run has ended
-// (HE-158, E-BENCH-5).
+// device log between its console markers, the status's identifier tells the UI test the run has ended
+// (HE-158, E-BENCH-5), and its accessibility value then carries the report for the UI test's carrier test
+// (HE-176, E-BENCH-8).
 
 @main
 struct DeviceRunnerApp: App {
@@ -25,6 +26,7 @@ struct DeviceRunnerApp: App {
                     .ignoresSafeArea()
                 Text(model.status)
                     .accessibilityIdentifier(model.identifier)
+                    .accessibilityValue(model.carrier)
                     .font(.system(.footnote, design: .monospaced))
                     .foregroundStyle(.white)
                     .padding(8)
@@ -50,6 +52,9 @@ final class RunnerModel: ObservableObject {
     /// The status's accessibility identifier: `status` while the run starts and measures, then the end marker or
     /// the fault, which is what the UI test waits for.
     @Published var identifier = "status"
+    /// The status's accessibility value: empty until the run ends, then the report's carrier line, which the UI
+    /// test's carrier test hands back as its failure (HE-176, E-BENCH-8).
+    @Published var carrier = ""
     private let log = Logger(subsystem: "dev.hearth.DeviceRunner", category: "report")
     private var run: DeviceRun?
     private var started = false
@@ -117,7 +122,8 @@ final class RunnerModel: ObservableObject {
     }
 
     /// The run reached its duration: the report goes to the device log between its markers, one message per line,
-    /// to Documents and to the screen, and then the status names the end marker.
+    /// to Documents and to the screen, its carrier line to the status's accessibility value, and then the status
+    /// names the end marker.
     private func finished() {
         guard let run else { return }
         UIApplication.shared.isIdleTimerDisabled = false
@@ -137,6 +143,7 @@ final class RunnerModel: ObservableObject {
             }
         }
         status = lines.joined(separator: "\n")
+        carrier = report.carrierMessage
         identifier = DeviceRunReport.consoleEnd
     }
 }

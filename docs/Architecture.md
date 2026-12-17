@@ -32,7 +32,8 @@ scene file per frame (D25 consequence 3); the engine reads no trace. Since HE-13
 screen keeps the frame before in a cache and tests only the boxes that moved (E-SORT-9). Since HE-133 the harness
 plays a converted trace under continuous motion on a frame loop and reports what the loop did against the budgets
 (D25 consequence 4), and an iOS app outside the package, `Apps/DeviceRunner`, hosts that run on a device; since
-HE-158 `scripts/device-run` runs it on a TestingBot real iPad through one XCUITest and brings its report back. Since
+HE-158 `scripts/device-run` runs it on a TestingBot real iPad through one XCUITest and brings its report back (since
+HE-176 through TestingBot's documented API, the report carried by a UI test's failure in the JUnit report). Since
 HE-42 a frame may name tile layers as overlays: blended over the ground in list order, a colour and an alpha per
 tile, with the ground's draws untouched. Since HE-15 a frame may hold bars: anchored in the world, sized in view
 points, filled to a fraction by a branch of the sprite shader, in a band over every world sprite and under screen
@@ -100,19 +101,26 @@ target with one source, `App/RunnerApp.swift`, that names the package by a local
 `UIView` whose layer is a `CAMetalLayer`, which forwards layout and scene phase, injects the stopwatch and writes
 the report (*Device*, below) to the screen, its Documents folder and the device log, where it logs
 `DeviceRunReport.consoleLines` through `os.Logger` (one public `notice` per line; no `print`), and then gives its
-status the accessibility identifier `consoleEnd` (`HEARTH-DEVICE-RUN-FAULT` when the run cannot start). Nothing in
-it decides a number. Since HE-158 the project has a second target, `DeviceRunnerUITests`, a UI testing bundle of
-the app with one source, `UITests/RunnerUITests.swift`, and one test: launch the app and wait up to 15 minutes for
-that identifier, failing on the fault. Its shared scheme runs the Release configuration, for Run and for Test. The
+status the accessibility identifier `consoleEnd` (`HEARTH-DEVICE-RUN-FAULT` when the run cannot start) and, since
+HE-176, the accessibility value `carrierMessage`. Nothing in it decides a number. Since HE-158 the project has a
+second target, `DeviceRunnerUITests`, a UI testing bundle of the app with one source, `UITests/RunnerUITests.swift`.
+Its measuring test launches the app and waits up to 15 minutes for that identifier, failing on the fault, and keeps
+the status's value once it names the end marker; since HE-176 its carrier test, `testZCarriesTheReport`, last in
+XCTest's alphabetical order, fails on purpose with that value, so the report comes back in TestingBot's JUnit
+report (E-BENCH-8). Its shared scheme runs the Release configuration, for Run and for Test. The
 gate's `ios` step lists the project and builds that scheme for testing (`build-for-testing`: the app and the UI
 test) for generic iOS, unsigned, after the package; the Mac never runs it, and the clock lint does not read it (its
 scope is `Sources/` and `Tests/`): its one clock read is held by B-HOST-1's test.
 
-`scripts/device-run` (HE-158, E-BENCH-5..7) runs the runner on a TestingBot real iPad, started by hand and never
-by the gate: it reads `~/.testingbot`, picks an available iPad (9th generation), builds the scheme for testing
-for the device (unsigned for TestingBot to re-sign, or with `--team`), uploads the app as an ipa and the UI test
-runner as a zip, starts the XCUITest, polls, fetches the logs and writes the report it extracts from between the
-console markers, with the log, under `.build/device-runs/<UTC time>/`. Its one network seam is one `curl`
+`scripts/device-run` (HE-158, HE-176, E-BENCH-5..8) runs the runner on a TestingBot real iPad, started by hand and
+never by the gate: it reads `~/.testingbot`, picks an available iPad (9th generation), builds the scheme for testing
+for the device (unsigned for TestingBot to re-sign, or with `--team`), and follows TestingBot's documented XCUITest
+API (its header, A1 to A7, says which answers stay assumptions): it uploads the app as an ipa and then the UI test
+runner as a zip to that app's project, starts the XCUITest with a JSON body, polls each run until it ends and stops
+every run still going at the poll limit, then reads each run's session logs and JUnit report and writes the report,
+from the logs when they hold exactly one and else from the carrier test's failure, with both sources, under
+`.build/device-runs/<UTC time>/`; the measuring test's verdict is read from the JUnit report apart from the
+carrier. Its one network seam is one `curl`
 process per call, with the credentials on its stdin and only for the API's host; every line it prints and every
 file it writes has them masked. Whether a report is evidence stays the report's (`evidence`, E-BENCH-4).
 
@@ -1225,7 +1233,9 @@ Inside `HearthHarness`:
   `DeviceRunFault.engine`. `DeviceRunReport` is the result: `encoded()` is `hearth.device-run` version 1
   (`docs/schema/device-run.md`) through the engine's `SceneJSON`, canonical, with no date; `lines` the same for
   a person; `consoleLines` (HE-158, E-BENCH-5) the console form: `consoleBegin`, every line of `encoded()` behind
-  `consoleTag`, `consoleEnd`, which `scripts/device-run extract` turns back into `encoded()` from any log.
+  `consoleTag`, `consoleEnd`, which `scripts/device-run extract` turns back into `encoded()` from any log;
+  `carrierMessage` (HE-176, E-BENCH-8) the one-line form, `consoleBegin`, the base64 of `encoded()` and
+  `consoleEnd`, which the UI test's carrier test fails with and the script decodes from a JUnit report or a log.
   `DeviceIdentity` is `hw.machine`, the GPU's name and the system's version; `isFloor` is true for `iPad12,1` and
   `iPad12,2` only, and `evidence` only for a finished run on the floor, so a report from a Mac, the Simulator or
   another iPad is never the measurement. **Not built:** GPU time per frame (the loop hands out
@@ -1527,7 +1537,7 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   `layoutChanged(size:scale:)`, `stop()`, `report(name:device:)`), `PeakWavePlayback` with `Position` and
   `PlaybackView`, `MoverLooks` and `MoverSheet`, `SampleSummary`, `BudgetCheck`, `DeviceBudgets`,
   `RunMeasurements`, `DeviceRunReport` with `Scene` (and since HE-158 `consoleLines`, `consoleBegin`,
-  `consoleTag`, `consoleEnd`), `DeviceIdentity`, `DeviceRunFault`.
+  `consoleTag`, `consoleEnd`; since HE-176 `carrierMessage`), `DeviceIdentity`, `DeviceRunFault`.
 - The oracle tier (HE-35): `OracleTier` (`vendor(export:tier:views:)`, `container(_:)`, `reference(_:pages:)`,
   `stampFile`, `listingFile`, `indexFile`) with `Vendored`; `OracleSources` (`init(data:)`) with `Container`,
   `Part` and `Reference`; `OracleFault`, carried by `HarnessError.oracle`; `ForeignPNG.decode`.

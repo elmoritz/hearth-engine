@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""The device runner on a TestingBot real iPad (HE-158; E-BENCH-5..7). Started by the owner or the supervisor,
-never by the gate: it reaches the network and reads credentials.
+"""The device runner on a TestingBot real iPad (HE-158, HE-176; E-BENCH-5..8). Started by the owner or the
+supervisor, never by the gate: it reaches the network and reads credentials.
 
   scripts/device-run run [--rehearsal] [--team TEAMID] [--runs DIR] [--derived-data DIR]
                          [--poll-seconds S] [--polls N]
@@ -11,49 +11,71 @@ never by the gate: it reaches the network and reads credentials.
 run      Reads the credentials, asks TestingBot for its devices and picks an available real iPad (9th generation)
          (iPad12,1 or iPad12,2; of several the highest system version), builds Apps/DeviceRunner and its UI test
          for the device (`xcodebuild build-for-testing`, Release, generic iOS; unsigned for TestingBot to
-         re-sign, or with --team signed by that development team), uploads the app as DeviceRunner.ipa and the
-         UI test runner as a zip, starts the XCUITest on the picked iPad, polls until it ends, fetches the logs,
-         takes the report from between its markers and writes .build/device-runs/<UTC time>/device-run.json
-         beside console.log. Without an iPad (9th generation) it stops before the build; --rehearsal then runs
-         on another real iPad, whose report says `evidence: false`. Whether a report is evidence is the
-         report's own `evidence` (docs/schema/device-run.md), never this script's.
-extract  The report between the markers of one or more saved logs (an Xcode console, a device log), to stdout
-         or FILE. The same report in two logs is one; two different ones are refused.
+         re-sign, or with --team signed by that development team), uploads the app as DeviceRunner.ipa and then
+         the UI test runner as a zip to that app's project, starts the XCUITest on the picked iPad, polls each
+         run until it ends (at the poll limit it stops every run still going), reads each run's session logs
+         and its JUnit report, and writes .build/device-runs/<UTC time>/device-run.json beside the sources it
+         read: console.log and junit-<run id>.xml. The report is taken from the logs when they hold exactly one,
+         else from the carrier test's failure in the JUnit report; the measuring test's verdict is read from the
+         JUnit report apart from the carrier. Without an iPad (9th generation) it stops before the build;
+         --rehearsal then runs on another real iPad, whose report says `evidence: false`. Whether a report is
+         evidence is the report's own `evidence` (docs/schema/device-run.md), never this script's.
+extract  The report of one or more saved logs (an Xcode console, a device log, a JUnit report): its console lines
+         between the markers, or its carried line, to stdout or FILE. The same report in two logs, or in both
+         forms in one, is one; two different ones are refused.
 pick     The device `run` would pick from a saved device list (the JSON of GET /v1/devices).
 
 Credentials: ~/.testingbot, one line KEY:SECRET, mode 600, and nowhere else. They are read before anything is
 built or called, go to curl on its stdin (never on a command line) and only to https://api.testingbot.com, and
 every line printed and every file written has them replaced by [***]. No URL from an answer is printed or written
-(a signed log URL is a token of its own); answers are not stored.
+(a signed log URL is a token of its own); answers are not stored, except the logs and JUnit reports, masked.
 
 The one network seam is `http`: every call is one `curl` process. The tests put a stand-in curl and xcodebuild
 first on PATH and replay recorded answers (Tests/HearthEngineTests/DeviceRunScriptTests.swift).
 
-TestingBot's API as this script assumes it (from its documentation, not checked here; each is read in one place):
-  A1 https://api.testingbot.com/v1, basic authentication with key and secret
-  A2 GET /devices: a JSON array of objects with `available`, `name`, `version`, a model identifier in
-     `model_number`, and `real_device` when present (the alternative spellings are in `describe`)
-  A3 POST /app-automate/xcuitest with the files `app` and `testApp`: an object with `id`
-  A4 POST /app-automate/xcuitest/<id>/run with the field `capabilities`, a JSON array of one capability object
-  A5 TestingBot re-signs an uploaded app and runner for its real devices
-  A6 GET /app-automate/xcuitest/<id>: `completed`, `success`, `runs` (each with `status`, `success`)
-  A7 a log is an https URL under a key with `log` in its name, in that answer or in GET /tests/<session_id>
+TestingBot's API as this script reads it, from its documentation (support/app-automate/xcuitest,
+support/api/app-automate, support/api/devices, support/api/tests; read by the supervisor on 2026-12-17, HE-176).
+Not checked here; each is read in one place:
+  A1 documented: https://api.testingbot.com/v1, basic authentication with key and secret
+  A2 documented: GET /devices, a JSON array of objects with `available`, `name`, `version`, a model identifier
+     in `model_number`, and `real_device` when present (the alternative spellings in `describe` are ours)
+  A3 documented: POST /app-automate/xcuitest/app, multipart `file` the .ipa, answers {"id": <project id>}; then
+     POST /app-automate/xcuitest/<id>/tests, multipart `file` a zip whose root is the runner bundle.
+     Assumed: the second answer is not documented, so any 2xx is taken
+  A4 documented: POST /app-automate/xcuitest/<id>/run, a JSON body {"capabilities": [{deviceName, platformName,
+     realDevice}]}. Assumed: its answer is not documented, so any 2xx is taken, and the runs come from polling
+  A5 documented: TestingBot re-signs an uploaded app and runner for its real devices
+  A6 documented: GET /app-automate/xcuitest/<id> answers `completed`, `success`, `runs`; GET .../<id>/<run_id>
+     answers `status` (WAITING, READY, DONE, FAILED, CANCELLED) and `success`, and once allocated `test`;
+     POST .../<id>/<run_id>/stop answers `stopped`. Assumed: a run of `runs` names itself by `id`; the session
+     id is `test.sessionId` (also read as `test.session_id`); a status not in that list is still running.
+     Not read: `completed` and `success`, since the carrier test fails on purpose
+  A7 documented: GET .../<id>/<run_id>/junit_report answers `junit_report`, JUnit XML, whose failure tag holds
+     a failed test's message. Assumed: GET /tests/<session id> of an XCUITest names its logs as https URLs
+     under a key with `log` in its name; XCTest runs the carrier test (testZCarriesTheReport) after the
+     measuring test (testTheRunReachesItsEnd), alphabetically, in one process, so that it can carry what the
+     measuring test read
 
-Exit codes: 0 the report came back and is written; 1 refused by this script (arguments, credentials, team id, no
-iPad offered, the build or no xcodebuild, a log without exactly one report for `extract`, a saved device list
-for `pick` that is not one); 2 TestingBot or the network: no curl, a call that failed or an answer not as
-assumed, a run that failed, the poll limit, logs without exactly one report or a report holding a credential,
-and an error nobody foresaw.
+Exit codes: 0 the report came back, is written and the measuring test passed; 1 refused by this script
+(arguments, credentials, team id, no iPad offered, the build or no xcodebuild, a log without exactly one report
+for `extract`, a saved device list for `pick` that is not one); 2 TestingBot or the network: no curl, a call that
+failed or an answer not as documented, a run TestingBot cancelled, the poll limit (after the stops), a JUnit
+report without the measuring test or with it failed, no report in either source or a report holding a
+credential, and an error nobody foresaw.
 """
+import base64
+import binascii
 import json
 import os
 import random
 import re
+import stat
 import subprocess
 import sys
 import tempfile
 import time
 import zipfile
+from xml.etree import ElementTree
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -61,14 +83,19 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BEGIN = "HEARTH-DEVICE-RUN-BEGIN"
 TAG = "HEARTH-DEVICE-RUN| "
 END = "HEARTH-DEVICE-RUN-END"
+# The carried form, DeviceRunReport.carrierMessage (E-BENCH-8): one line, the base64 of the report between them.
+CARRIED = re.compile(re.escape(BEGIN) + r"[ \t]+(\S*)[ \t]+" + re.escape(END))
+# The UI test's measuring test, whose verdict the JUnit report gives (Apps/DeviceRunner/UITests/RunnerUITests.swift).
+MEASURING = "testTheRunReachesItsEnd"
 
-API = "https://api.testingbot.com/v1"
+API ="https://api.testingbot.com/v1"
 API_HOST = "api.testingbot.com"
 CREDENTIALS = "~/.testingbot"
 FLOOR_MODELS = ("iPad12,1", "iPad12,2")
 FLOOR_NAME = re.compile(r"iPad\s*\(?\s*9(?:th)?(?:\s*gen(?:eration)?)?\s*\)?", re.I)
 CREDENTIAL = re.compile(r"[A-Za-z0-9._-]+")
 TEAM = re.compile(r"[A-Z0-9]{10}")
+ID = re.compile(r"[A-Za-z0-9_-]+")
 MASK = "[***]"
 
 PROJECT = os.path.join("Apps", "DeviceRunner", "DeviceRunner.xcodeproj")
@@ -156,12 +183,42 @@ def check_report(data):
     return data
 
 
+def carried(text):
+    """The reports a text carries, one per carried line, in order (E-BENCH-8). NoReport for a carried text that
+    is not base64 or not a report."""
+    found = []
+    for match in CARRIED.finditer(text):
+        try:
+            data = base64.b64decode(match.group(1), validate=True)
+        except (ValueError, binascii.Error):
+            raise NoReport("a carried report that is not base64")
+        found.append(check_report(data))
+    return found
+
+
 def extract_one(text):
-    """The bytes of the one report in a log, or None when the log holds no begin marker. NoReport for a begin
-    without an end, an end before a begin, two reports, or bytes that are no report."""
+    """The bytes of the one report in a log, or None when the log holds none. A report is the console lines
+    between the markers or a carried line; the same bytes in both forms, or carried twice, are one. NoReport for
+    a begin without an end, an end before a begin, two console reports, two different reports, or bytes that are
+    no report."""
+    console = extract_console(text)
+    found = [console] if console is not None else []
+    for data in carried(text):
+        if data not in found:
+            found.append(data)
+    if len(found) > 1:
+        raise NoReport("two reports in one log, and they differ")
+    return found[0] if found else None
+
+
+def extract_console(text):
+    """The bytes of the console report in a log, or None when no line outside a carried line holds a begin
+    marker."""
     state, body = "before", []
     for line in text.split("\n"):
         line = line.rstrip("\r")
+        if CARRIED.search(line):
+            continue
         if BEGIN in line:
             if state != "before":
                 raise NoReport("two reports in one log")
@@ -193,6 +250,46 @@ def extract(texts):
     if len(found) > 1:
         raise NoReport("two reports in the logs, and they differ")
     return found[0]
+
+
+# The JUnit report (A7) ---------------------------------------------------------------------------------------
+
+def junit_cases(text):
+    """(name, [(message, text) of each failure or error]) of every test case of a JUnit report, or NoReport."""
+    try:
+        root = ElementTree.fromstring(text)
+    except ElementTree.ParseError:
+        raise NoReport("the JUnit report is not XML")
+    return [(case.get("name") or "", [(f.get("message") or "", f.text or "") for f in case if f.tag in ("failure", "error")])
+            for case in root.iter("testcase")]
+
+
+def carried_report(cases):
+    """The one report a failure of the test cases carries (E-BENCH-8): a failure's message and its text count
+    once. NoReport for none, a failure that carries two, or two failures that carry one."""
+    found = []
+    for name, failures in cases:
+        for message, text in failures:
+            reports = []
+            for data in carried(message) + carried(text):
+                if data not in reports:
+                    reports.append(data)
+            if len(reports) > 1:
+                raise NoReport("a failure of %s carries two reports" % name)
+            found += reports
+    if not found:
+        raise NoReport("no failure in the JUnit report carries a report")
+    if len(found) > 1:
+        raise NoReport("two failures in the JUnit report carry a report")
+    return found[0]
+
+
+def measured(cases):
+    """The measuring test's (name, failures) in the JUnit report, or None when it is not there."""
+    for name, failures in cases:
+        if name == MEASURING or name.startswith(MEASURING + "("):
+            return name, failures
+    return None
 
 
 # The device --------------------------------------------------------------------------------------------------
@@ -258,7 +355,12 @@ def pick(devices, rehearsal):
 
 
 def capabilities(device):
-    return {"platformName": "iOS", "deviceName": device["name"], "version": device["version"], "realDevice": True}
+    """The one capability object of the start (A4): the device's exact name from the list, and no version."""
+    return {"deviceName": device["name"], "platformName": "iOS", "realDevice": True}
+
+
+def start_body(device):
+    return json.dumps({"capabilities": [capabilities(device)]}, separators=(",", ":"))
 
 
 def device_line(device, floor):
@@ -283,14 +385,21 @@ def products(derived):
 
 
 def zip_tree(source, prefix, destination):
-    """Every file under `source` as `prefix` + its path, in sorted order, with its mode kept."""
+    """Every file under `source` as `prefix` + its path, in sorted order, with its mode kept. A symlink is stored
+    as one, its target as its data (`zip --symlinks`, A3), and a linked folder is not walked."""
     with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED) as z:
         for folder, folders, files in os.walk(source):
-            folders.sort()
-            for name in sorted(files):
+            links = [n for n in folders if os.path.islink(os.path.join(folder, n))]
+            folders[:] = sorted(n for n in folders if n not in links)
+            for name in sorted(files + links):
                 path = os.path.join(folder, name)
+                mode = os.lstat(path).st_mode
                 info = zipfile.ZipInfo(prefix + os.path.relpath(path, source).replace(os.sep, "/"), (1980, 1, 1, 0, 0, 0))
-                info.external_attr = (os.stat(path).st_mode & 0xFFFF) << 16
+                info.external_attr = (mode & 0xFFFF) << 16
+                if stat.S_ISLNK(mode):
+                    info.compress_type = zipfile.ZIP_STORED
+                    z.writestr(info, os.readlink(path))
+                    continue
                 info.compress_type = zipfile.ZIP_DEFLATED
                 with open(path, "rb") as f:
                     z.writestr(info, f.read())
@@ -326,21 +435,24 @@ def to_api(url):
     return url.startswith("https://%s/" % API_HOST)
 
 
-def http(credentials, step, method, url, fields=(), files=()):
+def http(credentials, step, method, url, files=(), body=None):
     """The one network call: (status, body bytes) of one curl process. The credentials go on curl's stdin, and
-    only to the API's host; nothing secret is on the command line."""
+    only to the API's host; nothing secret is on the command line. `body` is sent as JSON, from a file."""
     with tempfile.TemporaryDirectory() as tmp:
-        body = os.path.join(tmp, "body")
+        output = os.path.join(tmp, "body")
         command = ["curl", "--silent", "--show-error", "--location", "--proto", "=https", "--request", method,
-                   "--output", body, "--write-out", "%{http_code}", "--max-time", "900"]
+                   "--output", output, "--write-out", "%{http_code}", "--max-time", "900"]
         stdin = ""
         if to_api(url):
             command += ["--config", "-"]
             stdin = 'user = "%s:%s"\n' % credentials
-        for name, value in fields:
-            command += ["--form-string", "%s=%s" % (name, value)]
         for name, path in files:
             command += ["--form", "%s=@%s" % (name, path)]
+        if body is not None:
+            request = os.path.join(tmp, "request.json")
+            with open(request, "w", encoding="utf-8") as f:
+                f.write(body)
+            command += ["--header", "Content-Type: application/json", "--data-binary", "@" + request]
         command.append(url)
         try:
             done = subprocess.run(command, input=stdin, capture_output=True, text=True)
@@ -350,8 +462,8 @@ def http(credentials, step, method, url, fields=(), files=()):
             raise Refusal(2, "%s: curl exit %d: %s" % (step, done.returncode, done.stderr.strip()[-200:]))
         status = done.stdout.strip()[-3:]
         data = b""
-        if os.path.exists(body):
-            with open(body, "rb") as f:
+        if os.path.exists(output):
+            with open(output, "rb") as f:
                 data = f.read()
         return (int(status) if status.isdigit() else 0), data
 
@@ -359,8 +471,8 @@ def http(credentials, step, method, url, fields=(), files=()):
 HTTP = http
 
 
-def answer(credentials, step, method, url, fields=(), files=(), decode=True):
-    status, data = HTTP(credentials, step, method, url, fields, files)
+def answer(credentials, step, method, url, files=(), body=None, decode=True):
+    status, data = HTTP(credentials, step, method, url, files, body)
     if not 200 <= status < 300:
         said = ""
         try:
@@ -378,16 +490,101 @@ def answer(credentials, step, method, url, fields=(), files=(), decode=True):
         raise Refusal(2, "%s: TestingBot's answer is not JSON" % step)
 
 
-def judge(status):
-    """'running', 'passed' or 'failed' of a status answer (A6)."""
-    if not isinstance(status, dict):
+# A run's status (A6): these end it; any other is still running.
+ENDED = ("DONE", "FAILED", "CANCELLED")
+
+
+def is_id(value):
+    return isinstance(value, (str, int)) and not isinstance(value, bool) and bool(ID.fullmatch(str(value)))
+
+
+def run_ids(project):
+    """The ids of the project's runs (A6), in its order: none before TestingBot lists any. Refusal(2) for an
+    answer that is no object, runs that are no list, or a run without an id."""
+    if not isinstance(project, dict):
         raise Refusal(2, "status: TestingBot's answer is not an object")
-    if not status.get("completed"):
-        return "running"
-    runs = [r for r in (status.get("runs") or []) if isinstance(r, dict)]
-    failed = [r for r in runs if str(r.get("status", "")).lower() in ("failed", "error")
-              or r.get("success") is False or r.get("success") == 0]
-    return "failed" if failed or status.get("success") is False or status.get("success") == 0 else "passed"
+    runs = project.get("runs")
+    if runs is None:
+        return []
+    if not isinstance(runs, list):
+        raise Refusal(2, "status: TestingBot's runs are not a list")
+    ids = [r.get("id") if isinstance(r, dict) else None for r in runs]
+    if not all(is_id(i) for i in ids):
+        raise Refusal(2, "status: a run id that is no id")
+    return [str(i) for i in ids]
+
+
+def run_status(step, value):
+    """The run's status in upper case (A6), or Refusal(2) when the answer names none."""
+    status = value.get("status") if isinstance(value, dict) else None
+    if not isinstance(status, str) or not status:
+        raise Refusal(2, "%s: TestingBot's answer names no status" % step)
+    return status.upper()
+
+
+def session_of(step, value):
+    """The session id of a run's answer (A6: `test.sessionId`, or `test.session_id`), or None when it names
+    none. Refusal(2) for one that is no id."""
+    test = value.get("test")
+    session = field(test, "sessionId", "session_id") if isinstance(test, dict) else None
+    if session is None:
+        return None
+    if not is_id(session):
+        raise Refusal(2, "%s: a session id that is no id" % step)
+    return str(session)
+
+
+def poll(credentials, base, options, sleep):
+    """[(run id, its last answer)] once every run of the project has ended. A cancelled run is Refusal(2); at
+    the poll limit every run not ended is stopped, each stop said with its answer, and then Refusal(2)."""
+    last = {}
+    for n in range(options.polls):
+        if n:
+            sleep(options.poll_seconds)
+        ids = run_ids(answer(credentials, "status", "GET", base))
+        for rid in ids:
+            step = "run %s" % rid
+            value = answer(credentials, step, "GET", "%s/%s" % (base, rid))
+            status = run_status(step, value)
+            if status == "CANCELLED":
+                raise Refusal(2, "%s: TestingBot cancelled it" % step)
+            last[rid] = (status, value)
+        if ids and all(last[rid][0] in ENDED for rid in ids):
+            return [(rid, last[rid][1]) for rid in ids]
+    going = [rid for rid in last if last[rid][0] not in ENDED]
+    for rid in going:
+        try:
+            stopped = answer(credentials, "stop %s" % rid, "POST", "%s/%s/stop" % (base, rid))
+            said = stopped.get("stopped") if isinstance(stopped, dict) else None
+            say("stopped run %s: stopped=%s" % (rid, json.dumps(said)))
+        except Refusal as fault:
+            say("device-run: %s" % fault.message, sys.stderr)
+    raise Refusal(2, "status: the run had not ended after %d polls %g s apart; %d run(s) asked to stop" % (
+        options.polls, options.poll_seconds, len(going)))
+
+
+def sources(credentials, base, runs):
+    """The logs of each run's session and each run's JUnit report: ([(where, text)], [(run id, xml)], cases)."""
+    logs, junits, cases = [], [], []
+    for rid, value in runs:
+        step = "run %s" % rid
+        session = session_of(step, value)
+        if session is not None:
+            named = answer(credentials, "session", "GET", "%s/tests/%s" % (API, session))
+            for where, url in log_urls(named, "run-%s" % rid):
+                data = answer(credentials, "log %s" % where, "GET", url, decode=False)
+                logs.append((where, data.decode("utf-8", errors="replace")))
+        step = "junit %s" % rid
+        got = answer(credentials, step, "GET", "%s/%s/junit_report" % (base, rid))
+        xml = got.get("junit_report") if isinstance(got, dict) else None
+        if not isinstance(xml, str):
+            raise Refusal(2, "%s: TestingBot's answer holds no junit_report" % step)
+        try:
+            cases += junit_cases(xml)
+        except NoReport as fault:
+            raise Refusal(2, "%s: %s" % (step, fault))
+        junits.append((rid, xml))
+    return logs, junits, cases
 
 
 def log_urls(value, path="", under_log=False):
@@ -405,12 +602,13 @@ def log_urls(value, path="", under_log=False):
                 found += log_urls(item, here, logged)
     elif isinstance(value, list):
         for i, item in enumerate(value):
-            found += log_urls(item, "%s[%d]" % (path, i), under_log)
+            here = "%s[%d]" % (path, i)
+            if isinstance(item, str):
+                if under_log and item.startswith("https://"):
+                    found.append((here, item))
+            else:
+                found += log_urls(item, here, under_log)
     return found
-
-
-def sessions(status):
-    return [str(r["session_id"]) for r in (status.get("runs") or []) if isinstance(r, dict) and r.get("session_id")]
 
 
 # The run -----------------------------------------------------------------------------------------------------
@@ -458,52 +656,53 @@ def run(options, sleep=time.sleep):
     say(device_line(device, floor))
     ipa, runner = build(ROOT, options.derived_data, options.team)
     say("built: %s and %s" % (os.path.basename(ipa), os.path.basename(runner)))
-    uploaded = answer(credentials, "upload", "POST", API + "/app-automate/xcuitest", files=[("app", ipa), ("testApp", runner)])
-    test = uploaded.get("id") if isinstance(uploaded, dict) else None
-    if test is None or not re.fullmatch(r"[A-Za-z0-9_-]+", str(test)):
-        raise Refusal(2, "upload: TestingBot's answer names no id")
-    base = "%s/app-automate/xcuitest/%s" % (API, test)
-    answer(credentials, "start", "POST", base + "/run", fields=[("capabilities", json.dumps([capabilities(device)]))])
+    uploaded = answer(credentials, "upload app", "POST", API + "/app-automate/xcuitest/app", files=[("file", ipa)])
+    project = uploaded.get("id") if isinstance(uploaded, dict) else None
+    if not is_id(project):
+        raise Refusal(2, "upload app: TestingBot's answer names no id")
+    base = "%s/app-automate/xcuitest/%s" % (API, project)
+    answer(credentials, "upload runner", "POST", base + "/tests", files=[("file", runner)], decode=False)
+    answer(credentials, "start", "POST", base + "/run", body=start_body(device), decode=False)
     say("started on TestingBot; polling every %g s, %d times at most" % (options.poll_seconds, options.polls))
-    state, status = "running", None
-    for n in range(options.polls):
-        if n:
-            sleep(options.poll_seconds)
-        status = answer(credentials, "status", "GET", base)
-        state = judge(status)
-        if state != "running":
-            break
-    if state == "running":
-        raise Refusal(2, "status: the run had not ended after %d polls %g s apart" % (options.polls, options.poll_seconds))
-    found = log_urls(status)
-    for i, session in enumerate(sessions(status)):
-        if not re.fullmatch(r"[A-Za-z0-9_-]+", session):
-            raise Refusal(2, "status: a session id that is no id")
-        found += log_urls(answer(credentials, "session", "GET", "%s/tests/%s" % (API, session)), "tests[%d]" % i)
-    logs = []
-    for where, url in found:
-        data = answer(credentials, "log %s" % where, "GET", url, decode=False)
-        logs.append((where, data.decode("utf-8", errors="replace")))
+    runs = poll(credentials, base, options, sleep)
+    logs, junits, cases = sources(credentials, base, runs)
     folder = stamp_folder(options.runs)
-    # `write` masks the credentials in the console log; the report is taken from the logs as they came, so that
-    # a mask never changes its bytes, and one that holds a credential is not written at all.
-    write(os.path.join(folder, "console.log"), "".join("==== %s\n%s\n" % (where, text) for where, text in logs))
+    # `write` masks the credentials in the sources; the report is taken from them as they came, so that a mask
+    # never changes its bytes, and one that holds a credential is not written at all.
+    if logs:
+        write(os.path.join(folder, "console.log"), "".join("==== %s\n%s\n" % (where, text) for where, text in logs))
+    for rid, xml in junits:
+        write(os.path.join(folder, "junit-%s.xml" % rid), xml)
     say("written: %s" % (os.path.relpath(folder, ROOT) if folder.startswith(ROOT + os.sep) else folder))
-    report = None
-    try:
-        report = extract([text for _, text in logs]) if logs else None
-    except NoReport as fault:
-        if state == "passed":
-            raise Refusal(2, "logs: %s" % fault)
+    # The logs win when they hold exactly one report; else the carrier test's failure in the JUnit report.
+    report, source, why = None, None, []
+    if logs:
+        try:
+            report, source = extract([text for _, text in logs]), "the session's logs (console.log)"
+        except NoReport as fault:
+            why.append("logs: %s" % fault)
+    else:
+        why.append("logs: the runs name no session log")
+    if report is None:
+        try:
+            report, source = carried_report(cases), "the carrier test's failure (junit-*.xml)"
+        except NoReport as fault:
+            why.append("junit: %s" % fault)
     if report is not None and redact(report.decode("utf-8"), SECRETS) != report.decode("utf-8"):
-        raise Refusal(2, "logs: the report holds the key or the secret, so it is not written")
+        raise Refusal(2, "report: it holds the key or the secret, so it is not written")
     if report is not None:
         with open(os.path.join(folder, "device-run.json"), "wb") as f:
             f.write(report)
-    if state == "failed":
-        raise Refusal(2, "status: TestingBot marks the XCUITest failed%s" % ("" if report is None else " (a report came back)"))
-    if not logs:
-        raise Refusal(2, "logs: TestingBot's answers name no log")
+        say("report from: %s" % source)
+    found = measured(cases)
+    if found is None:
+        raise Refusal(2, "junit: no test case is the measuring test %s" % MEASURING)
+    if found[1]:
+        message = " ".join((found[1][0][0] or found[1][0][1]).split())[:200]
+        raise Refusal(2, "junit: the measuring test %s failed%s%s" % (
+            MEASURING, ": " + message if message else "", " (a report came back)" if report is not None else ""))
+    if report is None:
+        raise Refusal(2, "no report: %s" % "; ".join(why))
     for line in summary_lines(report):
         say(line)
     say("took %d s" % round(time.monotonic() - started))
@@ -696,6 +895,36 @@ def self_test():
         return said == ["step: TestingBot answered 500: busy", "step: TestingBot answered 500: no",
                         "step: TestingBot answered 500", "step: TestingBot answered 500", "step: TestingBot answered 500"]
 
+    carrier = "%s %s %s" % (BEGIN, base64.b64encode(report).decode(), END)
+    other_carrier = "%s %s %s" % (BEGIN, base64.b64encode(report.replace(b'"checks": []', b'"checks": [1]')).decode(), END)
+
+    def carried_round_trips():
+        for _ in range(1000):
+            before = [rng.choice(noise) for _ in range(rng.randrange(0, 3))]
+            after = [rng.choice(noise) for _ in range(rng.randrange(0, 3))]
+            middle = rng.choice(prefixes) + rng.choice(["", "failed - ", "XCTAssertTrue failed - "]) + carrier
+            if extract(["\n".join(before + [middle] + after)]) != report:
+                return False
+        return True
+
+    def junit(message, text, more=""):
+        return ('<testsuite><testcase classname="RunnerUITests" name="testTheRunReachesItsEnd()"/>'
+                '<testcase classname="RunnerUITests" name="testZCarriesTheReport()"><failure message="%s">%s</failure>'
+                '</testcase>%s</testsuite>' % (message, text, more))
+
+    def zips_links():
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = os.path.join(tmp, "R.app")
+            os.makedirs(os.path.join(tree, "Real"))
+            with open(os.path.join(tree, "Real", "binary"), "w") as f:
+                f.write("x")
+            os.symlink("Real/binary", os.path.join(tree, "current"))
+            os.symlink("Real", os.path.join(tree, "Linked"))
+            with zipfile.ZipFile(zip_tree(tree, "R.app/", os.path.join(tmp, "r.zip"))) as z:
+                entries = {i.filename: (stat.S_ISLNK(i.external_attr >> 16), z.read(i)) for i in z.infolist()}
+        return entries == {"R.app/Linked": (True, b"Real"), "R.app/Real/binary": (False, b"x"),
+                           "R.app/current": (True, b"Real/binary")}
+
     two = lines[:-1] + lines
     checks = [
         ("a report under any prefix and among other lines comes back byte for byte (1000 seeded logs)", round_trips()),
@@ -742,14 +971,47 @@ def self_test():
                                               "-derivedDataPath", "/d", "-quiet", "CODE_SIGNING_ALLOWED=NO"]
          and build_command("/r", "/d", "ABCDE12345")[-3:] == ["-allowProvisioningUpdates", "DEVELOPMENT_TEAM=ABCDE12345",
                                                               "CODE_SIGN_STYLE=Automatic"]),
-        ("a status is running until completed, then passed or failed",
-         [judge(s) for s in ({}, {"completed": False, "success": False}, {"completed": True, "runs": [{"status": "DONE", "success": 1}]},
-                             {"completed": True, "runs": [{"status": "FAILED"}]}, {"completed": True, "success": False},
-                             {"completed": True, "runs": [{"success": 0}]})]
-         == ["running", "running", "passed", "failed", "failed", "failed"]),
-        ("a run of status error is failed, in any case",
-         [judge({"completed": True, "runs": [{"status": s}]}) for s in ("error", "ERROR", "Error", "errored")]
-         == ["failed", "failed", "failed", "passed"]),
+        ("a project's runs are named by their ids, none before it lists any, and anything else is refused",
+         run_ids({}) == [] and run_ids({"runs": None}) == [] and run_ids({"runs": [{"id": 7}, {"id": "a_b-1"}]}) == ["7", "a_b-1"]
+         and refuses(run_ids, []) == "status: TestingBot's answer is not an object"
+         and refuses(run_ids, {"runs": {}}) == "status: TestingBot's runs are not a list"
+         and all(refuses(run_ids, {"runs": [r]}) == "status: a run id that is no id"
+                 for r in ({}, {"id": None}, {"id": True}, {"id": "a/b"}, {"id": ""}, 7, {"id": 1.5}))),
+        ("a run's status is read in upper case, and an answer without one is refused",
+         [run_status("r", {"status": s}) for s in ("WAITING", "ready", "Done", "FAILED", "cancelled")]
+         == ["WAITING", "READY", "DONE", "FAILED", "CANCELLED"]
+         and all(refuses(run_status, "r", v) == "r: TestingBot's answer names no status"
+                 for v in ([], {}, {"status": ""}, {"status": 1}, {"status": None}))
+         and [s in ENDED for s in ("WAITING", "READY", "DONE", "FAILED", "CANCELLED", "RUNNING")]
+         == [False, False, True, True, True, False]),
+        ("a run's session id is test.sessionId or test.session_id, none before it is allocated",
+         session_of("r", {"test": {"sessionId": "ab_1"}}) == "ab_1" and session_of("r", {"test": {"session_id": 12}}) == "12"
+         and session_of("r", {}) is None and session_of("r", {"test": "ab"}) is None and session_of("r", {"test": {}}) is None
+         and refuses(session_of, "r", {"test": {"sessionId": "a/b"}}) == "r: a session id that is no id"),
+        ("the start names the device by its exact name, iOS, a real device, and no version",
+         start_body(describe(devices[1])) == '{"capabilities":[{"deviceName":"iPad (9th generation)","platformName":"iOS","realDevice":true}]}'),
+        ("a carried report under any prefix and among other lines comes back byte for byte (1000 seeded logs)",
+         carried_round_trips()),
+        ("a carried line that is not base64 or no report is refused, and the same report in both forms is one",
+         refuses(extract, [BEGIN + " not*base64 " + END]) == "a carried report that is not base64"
+         and refuses(extract, [carrier.replace(" " + END, "=" + " " + END)]) == "a carried report that is not base64"
+         and refuses(extract, [BEGIN + " e30= " + END]) == "what lies between the markers is not a hearth.device-run version 1 report"
+         and refuses(extract, [BEGIN + "  " + END]) == "what lies between the markers is not a hearth.device-run version 1 report"
+         and extract(["\n".join(lines) + "\n" + carrier + "\n" + carrier]) == report
+         and refuses(extract, ["\n".join(lines) + "\n" + other_carrier]) == "two reports in one log, and they differ"),
+        ("a JUnit report gives the carrier's report, its message and text once, and the measuring test apart",
+         carried_report(junit_cases(junit(carrier, carrier))) == report
+         and measured(junit_cases(junit(carrier, carrier))) == ("testTheRunReachesItsEnd()", [])
+         and measured(junit_cases('<testsuite><testcase name="%s"><failure message="m"/></testcase></testsuite>' % MEASURING))
+         == (MEASURING, [("m", "")])
+         and measured(junit_cases('<testsuite><testcase name="%sX"/></testsuite>' % MEASURING)) is None),
+        ("a JUnit report without a carrier, with two carrier failures or a failure carrying two is refused, and no XML too",
+         refuses(carried_report, junit_cases(junit("no report", ""))) == "no failure in the JUnit report carries a report"
+         and refuses(carried_report, junit_cases(junit(carrier, "", '<testcase name="again"><error message="%s"/></testcase>' % carrier)))
+         == "two failures in the JUnit report carry a report"
+         and refuses(carried_report, junit_cases(junit(carrier, other_carrier))) == "a failure of testZCarriesTheReport() carries two reports"
+         and refuses(junit_cases, "<testsuite>") == "the JUnit report is not XML"),
+        ("a zip keeps a symlink as a symlink and does not walk a linked folder", zips_links()),
         ("a refused answer names TestingBot's error, else its message, and nothing of a body that is no object",
          refused_bodies()),
         ("--polls takes 1 and not 0, --poll-seconds takes 0 and not less",
@@ -758,10 +1020,10 @@ def self_test():
          and refuses(parse, ["run", "--poll-seconds", "-1"]) == "--poll-seconds must be a number, 0 or more"
          and refuses(parse, ["run", "--poll-seconds", "-0.001"]) == "--poll-seconds must be a number, 0 or more"
          and refuses(parse, ["run", "--polls", "-1"]) == "--polls must be a number, 1 or more"),
-        ("log URLs are the https values under keys with log in their name, named by where they are",
+        ("log URLs are the https values under keys with log in their name, in lists too, named by where they are",
          log_urls({"runs": [{"logs": {"device": "https://a/x"}, "video": "https://a/v", "deviceLog": "https://a/y",
-                             "log": "http://a/z"}]})
-         == [("runs[0].logs.device", "https://a/x"), ("runs[0].deviceLog", "https://a/y")]),
+                             "log": "http://a/z", "syslogs": ["https://a/s", "http://a/t", 3], "videos": ["https://a/w"]}]})
+         == [("runs[0].logs.device", "https://a/x"), ("runs[0].deviceLog", "https://a/y"), ("runs[0].syslogs[0]", "https://a/s")]),
         ("credentials go only to the API's host", to_api(API + "/devices") and not to_api("https://storage.example/x")
          and not to_api("https://api.testingbot.com.example/x") and not to_api("http://api.testingbot.com/x")),
         ("the command line refuses what it does not take",

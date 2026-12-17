@@ -148,6 +148,14 @@ public struct DeviceRunReport: Sendable, Hashable {
         return [Self.consoleBegin] + body + [Self.consoleEnd]
     }
 
+    /// The report as one line (E-BENCH-8, HE-176): `consoleBegin`, a space, the base64 of `encoded()`, a space and
+    /// `consoleEnd`. The runner's status carries it as its accessibility value once the run has ended, and the UI
+    /// test's carrier test fails with it, so it comes back in TestingBot's JUnit report, where
+    /// `scripts/device-run` decodes it; a line survives a failure message where the console lines would not.
+    public var carrierMessage: String {
+        "\(Self.consoleBegin) \(encoded().base64EncodedString()) \(Self.consoleEnd)"
+    }
+
     /// The report for a person, a line per fact: what ran where, whether it is evidence, and every check.
     public var lines: [String] {
         var lines = [
