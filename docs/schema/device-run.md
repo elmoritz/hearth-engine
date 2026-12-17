@@ -12,6 +12,11 @@ each line and lines of other processes between them; `scripts/device-run extract
 every tagged line between the two markers, joins them with newlines and ends them with one, which is the file's
 bytes. A log with two reports, or one cut off before its end marker, gives none.
 
+Carried (E-BENCH-8, HE-176) the report is `DeviceRunReport.carrierMessage`, one line: `HEARTH-DEVICE-RUN-BEGIN`, a
+space, the standard base64 of the bytes, a space, `HEARTH-DEVICE-RUN-END`. The runner's UI test fails its carrier
+test with that line, so it comes back in TestingBot's JUnit report; `scripts/device-run` decodes it there or in a
+log, whatever stands before and after it on its line. The same report carried and on the console is one.
+
 The bytes are the scene file's JSON spelling: keys sorted by their UTF-8 bytes, two-space indent, a container that
 is empty or holds only scalars on one line. One run is one sequence of bytes. It holds no date. Times are
 milliseconds.
