@@ -138,9 +138,11 @@ import Testing
         ("another format", ["{\"format\": \"hearth.frame-report\", \"version\": 2}"]),
         // The report before HE-162, whose D-PACE-1 check was on target intervals.
         ("version 1", ["{\"format\": \"hearth.device-run\", \"version\": 1}"]),
-        ("version 3", ["{\"format\": \"hearth.device-run\", \"version\": 3}"]),
+        // The report before HE-177, whose D-HITCH-1 check was on target intervals alone.
+        ("version 2", ["{\"format\": \"hearth.device-run\", \"version\": 2}"]),
+        ("version 4", ["{\"format\": \"hearth.device-run\", \"version\": 4}"]),
     ])
-    func `E-BENCH-5 what lies between the markers must be a version 2 device-run report`(kind name: String, body: [String]) throws {
+    func `E-BENCH-5 what lies between the markers must be a version 3 device-run report`(kind name: String, body: [String]) throws {
         let folder = try Folder("not-a-report-\(name.replacingOccurrences(of: " ", with: "-"))")
         defer { folder.remove() }
         let lines = [DeviceRunReport.consoleBegin] + body.map { DeviceRunReport.consoleTag + $0 } + [DeviceRunReport.consoleEnd]
@@ -148,7 +150,7 @@ import Testing
         let result = try Self.extract([Self.log(lines)], in: folder)
 
         #expect(result.code == 1)
-        #expect(result.output == "device-run: what lies between the markers is not a hearth.device-run version 2 report\n")
+        #expect(result.output == "device-run: what lies between the markers is not a hearth.device-run version 3 report\n")
         #expect(result.bytes == nil)
     }
 

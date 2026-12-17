@@ -1,17 +1,22 @@
 # The device run report
 
-`hearth.device-run`, version 2 (HE-133, E-BENCH-4; version 2 since HE-162). What one run of the device runner
+`hearth.device-run`, version 3 (HE-133, E-BENCH-4; version 2 since HE-162, version 3 since HE-177). What one run of the device runner
 measured and how it compares with the budgets: written by `DeviceRunReport.encoded()`, which `Apps/DeviceRunner`
 saves as `device-run.json` in its Documents folder and logs to the console. The owner reads it, and the numbers of
 the device rows (D-WAVE-1..3) are taken from it; `scripts/device-run` (HE-158) brings it back from a TestingBot
 device and reads only its `format`, `version`, `device`, `evidence` and `checks`, to check and print them. It
-accepts version 2 only.
+accepts version 3 only.
 
 Version 1 checked D-PACE-1 on the intervals of the display link's target times, which at a steady rate are
 multiples of the refresh period and never show a frame that reached the glass late (pitfall 2.11,
 `docs/research/engine-pitfalls.md`). Version 2 checks it on presented intervals, adds `presentedIntervalMs` and
 `presentsDropped`, renames `intervalMs` to `tickIntervalMs`, and reports the target intervals as the ticks they
 skipped. A version 1 report's D-PACE-1 line is not evidence for the presented measure.
+
+Version 2 held D-HITCH-1 to the target intervals alone ("link ticks skipped"), so up to 1% of a run's frames late
+on the glass or never presented left every check `within` (the p99 of 3600 intervals is rank 3564). Version 3
+(HE-177) adds the checks "presented intervals over 1.5x target" and "presents dropped", both D-HITCH-1, limit 0; no
+key of the file changed. A version 2 report carries no hitch verdict on the glass and is not evidence for it.
 
 On the console (E-BENCH-5) the report is `DeviceRunReport.consoleLines`: a line `HEARTH-DEVICE-RUN-BEGIN`, each
 line of the bytes behind `HEARTH-DEVICE-RUN| `, and a line `HEARTH-DEVICE-RUN-END`. A log may put anything before
@@ -31,7 +36,7 @@ milliseconds.
 | Key | Type | Meaning |
 |---|---|---|
 | `format` | string | `hearth.device-run` |
-| `version` | integer | `2` |
+| `version` | integer | `3` |
 | `evidence` | boolean | Derived: `device.floor` and `display.finished`. Only a report with `true` is a measurement of the device rows; any other is a rehearsal, whatever its numbers |
 | `device` | object | `model` (the model identifier, `hw.machine`), `gpu` (the Metal device's name), `system` (the system's version as it words it), `floor` (the model is `iPad12,1` or `iPad12,2`, the iPad (9th gen) of D2) |
 | `scene` | object | `name`, `frames` (frames of the trace), `ticksPerSecond`, `fullestSortables` (the most movers one frame holds) |

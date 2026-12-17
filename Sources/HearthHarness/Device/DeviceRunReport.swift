@@ -40,11 +40,13 @@ public struct DeviceIdentity: Sendable, Hashable {
 }
 
 /// What a device run measured and how it compares with the budgets (E-BENCH-4): the value the runner shows and
-/// the file it writes, `hearth.device-run` version 2 (`docs/schema/device-run.md`). Version 2 (HE-162) holds the
+/// the file it writes, `hearth.device-run` version 3 (`docs/schema/device-run.md`). Version 2 (HE-162) holds the
 /// presented intervals D-PACE-1 is checked on; a version 1 report's D-PACE-1 check was on target intervals.
+/// Version 3 (HE-177) holds D-HITCH-1 to them too, presented intervals over 1.5x target and presents dropped; a
+/// version 2 report's D-HITCH-1 check judged no frame on the glass.
 public struct DeviceRunReport: Sendable, Hashable {
     public static let format = "hearth.device-run"
-    public static let version = 2
+    public static let version = 3
 
     /// What was played.
     public struct Scene: Sendable, Hashable {

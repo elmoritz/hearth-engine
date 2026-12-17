@@ -1258,8 +1258,9 @@ Inside `HearthHarness`:
   follow-up of HE-133, not built. `DeviceRun.start(layer:device:trace:stopwatch:configuration:loop:)` is the
   one entry point a host calls: placeholder sheets, the 2:1 diamond, the sort pass, a `FrameLoop` on the
   layer, every sheet loaded into the loop's library, attached; what the engine refuses is
-  `DeviceRunFault.engine`. `DeviceRunReport` is the result: `encoded()` is `hearth.device-run` version 2
-  (`docs/schema/device-run.md`; version 2 since HE-162, which `scripts/device-run` requires) through the engine's `SceneJSON`, canonical, with no date; `lines` the same for
+  `DeviceRunFault.engine`. `DeviceRunReport` is the result: `encoded()` is `hearth.device-run` version 3
+  (`docs/schema/device-run.md`; version 2 since HE-162, version 3 since HE-177's two D-HITCH-1 checks, which
+  `scripts/device-run` requires) through the engine's `SceneJSON`, canonical, with no date; `lines` the same for
   a person; `consoleLines` (HE-158, E-BENCH-5) the console form: `consoleBegin`, every line of `encoded()` behind
   `consoleTag`, `consoleEnd`, which `scripts/device-run extract` turns back into `encoded()` from any log;
   `carrierMessage` (HE-176, E-BENCH-8) the one-line form, `consoleBegin`, the base64 of `encoded()` and

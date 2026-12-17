@@ -43,7 +43,7 @@ import Testing
         let target = DeviceBudgets.targetInterval
         let expected = SceneJSON.object([
             "format": .string("hearth.device-run"),
-            "version": .int(2),
+            "version": .int(3),
             "evidence": .bool(true),
             "device": .object([
                 "floor": .bool(true), "gpu": .string("Apple A13 GPU"), "model": .string("iPad12,1"),
@@ -82,7 +82,7 @@ import Testing
         // Canonical: the bytes are the scene file's spelling of that value, and end in one newline.
         #expect(bytes == Data(expected.written()))
         #expect(bytes.last == 0x0A)
-        #expect(DeviceRunReport.format == "hearth.device-run" && DeviceRunReport.version == 2)
+        #expect(DeviceRunReport.format == "hearth.device-run" && DeviceRunReport.version == 3)
         #expect(report.evidence)
         // The schema names every key the file holds.
         let schema = try Repo.read("docs/schema/device-run.md")
@@ -94,8 +94,12 @@ import Testing
             #expect(schema.contains("`\(key)`"), "\(key)")
         }
         #expect(schema.contains("`hearth.device-run`"))
-        // The schema is version 2's, and the version the script reads is the report's.
-        #expect(schema.contains("`hearth.device-run`, version 2"))
+        // The schema is version 3's and lists every check, and the version the script reads is the report's.
+        #expect(schema.contains("`hearth.device-run`, version 3"))
+        #expect(schema.contains("| `version` | integer | `3` |"))
+        for check in report.checks {
+            #expect(schema.contains("| \(check.id) | \(check.measure) |"), "\(check.measure)")
+        }
         #expect(try Repo.read("scripts/device-run").contains("REPORT_VERSION = \(DeviceRunReport.version)\n"))
         // A dropped present is written as counted.
         var dropped = Self.finished()
