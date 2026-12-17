@@ -100,7 +100,7 @@ import Testing
         let texture = try rig.texture()
         let backend = rig.submitter.backend
         var readback: MTLBuffer?
-        let id = try rig.submitter.submit(frame, into: texture) { commands throws(EngineError) in
+        let id = try rig.submitter.submit(frame, into: texture) { commands, _ throws(EngineError) in
             readback = try backend.readback(of: texture, target: RingGPUTests.target, commands: commands)
         }
         let buffer = readback

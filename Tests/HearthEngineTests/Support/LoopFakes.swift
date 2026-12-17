@@ -31,26 +31,46 @@ final class FakeLink: DisplayLinkDriver {
     }
 }
 
+/// A drawable whose presented handlers run when the test says it reached the glass (HE-162).
 @MainActor
 final class FakeDrawable: FrameDrawable {
     let pixelWidth: Int
     let pixelHeight: Int
+    private(set) var presentedHandlers: [@Sendable (Double) -> Void] = []
 
     init(_ size: CGSize) {
         pixelWidth = Int(size.width)
         pixelHeight = Int(size.height)
     }
+
+    func addPresentedHandler(_ handler: @escaping @Sendable (Double) -> Void) {
+        presentedHandlers.append(handler)
+    }
+
+    /// The display is done with the drawable: on the glass at `presentedTime`, or never (0). Each handler runs
+    /// once, as Metal runs them.
+    func present(at presentedTime: Double) {
+        let handlers = presentedHandlers
+        presentedHandlers = []
+        for handler in handlers {
+            handler(presentedTime)
+        }
+    }
 }
 
-/// A layer that vends drawables of its current size, or of a fixed stale size.
+/// A layer that vends drawables of its current size, or of a fixed stale size, and keeps each it vended.
 @MainActor
 final class FakeLayer: DrawableLayer {
     var drawableSize = CGSize.zero
     var stale: CGSize?
     var vends = true
+    private(set) var vended: [FakeDrawable] = []
 
     func nextDrawable() -> (any FrameDrawable)? {
-        vends ? FakeDrawable(stale ?? drawableSize) : nil
+        guard vends else { return nil }
+        let drawable = FakeDrawable(stale ?? drawableSize)
+        vended.append(drawable)
+        return drawable
     }
 }
 
@@ -58,6 +78,7 @@ final class FakeLayer: DrawableLayer {
 @MainActor
 final class FakeSubmitter: FrameSubmitter {
     var onCompletion: ((SubmissionID, CommandBufferOutcome) -> Void)?
+    var onPresentation: ((SubmissionID, Double) -> Void)?
     var maxTextureSide = 16384
     let textures: TextureLibrary
     let pages: FakePageBackend
@@ -102,9 +123,15 @@ final class FakeSubmitter: FrameSubmitter {
         } else {
             picking = Picking()
         }
+        let id = SubmissionID(value: next)
         next += 1
-        pending.append(SubmissionID(value: next - 1))
-        return SubmissionID(value: next - 1)
+        pending.append(id)
+        // As the real submitter does: the drawable's presented handler reports to the loop with the id. The fake
+        // drawable runs it on the main thread, when the test presents it.
+        drawable.addPresentedHandler { [weak self] presentedTime in
+            MainActor.assumeIsolated { self?.onPresentation?(id, presentedTime) }
+        }
+        return id
     }
 
     func waitUntilScheduled(_ id: SubmissionID) {

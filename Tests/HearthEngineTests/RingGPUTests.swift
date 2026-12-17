@@ -72,9 +72,13 @@ import Testing
             let texture = try texture()
             let backend = submitter.backend
             var readback: MTLBuffer?
-            let id = try submitter.submit(RingGPUTests.frame(index, quads: count), into: texture) { commands throws(EngineError) in
+            var handed: SubmissionID?
+            let id = try submitter.submit(RingGPUTests.frame(index, quads: count), into: texture) { commands, upcoming throws(EngineError) in
                 readback = try backend.readback(of: texture, target: RingGPUTests.target, commands: commands)
+                handed = upcoming
             }
+            // `finish` is told the id the frame takes, where the on-screen path registers its presented handler.
+            #expect(handed == id)
             readbacks[id] = readback
             expected[id] = try RingGPUTests.image(index, quads: count)
             return id
@@ -164,7 +168,7 @@ import Testing
         let absent = FrameDescription(quads: [Quad(x: 0, y: 0, width: 1, height: 1, texture: "absent")])
         let texture = try rig.texture()
         #expect(throws: EngineError.framesInFlight(limit: 3)) {
-            try rig.submitter.submit(absent, into: texture) { _ in }
+            try rig.submitter.submit(absent, into: texture) { _, _ in }
         }
         // Nothing was encoded and nobody lost a slot.
         #expect(rig.submitter.backend.counters == counters)
@@ -192,10 +196,10 @@ import Testing
         for _ in 0..<4 {
             // Refused by the plan, and refused after the frame was encoded.
             #expect(throws: EngineError.missingTexture("absent")) {
-                try rig.submitter.submit(absent, into: texture) { _ in }
+                try rig.submitter.submit(absent, into: texture) { _, _ in }
             }
             #expect(throws: EngineError.gpuFailure("finish")) {
-                try rig.submitter.submit(Self.frame(0, quads: 3), into: texture) { _ throws(EngineError) in throw .gpuFailure("finish") }
+                try rig.submitter.submit(Self.frame(0, quads: 3), into: texture) { _, _ throws(EngineError) in throw .gpuFailure("finish") }
             }
         }
         #expect(rig.submitter.slots.inFlight == 0)
@@ -216,7 +220,7 @@ import Testing
         let counters = rig.submitter.backend.counters
         let other = try rig.texture(.rgba8Unorm)
         #expect(throws: EngineError.gpuFailure("target: pixel format 70 is not the drawable's")) {
-            try rig.submitter.submit(Self.frame(0, quads: 3), into: other) { _ in }
+            try rig.submitter.submit(Self.frame(0, quads: 3), into: other) { _, _ in }
         }
         #expect(rig.submitter.backend.counters == counters)
         #expect(rig.submitter.slots.inFlight == 0)

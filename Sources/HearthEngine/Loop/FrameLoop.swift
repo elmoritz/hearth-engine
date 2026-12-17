@@ -125,8 +125,27 @@ public struct FrameLoopStats: Sendable, Hashable {
     /// Writes of the layer's `drawableSize`: one per layout change, never per frame (E-LIFE-4).
     public var drawableSizeWrites = 0
     public var waitsUntilScheduled = 0
+    /// Frames the display reported on the glass, with a `presentedTime` (D-PACE-1, HE-162).
+    public var framesDisplayed = 0
+    /// Frames handed to the display that the display reported never presented (`presentedTime` 0).
+    public var presentsDropped = 0
+    /// The `presentedTime` of the frame last reported on the glass: host seconds, the drawable's, not a clock the
+    /// engine reads. `nil` until one is.
+    public var lastPresentedTime: Double?
 
     public init() {}
+}
+
+/// A frame the display reported on (HE-162, D-PACE-1): the engine time it was built for and the time it reached the
+/// glass. For the harness's device run; a host reads the counts in `FrameLoopStats`.
+package struct DisplayedFrame: Sendable, Hashable {
+    /// The engine time the frame was built for (its link target).
+    package let time: EngineTime
+    /// Host seconds at which the frame reached the glass, `CAMetalDrawable.presentedTime`; 0 when it never did.
+    package let presentedTime: Double
+
+    /// Whether the frame reached the glass: a `presentedTime` above 0.
+    package var presented: Bool { presentedTime > 0 }
 }
 
 /// One display-link callback: when it fired, the time the frame is for, and the drawable when the link vends one.
@@ -141,6 +160,9 @@ struct LinkTick {
 protocol FrameDrawable: AnyObject {
     var pixelWidth: Int { get }
     var pixelHeight: Int { get }
+    /// Registers `handler`, called once, from any thread, when the display is done with the drawable, with its
+    /// `presentedTime`: host seconds it reached the glass, 0 when it never did. Registered before the present.
+    func addPresentedHandler(_ handler: @escaping @Sendable (Double) -> Void)
 }
 
 /// The layer the loop draws into.
@@ -174,6 +196,10 @@ enum CommandBufferOutcome: Sendable, Hashable {
 protocol FrameSubmitter: AnyObject {
     /// Called on the main actor when a submitted frame's command buffer completes.
     var onCompletion: ((SubmissionID, CommandBufferOutcome) -> Void)? { get set }
+    /// Called on the main actor when the display reports a submitted frame's drawable: its id and `presentedTime`
+    /// (0 when it never reached the glass). The submitter registers the drawable's presented handler before the
+    /// present (HE-162).
+    var onPresentation: ((SubmissionID, Double) -> Void)? { get set }
     var maxTextureSide: Int { get }
     /// The textures its frames sample; each frame pins its table (E-TEX-10).
     var textures: TextureLibrary { get }
@@ -241,6 +267,10 @@ public final class FrameLoop {
     /// the loop's own bookkeeping; a host view (`HearthHost.HostView`) forwards it.
     public var onPresented: ((PresentedFrame) -> Void)?
 
+    /// Called once per submitted frame the display reports on, on the main actor, after `stats` counted it: the
+    /// frame's engine time and its `presentedTime` (HE-162). Reports come in the order the display gives them.
+    package var onDisplayed: ((DisplayedFrame) -> Void)?
+
     /// Every texture the loop's frames sample: load, replace, preload, unload, purge and accounting. A frame naming
     /// a texture still loading draws without it (or the placeholder of `configuration.options`) and never waits.
     public var textures: TextureLibrary { submitter.textures }
@@ -266,6 +296,8 @@ public final class FrameLoop {
     private var lastSubmission: SubmissionID?
     /// The activation each frame in flight was submitted in (`LifecycleGate.activation`).
     private var submittedIn: [SubmissionID: Int] = [:]
+    /// The engine time of each submitted frame whose presentation the display has not reported yet.
+    private var awaitingPresentation: [SubmissionID: EngineTime] = [:]
     /// The last refusal reported, so a frame refused on every tick is logged once.
     private var lastRefusal: EngineError?
     /// The sort cycles of the last frame submitted, so a cycle that lasts is reported once (E-SORT-8).
@@ -317,6 +349,7 @@ public final class FrameLoop {
         link.isPaused = true
         link.onTick = { [weak self] tick in self?.tick(tick) }
         submitter.onCompletion = { [weak self] id, outcome in self?.completed(id, outcome) }
+        submitter.onPresentation = { [weak self] id, presentedTime in self?.displayed(id, presentedTime) }
         systemConditions?.onChange = { [weak self] lowPower, thermal in self?.setSystem(lowPower: lowPower, thermal: thermal) }
         memoryWarnings?.onWarning = { [weak self] level in self?.memoryWarning(level) }
         if let systemConditions {
@@ -475,6 +508,7 @@ public final class FrameLoop {
             let shown = PresentedFrame(time: clock.time, camera: frame.camera, picking: submitter.picking)
             presented = shown
             submittedIn[id] = gate.activation
+            awaitingPresentation[id] = clock.time
             inFlight += 1
             stats.framesEncoded += 1
             lastRefusal = nil
@@ -510,6 +544,20 @@ public final class FrameLoop {
         case .other:
             break
         }
+    }
+
+    /// The display reported a submitted frame's drawable (HE-162): counted, and handed to `onDisplayed` with the
+    /// frame's engine time. An id the loop does not wait for (reported before, or never submitted) is ignored.
+    func displayed(_ id: SubmissionID, _ presentedTime: Double) {
+        guard let time = awaitingPresentation.removeValue(forKey: id) else { return }
+        let frame = DisplayedFrame(time: time, presentedTime: presentedTime)
+        if frame.presented {
+            stats.framesDisplayed += 1
+            stats.lastPresentedTime = presentedTime
+        } else {
+            stats.presentsDropped += 1
+        }
+        onDisplayed?(frame)
     }
 
     private func emit(_ event: EngineEvent) {

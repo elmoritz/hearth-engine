@@ -40,4 +40,8 @@ final class MetalDrawable: FrameDrawable {
 
     var pixelWidth: Int { drawable.texture.width }
     var pixelHeight: Int { drawable.texture.height }
+
+    func addPresentedHandler(_ handler: @escaping @Sendable (Double) -> Void) {
+        drawable.addPresentedHandler { shown in handler(shown.presentedTime) }  // cov:allow - Metal calls it when the drawable leaves the display; a test's layer is on no display
+    }
 }

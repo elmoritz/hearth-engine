@@ -18,6 +18,7 @@ final class MetalFrameSubmitter: FrameSubmitter {
     /// The textures frames on screen sample.
     let textures: TextureLibrary
     var onCompletion: ((SubmissionID, CommandBufferOutcome) -> Void)?
+    var onPresentation: ((SubmissionID, Double) -> Void)?
     /// The box sort's cycles in the frame last submitted.
     private(set) var sortCycles: [SortCycle] = []
     /// The pick queries of the frame last submitted.
@@ -58,7 +59,9 @@ final class MetalFrameSubmitter: FrameSubmitter {
             throw .gpuFailure("drawable: not a CAMetalDrawable")
         }
         let shown = metal.drawable
-        return try submit(frame, into: shown.texture) { commands in
+        return try submit(frame, into: shown.texture) { commands, id in
+            // Before the present, so the display cannot be done with the drawable before it is asked (HE-162).
+            metal.addPresentedHandler(presentationHandler(for: id))
             if let presentAfter {
                 commands.present(shown, afterMinimumDuration: presentAfter)
             } else {
@@ -67,16 +70,26 @@ final class MetalFrameSubmitter: FrameSubmitter {
         }
     }
 
+    /// The drawable's presented handler for the frame `id`: hands its `presentedTime` to `onPresentation` on the
+    /// main actor, as a completion is handed to `onCompletion`.
+    func presentationHandler(for id: SubmissionID) -> @Sendable (Double) -> Void {
+        { [weak self] presentedTime in
+            Task { @MainActor in self?.onPresentation?(id, presentedTime) }
+        }
+    }
+
     /// Plans, encodes and commits one frame into `texture`, which has the drawable's format; `finish` adds what
     /// follows the frame in its command buffer: on screen the present, in a test a blit that reads the frame back
-    /// (E-API-4), so both go through the same plan, ring, encode, commit and completion.
+    /// (E-API-4), so both go through the same plan, ring, encode, commit and completion. `finish` is handed the id
+    /// the frame takes when nothing after it throws.
     ///
     /// The frame's instances are written into a buffer no frame in flight holds, and the buffer is the frame's
     /// until its completion is reported. Throws `framesInFlight` when there is none, before the table is pinned
     /// and before any GPU work, and `gpuFailure` for a texture of another format. A submit that throws holds no
     /// slot and takes no id.
     func submit(
-        _ frame: FrameDescription, into texture: MTLTexture, finish: (MTLCommandBuffer) throws(EngineError) -> Void
+        _ frame: FrameDescription, into texture: MTLTexture,
+        finish: (MTLCommandBuffer, SubmissionID) throws(EngineError) -> Void
     ) throws(EngineError) -> SubmissionID {
         guard texture.pixelFormat == MetalFrameSubmitter.drawableFormat.metal else {
             throw .gpuFailure("target: pixel format \(texture.pixelFormat.rawValue) is not the drawable's")
@@ -92,8 +105,8 @@ final class MetalFrameSubmitter: FrameSubmitter {
         let queue = self.queue
         let commands = try requireGPU("command buffer") { queue.makeCommandBuffer() }
         try backend.encode(plan, into: texture, format: MetalFrameSubmitter.drawableFormat, commands: commands, instances: instances)
-        try finish(commands)
         let id = SubmissionID(value: next)
+        try finish(commands, id)
         next += 1
         commands.addCompletedHandler { [weak self] buffer in
             let outcome = CommandBufferOutcome(status: buffer.status, error: buffer.error)
