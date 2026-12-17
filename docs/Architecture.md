@@ -1232,10 +1232,13 @@ Inside `HearthHarness`:
   no summary without samples or with one that is not finite). `BudgetCheck` is one number against one limit:
   `within` at the limit and below, `over` above, `notMeasured` without a finite value, never `within`.
   `DeviceBudgets` holds the limits, each quoted from the device row it names (D-PACE-1, D-HITCH-1, D-GPU-1,
-  D-SORT-1, D-MEM-1, and D3's 60), and `checks(for:)`, the seven checks of a run in a fixed order. D-PACE-1 is
-  checked on presented intervals (HE-162); the link's target intervals, multiples of the refresh period at a
-  steady rate, are reported as the ticks they skipped (`ticksSkipped`, D-HITCH-1's check), since a frame on the
-  glass a period late leaves them untouched (pitfall 2.11).
+  D-SORT-1, D-MEM-1, and D3's 60), and `checks(for:)`, the nine checks of a run in a fixed order, the glass's
+  first. D-PACE-1 is checked on presented intervals (HE-162), and so is D-HITCH-1 (HE-177): the presented
+  intervals over 1.5x target (`presentedHitches`, one each) and the presents dropped, each limit 0, since a p99
+  leaves up to 1% of a run unseen (36 of 3600 frames); a drop counts in both when the interval spanning it is over
+  1.5x target. The link's target intervals, multiples of the refresh period at a steady rate, are reported as the
+  ticks they skipped (`ticksSkipped`, D-HITCH-1's last check), since a frame on the glass a period late leaves
+  them untouched (pitfall 2.11).
   `RunMeasurements` is what a run measured, as plain numbers. `DeviceRun` (`@MainActor`) is the run: the loop's
   `FrameSource`, which answers each frame with the playback at the time since its first frame, fitted to the
   view the host laid out, and after the warm-up records the interval to the frame before (differences of

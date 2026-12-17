@@ -83,9 +83,10 @@ public enum DeviceBudgets {
 
     /// The checks of a run's measurements, in a fixed order. A measure the run has no sample of has no value.
     ///
-    /// D-PACE-1 is held on presented intervals, the time between frames on the glass (HE-162). The link's target
-    /// intervals are multiples of the refresh period, so their only finding is a skipped tick, which D-HITCH-1's
-    /// check counts.
+    /// D-PACE-1 is held on presented intervals, the time between frames on the glass (HE-162), and so is D-HITCH-1
+    /// (HE-177): every presented interval over 1.5x target and every dropped present is over, where a p99 leaves up
+    /// to 1% of the run unseen. The link's target intervals are multiples of the refresh period, so their only
+    /// finding is a skipped tick, which the last D-HITCH-1 check counts.
     public static func checks(for run: RunMeasurements) -> [BudgetCheck] {
         let deviation = SampleSummary(run.presentedIntervals.map { abs($0 - targetInterval) })
         let ran = run.frames > 0
@@ -93,6 +94,12 @@ public enum DeviceBudgets {
             BudgetCheck(
                 id: "D-WAVE-1", measure: "presented interval deviation from target, p99", value: deviation?.p99,
                 limit: intervalTolerance, unit: "ms", source: "D-PACE-1"),
+            BudgetCheck(
+                id: "D-WAVE-1", measure: "presented intervals over 1.5x target",
+                value: presentedHitches(run.presentedIntervals), limit: 0, unit: "frames", source: "D-HITCH-1"),
+            BudgetCheck(
+                id: "D-WAVE-1", measure: "presents dropped", value: ran ? Double(run.presentsDropped) : nil, limit: 0,
+                unit: "presents", source: "D-HITCH-1"),
             BudgetCheck(
                 id: "D-WAVE-1", measure: "link ticks skipped", value: ticksSkipped(run.intervals), limit: 0,
                 unit: "ticks", source: "D-HITCH-1"),
@@ -118,6 +125,15 @@ public enum DeviceBudgets {
     /// (D-HITCH-1), the periods it spans, to the nearest, less one. `nil` without intervals or with one that is not
     /// finite. Counted in `Double`, so no interval is too long to count. An interval over 1.5x target is at least
     /// 1.5 periods after the division too (rounding is monotonic and 1.5 is exact), so it skips at least one.
+    /// The frames that stayed on the glass too long (D-HITCH-1, HE-177): the presented intervals over `hitchFactor` x
+    /// target, one each however many periods it spans. `nil` without intervals or with one that is not finite.
+    /// The interval after a dropped present spans it, so a drop whose next interval is over 1.5x target is counted
+    /// here as well as in the presents dropped.
+    static func presentedHitches(_ intervals: [Double]) -> Double? {
+        guard !intervals.isEmpty, intervals.allSatisfy(\.isFinite) else { return nil }
+        return Double(intervals.filter { $0 > hitchFactor * targetInterval }.count)
+    }
+
     static func ticksSkipped(_ intervals: [Double]) -> Double? {
         guard !intervals.isEmpty, intervals.allSatisfy(\.isFinite) else { return nil }
         return intervals.reduce(0) { skipped, interval in

@@ -57,6 +57,8 @@ within). The checks:
 | `id` | `measure` | `limit` | `source` |
 |---|---|---|---|
 | D-WAVE-1 | presented interval deviation from target, p99 | 1 ms | D-PACE-1 |
+| D-WAVE-1 | presented intervals over 1.5x target | 0 frames | D-HITCH-1 |
+| D-WAVE-1 | presents dropped | 0 presents | D-HITCH-1 |
 | D-WAVE-1 | link ticks skipped | 0 ticks | D-HITCH-1 |
 | D-WAVE-1 | CPU per frame, p99 | 2 ms | D-GPU-1 |
 | D-WAVE-1 | frames refused | 0 frames | D-WAVE-1 |
@@ -64,6 +66,9 @@ within). The checks:
 | D-WAVE-2 | sort per frame, p99 | 1 ms | D-SORT-1 |
 | D-WAVE-3 | resident texture bytes | 64000000 bytes | D-MEM-1 |
 
-The D-PACE-1 check is the p99 of the presented intervals' distance from the target, either side. "Link ticks
-skipped" counts, for each target interval over 1.5x target, the periods it spans (to the nearest) less one; it has
+The D-PACE-1 check is the p99 of the presented intervals' distance from the target, either side. "Presented
+intervals over 1.5x target" counts the presented intervals longer than 1.5x target, one each however long; it has
+no value without presented intervals. "Presents dropped" is `display.presentsDropped`, without a value for a run
+of no frames. The interval after a dropped present spans it, so a drop counts in both when that interval is over
+1.5x target. "Link ticks skipped" counts, for each target interval over 1.5x target, the periods it spans (to the nearest) less one; it has
 no value without target intervals.

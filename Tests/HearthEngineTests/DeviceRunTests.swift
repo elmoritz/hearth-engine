@@ -462,13 +462,21 @@ struct RunRig {
         #expect(!run.finished && run.frames == 6)
         #expect(run.presentsDropped == 1 && run.presentedIntervals.count == 5)
         let checks = DeviceBudgets.checks(for: run)
+        func check(_ measure: String) throws -> BudgetCheck { try #require(checks.first { $0.measure == measure }) }
         // Target intervals alone: every one within 1 ms of target, no tick skipped. The check of version 1 passed.
         let targetOnly = try #require(SampleSummary(run.intervals.map { abs($0 - DeviceBudgets.targetInterval) }))
         #expect(targetOnly.p99 <= DeviceBudgets.intervalTolerance)
-        #expect(checks[1].value == 0 && checks[1].verdict == .within)
+        let ticks = try check("link ticks skipped")
+        #expect(ticks.value == 0 && ticks.verdict == .within)
         // Presented intervals: the late frame and the drop are a period off.
-        #expect(checks[0].verdict == .over)
-        #expect(abs((checks[0].value ?? 0) - DeviceBudgets.targetInterval) < 1e-6)
+        let pace = try check("presented interval deviation from target, p99")
+        #expect(pace.verdict == .over)
+        #expect(abs((pace.value ?? 0) - DeviceBudgets.targetInterval) < 1e-6)
+        // And D-HITCH-1 on the glass (HE-177): the late frame and the interval spanning the drop, and the drop.
+        let hitches = try check("presented intervals over 1.5x target")
+        #expect(hitches.value == 2 && hitches.verdict == .over)
+        let dropped = try check("presents dropped")
+        #expect(dropped.value == 1 && dropped.verdict == .over)
     }
 
     // MARK: start

@@ -67,6 +67,8 @@ import Testing
             "memory": .object(["footprintBytes": .number("50000000"), "textureBytes": .int(245_760)]),
             "checks": .array([
                 Self.check("D-WAVE-1", "presented interval deviation from target, p99", .double(17.25 - target), limit: "1", unit: "ms", source: "D-PACE-1", "within"),
+                Self.check("D-WAVE-1", "presented intervals over 1.5x target", .number("0"), limit: "0", unit: "frames", source: "D-HITCH-1", "within"),
+                Self.check("D-WAVE-1", "presents dropped", .number("0"), limit: "0", unit: "presents", source: "D-HITCH-1", "within"),
                 Self.check("D-WAVE-1", "link ticks skipped", .number("0"), limit: "0", unit: "ticks", source: "D-HITCH-1", "within"),
                 Self.check("D-WAVE-1", "CPU per frame, p99", .number("1.5"), limit: "2", unit: "ms", source: "D-GPU-1", "within"),
                 Self.check("D-WAVE-1", "frames refused", .number("0"), limit: "0", unit: "frames", source: "D-WAVE-1", "within"),
@@ -117,13 +119,15 @@ import Testing
         let memory = try members.value("memory").members()
         #expect(try memory.value("footprintBytes").isNull && memory.value("textureBytes").isNull)
         let checks = try members.value("checks").elements()
-        #expect(checks.count == 7)
+        #expect(checks.count == 9)
         for check in checks {
             #expect(try check.members().value("value").isNull)
             #expect(try check.members().value("verdict").string() == "notMeasured")
         }
-        #expect(report.lines.suffix(7).allSatisfy { $0.hasSuffix(": notMeasured") })
-        #expect(report.lines[8] == "D-WAVE-2 sort per frame, p99: - ms, limit 1 (D-SORT-1): notMeasured")
+        #expect(report.lines.count == 12)
+        #expect(report.lines.suffix(9).allSatisfy { $0.hasSuffix(": notMeasured") })
+        #expect(report.lines[5] == "D-WAVE-1 presents dropped: - presents, limit 0 (D-HITCH-1): notMeasured")
+        #expect(report.lines[10] == "D-WAVE-2 sort per frame, p99: - ms, limit 1 (D-SORT-1): notMeasured")
     }
 
     @Test func `E-BENCH-4 over the budget is said as over`() throws {
@@ -135,9 +139,10 @@ import Testing
         run.textureBytes = 64_000_001
         run.refusedFrames = 1
         run.framesUnderRate = 3
+        run.presentsDropped = 2
         let report = DeviceRunReport(device: Self.floor, scene: Self.scene, measurements: run)
-        #expect(report.checks.map(\.verdict) == [.over, .over, .over, .over, .over, .over, .over])
-        #expect(report.checks.map(\.value) == [40 - DeviceBudgets.targetInterval, 1, 2.5, 1, 3, 1.5, 64_000_001])
+        #expect(report.checks.map(\.verdict) == Array(repeating: .over, count: 9))
+        #expect(report.checks.map(\.value) == [40 - DeviceBudgets.targetInterval, 1, 2, 1, 2.5, 1, 3, 1.5, 64_000_001])
         // Over is still evidence: the report says what was measured.
         #expect(report.evidence)
         // One measure past its limit leaves the others as they were.
@@ -146,7 +151,7 @@ import Testing
         one.cpu = [2]
         one.sort = [DeviceBudgets.sort.nextUp]
         let verdicts = DeviceRunReport(device: Self.floor, scene: Self.scene, measurements: one).checks.map(\.verdict)
-        #expect(verdicts == [.within, .within, .within, .within, .within, .over, .within])
+        #expect(verdicts == [.within, .within, .within, .within, .within, .within, .within, .over, .within])
     }
 
     @Test func `E-BENCH-4 a run off the floor device or unfinished is no evidence`() {
@@ -169,13 +174,15 @@ import Testing
 
     @Test func `E-BENCH-4 the lines say what ran where and every check`() {
         let lines = DeviceRunReport(device: Self.floor, scene: Self.scene, measurements: Self.finished()).lines
-        #expect(lines.count == 10)
+        #expect(lines.count == 12)
         #expect(lines[0] == "peak-wave: 90 frames, 220 movers at the fullest")
         #expect(lines[1] == "iPad12,1, Apple A13 GPU, Version 27.0 (Build 24A1)")
         #expect(lines[3] == "D-WAVE-1 presented interval deviation from target, p99: \(DeviceRunReport.text(17.25 - DeviceBudgets.targetInterval)) ms, limit 1 (D-PACE-1): within")
-        #expect(lines[4] == "D-WAVE-1 link ticks skipped: 0 ticks, limit 0 (D-HITCH-1): within")
-        #expect(lines[5] == "D-WAVE-1 CPU per frame, p99: 1.5 ms, limit 2 (D-GPU-1): within")
-        #expect(lines[9] == "D-WAVE-3 resident texture bytes: 245760 bytes, limit 64000000 (D-MEM-1): within")
+        #expect(lines[4] == "D-WAVE-1 presented intervals over 1.5x target: 0 frames, limit 0 (D-HITCH-1): within")
+        #expect(lines[5] == "D-WAVE-1 presents dropped: 0 presents, limit 0 (D-HITCH-1): within")
+        #expect(lines[6] == "D-WAVE-1 link ticks skipped: 0 ticks, limit 0 (D-HITCH-1): within")
+        #expect(lines[7] == "D-WAVE-1 CPU per frame, p99: 1.5 ms, limit 2 (D-GPU-1): within")
+        #expect(lines[11] == "D-WAVE-3 resident texture bytes: 245760 bytes, limit 64000000 (D-MEM-1): within")
         #expect(DeviceRunReport.text(2) == "2")
         #expect(DeviceRunReport.text(0.125) == "0.125")
         #expect(DeviceRunReport.text(-3) == "-3")
