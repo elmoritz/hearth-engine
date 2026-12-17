@@ -382,11 +382,16 @@ Two leads the supervisor named were looked for and not found, so they are not fi
   costs at least 3 minutes. The word `busy` occurs only as the pick's availability field (E-BENCH-7 tests that a
   busy floor iPad is not picked, and `scripts/device-run` lines 408 and 1274). `scripts/tickets` has no verb that
   reads a ticket's comments, so HE-133's comments were not read in full; the supervisor's own session would show it.
+  Evidence, added 2026-12-17: the iPad busy for hours is in the supervisor's retry logs (game-factory session,
+  2026-12-17: 11 checks from 07:57Z to 13:07Z busy, again from 15:05Z to 16:30Z), not in a ticket.
 - **Report files overwritten.** `scripts/device-run` writes each run to a fresh `.build/device-runs/<UTC time>/`
   folder (`stamp_folder`, line 844; a clash gets `-2`, `-3`), `device-run.json` at line 936 inside it. The only
   reused path is the derived-data folder (line 505), which holds builds. HE-180's gzip logs were corrupted at save
   time (decoded with `errors="replace"`), not overwritten. If a file was overwritten, it was outside this script
   (a ticket's `.build/tickets/` file or a hand copy); the supervisor can name it.
+  Evidence, added 2026-12-17: the overwritten file is the loop's own `.build/auto-loop/report-2026-12-17.md`, which
+  the 06:13Z and 07:54Z runs each wrote over the run before (their own reports say so), not anything
+  `scripts/device-run` writes.
 
 ## Below the bar
 
@@ -489,12 +494,12 @@ implementer, Fable reviewer) was not tried.
 
 | Finding | Decision |
 |---|---|
-| F1 | |
-| F2 | |
-| F3 | |
-| F4 | |
-| F5 | |
-| F6 | |
-| F7 | |
-| F8 | |
-| F9 | |
+| F1 | Closed; nothing to do. |
+| F2 | Accepted (owner, 2026-12-17): HE-38 moved to engine-04 at P2. |
+| F3 | Accepted (owner, 2026-12-17): HE-98 moved to engine-04; no loop change yet. |
+| F4 | Partly closed by a801ac2; the rest is F9. |
+| F5 | Accepted (owner, 2026-12-17): HE-184 (engine-04). |
+| F6 | Accepted (owner, 2026-12-17): the BLOCKED: no contract bullet applied in 9c960f7; the supervisor writes the vendor contract into such tickets. |
+| F7 | Accepted (owner, 2026-12-17): applied in 9c960f7 (the baseline reuses a run that `scripts/gate --covers` accepts). |
+| F8 | Accepted (owner, 2026-12-17): HE-185 (engine-04). |
+| F9 | Accepted (owner, 2026-12-17): applied in 9c960f7; HE-179 adds the allow rule; the supervisor checks the allow list before naming a command in a brief. |
