@@ -24,14 +24,16 @@ struct DeviceRunnerApp: App {
             ZStack(alignment: .topLeading) {
                 MetalSurface(model: model)
                     .ignoresSafeArea()
-                Text(model.status)
-                    .accessibilityIdentifier(model.identifier)
-                    .accessibilityValue(model.carrier)
-                    .font(.system(.footnote, design: .monospaced))
-                    .foregroundStyle(.white)
-                    .padding(8)
-                    .background(Color.black.opacity(0.6))
-                    .padding()
+                if model.overlay {
+                    Text(model.status)
+                        .accessibilityIdentifier(model.identifier)
+                        .accessibilityValue(model.carrier)
+                        .font(.system(.footnote, design: .monospaced))
+                        .foregroundStyle(.white)
+                        .padding(8)
+                        .background(Color.black.opacity(0.6))
+                        .padding()
+                }
             }
             .background(Color.black)
             .onChange(of: phase) { _, phase in
@@ -55,6 +57,10 @@ final class RunnerModel: ObservableObject {
     /// The status's accessibility value: empty until the run ends, then the report's carrier line, which the UI
     /// test's carrier test hands back as its failure (HE-176, E-BENCH-8).
     @Published var carrier = ""
+    /// Whether the status is on screen. It leaves the view tree when the run has started, so nothing is composited
+    /// over the Metal layer for the warm-up and the measured window (HE-164, D-WAVE-1; pitfall 1.2: chrome over a
+    /// Metal view is D-PACE-2's measure, not D-PACE-1's), and comes back when the run ends, before the end marker.
+    @Published var overlay = true
     private let log = Logger(subsystem: "dev.hearth.DeviceRunner", category: "report")
     private var run: DeviceRun?
     private var started = false
@@ -94,7 +100,8 @@ final class RunnerModel: ObservableObject {
                 run.layoutChanged(size: laidOut.size, scale: laidOut.scale)
             }
             UIApplication.shared.isIdleTimerDisabled = true
-            status = "measuring \(Int(run.configuration.displaySeconds)) s: do not touch the screen"
+            // Hidden as the warm-up begins, so taking it away is drawn in the warm-up and not in a measured frame.
+            overlay = false
         } catch let fault as DeviceRunFault {
             status = fault.message
             identifier = Self.faultIdentifier
@@ -122,8 +129,8 @@ final class RunnerModel: ObservableObject {
     }
 
     /// The run reached its duration: the report goes to the device log between its markers, one message per line,
-    /// to Documents and to the screen, its carrier line to the status's accessibility value, and then the status
-    /// names the end marker.
+    /// to Documents and to the screen, its carrier line to the status's accessibility value, the status back on
+    /// screen, and then the status names the end marker.
     private func finished() {
         guard let run else { return }
         UIApplication.shared.isIdleTimerDisabled = false
@@ -144,6 +151,7 @@ final class RunnerModel: ObservableObject {
         }
         status = lines.joined(separator: "\n")
         carrier = report.carrierMessage
+        overlay = true
         identifier = DeviceRunReport.consoleEnd
     }
 }

@@ -1,5 +1,6 @@
 #if os(macOS)
 import Foundation
+import HearthHarness
 import Testing
 
 /// The catalogue's S-kind rules: package settings, lints and the toolchain check, exercised as tests so the
@@ -724,8 +725,104 @@ import Testing
         let test = try Repo.read(RunnerProject.folder + "/UITests/RunnerUITests.swift")
         #expect(RunnerProject.count("func test", in: test) == 2)
         #expect(RunnerProject.count("app.launch()", in: test) == 1)
-        #expect(test.contains("waitForExistence(timeout: Self.limit)"))
+        #expect(test.contains("waitForExistence(timeout: Self.limit - Self.silence)"))
         #expect(test.contains("static let limit: TimeInterval = 15 * 60\n"))
+    }
+
+    @Test func `B-HOST-1 the UI test makes no query between the launch and a sleep covering the run`() throws {
+        let test = try Repo.read(RunnerProject.folder + "/UITests/RunnerUITests.swift")
+        // The launch, then the sleep, nothing between (HE-164): XCUITest answers a query by snapshots the app
+        // serves on its main thread, the frame loop's.
+        #expect(RunnerProject.silentWindow(in: test))
+        // The sleep covers the run's known length, the warm-up and the measured seconds of the configuration the
+        // shell runs, plus a stated margin for the launch, the sheets' load and the sort pass.
+        let configuration = DeviceRun.Configuration()
+        #expect(test.contains("static let run: TimeInterval = \(Int(configuration.warmupSeconds)) + \(Int(configuration.displaySeconds))\n"))
+        #expect(Double(Int(configuration.warmupSeconds)) == configuration.warmupSeconds)
+        #expect(Double(Int(configuration.displaySeconds)) == configuration.displaySeconds)
+        let margin = try #require(RunnerProject.constant("margin", in: test))
+        #expect(margin >= 60)
+        #expect(test.contains("static let silence = run + margin\n"))
+        let limit = try #require(RunnerProject.constant("limit", in: test))
+        #expect(limit == 15 * 60)
+        #expect(Double(Int(configuration.warmupSeconds + configuration.displaySeconds)) + margin < limit)
+        // After the sleep the first query is one snapshot; only a run not ended by then is waited for, for the
+        // rest of the limit, and that run fails the measuring test: its window may have been polled.
+        let sleep = try #require(test.range(of: RunnerProject.sleepCall))
+        let snapshot = try #require(test.range(of: "let ended = status.exists\n"))
+        let wait = try #require(test.range(of: "ended || status.waitForExistence(timeout: Self.limit - Self.silence)"))
+        #expect(sleep.upperBound < snapshot.lowerBound && snapshot.upperBound < wait.lowerBound)
+        #expect(test.contains("XCTAssertTrue(ended, "))
+        #expect(RunnerProject.count("waitForExistence", in: test) == 1)
+        #expect(RunnerProject.count(RunnerProject.sleepCall, in: test) == 1)
+    }
+
+    @Test func `B-HOST-1 control a measuring test that queries before its sleep is caught`() throws {
+        let test = try Repo.read(RunnerProject.folder + "/UITests/RunnerUITests.swift")
+        let launch = "app.launch()\n"
+        #expect(test.contains(launch))
+        let waitFirst = test.replacingOccurrences(
+            of: launch, with: launch + "        _ = app.staticTexts[Self.end].waitForExistence(timeout: Self.limit)\n")
+        let existsFirst = test.replacingOccurrences(of: launch, with: launch + "        _ = app.staticTexts[Self.end].exists\n")
+        let queryBeforeLaunch = test.replacingOccurrences(
+            of: "let app = XCUIApplication()\n", with: "let app = XCUIApplication()\n        _ = app.windows.count\n")
+        let noSleep = test.replacingOccurrences(of: RunnerProject.sleepCall, with: "")
+        let otherSleep = test.replacingOccurrences(of: RunnerProject.sleepCall, with: RunnerProject.sleepCall.replacingOccurrences(of: "Self.silence", with: "Self.limit"))
+        let literalSleep = test.replacingOccurrences(of: RunnerProject.sleepCall, with: RunnerProject.sleepCall.replacingOccurrences(of: "Self.silence", with: "62"))
+        let commented = test.replacingOccurrences(of: launch, with: launch + "        // status.waitForExistence(timeout: 1)\n")
+        let noMeasuring = test.replacingOccurrences(of: "func testTheRunReachesItsEnd()", with: "func testOther()")
+        for (name, text) in [
+            ("wait first", waitFirst), ("exists first", existsFirst), ("query before launch", queryBeforeLaunch), ("no sleep", noSleep),
+            ("sleep of the limit", otherSleep), ("sleep of a literal", literalSleep), ("a commented query", commented),
+            ("no measuring test", noMeasuring),
+        ] {
+            #expect(text != test, "\(name)")
+            #expect(!RunnerProject.silentWindow(in: text), "\(name)")
+        }
+        // A blank line between the launch and the sleep is no query.
+        #expect(RunnerProject.silentWindow(in: test.replacingOccurrences(of: launch, with: launch + "\n")))
+        // A constant that is not a number, or not there, has no value; a product is multiplied out.
+        #expect(RunnerProject.constant("limit", in: "static let limit: TimeInterval = 15 * x\n") == nil)
+        #expect(RunnerProject.constant("margin", in: "static let limit: TimeInterval = 15 * 60\n") == nil)
+        #expect(RunnerProject.constant("limit", in: "    static let limit: TimeInterval = 2 * 3 * 5\n") == 30)
+    }
+
+    @Test func `B-HOST-1 the shell hides the status overlay from before the warm-up until onFinished`() throws {
+        let shell = try Repo.read(RunnerProject.folder + "/App/RunnerApp.swift")
+        #expect(RunnerProject.overlayHidden(in: shell))
+        // The status is still the one element the UI test reads once the run has ended.
+        #expect(RunnerProject.count("Text(", in: shell) == 1)
+        #expect(shell.contains("@Published var overlay = true\n"))
+    }
+
+    @Test func `B-HOST-1 control a shell that keeps or never restores the overlay is caught`() throws {
+        let shell = try Repo.read(RunnerProject.folder + "/App/RunnerApp.swift")
+        let hide = "            overlay = false\n"
+        let restore = "        overlay = true\n"
+        let end = "        identifier = DeviceRunReport.consoleEnd\n"
+        let start = "            let run = try await DeviceRun.start(\n"
+        let shown = "                if model.overlay {\n"
+        #expect(shell.contains(hide) && shell.contains(restore) && shell.contains(end) && shell.contains(start) && shell.contains(shown))
+        let neverHidden = shell.replacingOccurrences(of: hide, with: "")
+        let neverRestored = shell.replacingOccurrences(of: restore, with: "")
+        let alwaysBuilt = shell.replacingOccurrences(of: shown, with: "                if true {\n")
+        let hiddenEarly = shell.replacingOccurrences(of: hide, with: "").replacingOccurrences(of: start, with: hide + start)
+        let hiddenOnFault = shell.replacingOccurrences(
+            of: "            identifier = Self.faultIdentifier\n", with: "            identifier = Self.faultIdentifier\n" + hide)
+        let restoredLate = shell.replacingOccurrences(of: restore, with: "").replacingOccurrences(of: end, with: end + restore)
+        let startsHidden = shell.replacingOccurrences(of: "@Published var overlay = true\n", with: "@Published var overlay = false\n")
+        let caught = "        } catch let fault as DeviceRunFault {\n"
+        let hiddenAfterTheCatch = shell.replacingOccurrences(of: hide, with: "").replacingOccurrences(of: caught, with: caught + hide)
+        let restoredInTheStart = shell.replacingOccurrences(of: restore, with: "").replacingOccurrences(of: hide, with: hide + "            overlay = true\n")
+        let somethingElseShown = shell.replacingOccurrences(of: shown, with: shown + "                    EmptyView()\n")
+        for (name, text) in [
+            ("never hidden", neverHidden), ("never restored", neverRestored), ("always built", alwaysBuilt), ("hidden before the run", hiddenEarly),
+            ("hidden on a fault", hiddenOnFault), ("restored after the end marker", restoredLate), ("starts hidden", startsHidden),
+            ("hidden after the catch", hiddenAfterTheCatch), ("restored in the start", restoredInTheStart), ("something else shown", somethingElseShown),
+        ] {
+            #expect(text != shell, "\(name)")
+            #expect(!RunnerProject.overlayHidden(in: text), "\(name)")
+        }
     }
 
     @Test func `B-HOST-1 nothing in the gate reaches the network`() throws {
@@ -747,6 +844,62 @@ enum RunnerProject {
 
     static func count(_ text: String, in project: String) -> Int {
         project.components(separatedBy: text).count - 1
+    }
+
+    /// The UI test's sleep through the measured window, assembled so the sleep lint does not read this file.
+    static let sleepCall = "Thread." + "sl" + "eep(forTimeInterval: Self.silence)"
+
+    /// The lines of a text, trimmed, without the empty ones.
+    static func statements(_ text: Substring) -> [String] {
+        text.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+
+    /// The measuring test is silent until its sleep (HE-164): from its first line to the sleep it makes the app
+    /// and launches it, and nothing else, not even a comment (the check is of the text and errs towards a query).
+    static func silentWindow(in test: String) -> Bool {
+        guard let start = test.range(of: "func testTheRunReachesItsEnd() throws {"),
+            let sleep = test.range(of: sleepCall, range: start.upperBound..<test.endIndex)
+        else {
+            return false
+        }
+        return statements(test[start.upperBound..<sleep.lowerBound]) == ["let app = XCUIApplication()", "app.launch()"]
+    }
+
+    /// The value of `static let <name>: TimeInterval = <number or product>` in a text.
+    static func constant(_ name: String, in text: String) -> Double? {
+        let key = "static let \(name): TimeInterval = "
+        guard let line = text.components(separatedBy: "\n").first(where: { $0.contains(key) }),
+            let value = line.range(of: key).map({ line[$0.upperBound...] })
+        else {
+            return nil
+        }
+        let factors = value.components(separatedBy: " * ").map { Double($0.trimmingCharacters(in: .whitespaces)) }
+        return factors.contains(nil) ? nil : factors.compactMap { $0 }.reduce(1, *)
+    }
+
+    /// The shell hides its status overlay for the warm-up and the measured window (HE-164): the status is built
+    /// only while `overlay` holds, which starts true, is set false once in the run's start after `DeviceRun.start`
+    /// returned (the warm-up begins with the first frame after it) and true once in `finished()` before the end
+    /// identifier, so the UI test finds the status when it reads the end.
+    static func overlayHidden(in shell: String) -> Bool {
+        guard shell.contains("@Published var overlay = true\n"), let shown = shell.range(of: "if model.overlay {"),
+            let text = shell.range(of: "Text(model.status)", range: shown.upperBound..<shell.endIndex),
+            statements(shell[shown.upperBound..<text.lowerBound]).isEmpty
+        else {
+            return false
+        }
+        let lines = statements(shell[...])
+        let hides = lines.indices.filter { lines[$0] == "overlay = false" }
+        let restores = lines.indices.filter { lines[$0] == "overlay = true" }
+        guard hides.count == 1, restores.count == 1, let hide = hides.first, let restore = restores.first,
+            let started = lines.firstIndex(of: "let run = try await DeviceRun.start("),
+            let caught = lines.firstIndex(of: "} catch let fault as DeviceRunFault {"),
+            let finished = lines.firstIndex(of: "private func finished() {"),
+            let end = lines.firstIndex(of: "identifier = DeviceRunReport.consoleEnd")
+        else {
+            return false
+        }
+        return started < hide && hide < caught && finished < restore && restore < end
     }
 
     /// The value of `key = value;` on a line, without its quotes.

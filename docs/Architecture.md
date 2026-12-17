@@ -104,7 +104,11 @@ the report (*Device*, below) to the screen, its Documents folder and the device 
 status the accessibility identifier `consoleEnd` (`HEARTH-DEVICE-RUN-FAULT` when the run cannot start) and, since
 HE-176, the accessibility value `carrierMessage`. Nothing in it decides a number. Since HE-158 the project has a
 second target, `DeviceRunnerUITests`, a UI testing bundle of the app with one source, `UITests/RunnerUITests.swift`.
-Its measuring test launches the app and waits up to 15 minutes for that identifier, failing on the fault, and keeps
+Its measuring test launches the app, makes no query while it sleeps through the sort pass, the warm-up and the
+measured 60 s plus a two-minute margin (HE-164: XCUITest answers a query by snapshots the app serves on the frame
+loop's main thread), then waits up to the rest of 15 minutes for that identifier, failing on the fault and on a run
+not ended within the sleep; the shell takes its status overlay out of the view tree from the run's start until the
+run ends, so nothing is composited over the Metal layer in the window. The measuring test keeps
 the status's value once it names the end marker; since HE-176 its carrier test, `testZCarriesTheReport`, last in
 XCTest's alphabetical order, fails on purpose with that value, so the report comes back in TestingBot's JUnit
 report (E-BENCH-8). Its shared scheme runs the Release configuration, for Run and for Test. The
