@@ -335,6 +335,118 @@ struct RunRig {
             == DeviceRunReport.Scene(name: "n", frames: 3, ticksPerSecond: 1, fullestSortables: 2))
     }
 
+    // MARK: presented intervals (HE-162)
+
+    /// Presents the drawable of frame `index` (in the order the loop drew them) at `time` seconds, 0 for never.
+    static func present(_ rig: RunRig, _ index: Int, at time: Double) {
+        rig.layer.vended[index].present(at: time)
+    }
+
+    @Test func `E-BENCH-3 presented intervals are recorded per frame after the warm-up`() throws {
+        let rig = try RunRig()
+        // Each frame reaches the glass while the next is drawn, as the display reports it. Two of warm-up.
+        rig.fire()
+        rig.fire()
+        Self.present(rig, 0, at: 50)
+        #expect(rig.run.measurements.presentedIntervals.isEmpty)
+        // Three measured frames; the second of them is on the glass one period late.
+        rig.fire()
+        Self.present(rig, 1, at: 50 + RunRig.tick)
+        rig.fire()
+        Self.present(rig, 2, at: 50 + 2 * RunRig.tick)
+        rig.fire()
+        Self.present(rig, 3, at: 50 + 4 * RunRig.tick)
+        Self.present(rig, 4, at: 50 + 5 * RunRig.tick)
+        // The warm-up's last frame starts the first interval and has none of its own.
+        #expect(rig.run.measurements.presentedIntervals == [15.625, 31.25, 15.625])
+        #expect(rig.run.measurements.presentsDropped == 0)
+        // The target intervals saw none of it.
+        #expect(rig.run.measurements.intervals == [15.625, 15.625, 15.625])
+        #expect(rig.loop.stats.framesDisplayed == 5)
+    }
+
+    @Test func `E-BENCH-3 a dropped present is counted and the next interval spans it`() throws {
+        let rig = try RunRig(warmup: RunRig.tick, display: 6 * RunRig.tick)
+        rig.fire()
+        Self.present(rig, 0, at: 0)
+        // A warm-up frame never presented is not counted.
+        #expect(rig.run.measurements.presentsDropped == 0)
+        for _ in 0..<4 { rig.fire() }
+        Self.present(rig, 1, at: 10)
+        Self.present(rig, 2, at: 0)
+        Self.present(rig, 3, at: 10 + 2 * RunRig.tick)
+        Self.present(rig, 4, at: 10 + 3 * RunRig.tick)
+        #expect(rig.run.measurements.presentsDropped == 1)
+        // The first measured frame has no frame on the glass before it; the frame after the drop spans two periods.
+        #expect(rig.run.measurements.presentedIntervals == [31.25, 15.625])
+        #expect(rig.loop.stats.presentsDropped == 2)
+    }
+
+    @Test func `E-BENCH-3 a warm-up frame on the glass after the warm-up is not measured`() throws {
+        let rig = try RunRig()
+        rig.fire()
+        rig.fire()
+        rig.fire()
+        rig.fire()
+        // Both warm-up frames are reported only now, after two measured frames were drawn.
+        Self.present(rig, 0, at: 7)
+        Self.present(rig, 1, at: 7 + RunRig.tick)
+        #expect(rig.run.measurements.presentedIntervals.isEmpty)
+        Self.present(rig, 2, at: 7 + 2 * RunRig.tick)
+        // Frame 2 was built exactly at the end of the warm-up: it is measured.
+        #expect(rig.run.measurements.presentedIntervals == [15.625])
+    }
+
+    @Test func `E-BENCH-3 presentations after the end and before any frame record nothing`() throws {
+        let rig = try RunRig()
+        for _ in 0..<6 { rig.fire() }
+        Self.present(rig, 1, at: 1)
+        Self.present(rig, 2, at: 1 + RunRig.tick)
+        #expect(rig.run.measurements.presentedIntervals == [15.625])
+        // The frame at tick 6 ends the run; the frames still in flight are not waited for.
+        rig.fire()
+        #expect(rig.run.measurements.finished)
+        let done = rig.run.measurements
+        Self.present(rig, 3, at: 1 + 2 * RunRig.tick)
+        Self.present(rig, 4, at: 0)
+        Self.present(rig, 6, at: 1 + 4 * RunRig.tick)
+        #expect(rig.run.measurements == done)
+        // Stopped, the run no longer hears the loop.
+        rig.run.stop()
+        #expect(rig.loop.onDisplayed == nil)
+        // A run that has drawn nothing has no first frame to measure from.
+        let fresh = DeviceRun(playback: try PlaybackFixture.playback(), configuration: .init(warmupSeconds: 0), stopwatch: { 0 })
+        fresh.displayed(DisplayedFrame(time: EngineTime(seconds: 3), presentedTime: 3))
+        fresh.displayed(DisplayedFrame(time: EngineTime(seconds: 4), presentedTime: 0))
+        #expect(fresh.measurements == RunMeasurements())
+    }
+
+    @Test func `E-BENCH-3 control a frame presented late passes on target intervals and fails on presented ones`() throws {
+        // The loop at 60 Hz: the link's targets one period apart, every frame built in time.
+        let rig = try RunRig(warmup: 0.025, display: 0.1)
+        func fire() {
+            rig.link.fire(interval: 1.0 / 60)
+            rig.submitter.completeAll()
+        }
+        // On the glass: frame 4 one period late, frame 6 never, frame 7 back on the grid.
+        let glass: [Double?] = [0, 1, 2, 3, 5, 6, nil, 8]
+        for (index, slot) in glass.enumerated() {
+            fire()
+            Self.present(rig, index, at: slot.map { 100 + $0 / 60 } ?? 0)
+        }
+        let run = rig.run.measurements
+        #expect(!run.finished && run.frames == 6)
+        #expect(run.presentsDropped == 1 && run.presentedIntervals.count == 5)
+        let checks = DeviceBudgets.checks(for: run)
+        // Target intervals alone: every one within 1 ms of target, no tick skipped. The check of version 1 passed.
+        let targetOnly = try #require(SampleSummary(run.intervals.map { abs($0 - DeviceBudgets.targetInterval) }))
+        #expect(targetOnly.p99 <= DeviceBudgets.intervalTolerance)
+        #expect(checks[1].value == 0 && checks[1].verdict == .within)
+        // Presented intervals: the late frame and the drop are a period off.
+        #expect(checks[0].verdict == .over)
+        #expect(abs((checks[0].value ?? 0) - DeviceBudgets.targetInterval) < 1e-6)
+    }
+
     // MARK: start
 
     @Test(.requiresGPU) func `E-BENCH-3 start on a real layer loads the sheets and runs the sort pass`() async throws {

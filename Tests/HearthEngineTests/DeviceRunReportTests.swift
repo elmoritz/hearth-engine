@@ -16,6 +16,7 @@ import Testing
         run.finished = true
         run.frames = 4
         run.intervals = [16.5, 16.75, 17, 16.5]
+        run.presentedIntervals = [16.75, 17.25, 16.5]
         run.cpu = [1.5, 0.5, 1.25, 0.75]
         run.sort = [0.25, 0.5]
         run.sortPairTests = 321
@@ -42,7 +43,7 @@ import Testing
         let target = DeviceBudgets.targetInterval
         let expected = SceneJSON.object([
             "format": .string("hearth.device-run"),
-            "version": .int(1),
+            "version": .int(2),
             "evidence": .bool(true),
             "device": .object([
                 "floor": .bool(true), "gpu": .string("Apple A13 GPU"), "model": .string("iPad12,1"),
@@ -57,14 +58,16 @@ import Testing
                 "frames": .int(4),
                 "framesRefused": .int(0),
                 "framesUnderRate": .int(0),
-                "intervalMs": Self.summary(count: 4, max: "17", p50: "16.5", p99: "17"),
+                "presentedIntervalMs": Self.summary(count: 3, max: "17.25", p50: "16.75", p99: "17.25"),
+                "presentsDropped": .int(0),
                 "targetIntervalMs": .number("16.666666666666668"),
+                "tickIntervalMs": Self.summary(count: 4, max: "17", p50: "16.5", p99: "17"),
             ]),
             "sort": .object(["pairTestsMax": .int(321), "timeMs": Self.summary(count: 2, max: "0.5", p50: "0.25", p99: "0.5")]),
             "memory": .object(["footprintBytes": .number("50000000"), "textureBytes": .int(245_760)]),
             "checks": .array([
-                Self.check("D-WAVE-1", "interval deviation from target, p99", .double(17 - target), limit: "1", unit: "ms", source: "D-PACE-1", "within"),
-                Self.check("D-WAVE-1", "intervals over 1.5x target", .number("0"), limit: "0", unit: "frames", source: "D-HITCH-1", "within"),
+                Self.check("D-WAVE-1", "presented interval deviation from target, p99", .double(17.25 - target), limit: "1", unit: "ms", source: "D-PACE-1", "within"),
+                Self.check("D-WAVE-1", "link ticks skipped", .number("0"), limit: "0", unit: "ticks", source: "D-HITCH-1", "within"),
                 Self.check("D-WAVE-1", "CPU per frame, p99", .number("1.5"), limit: "2", unit: "ms", source: "D-GPU-1", "within"),
                 Self.check("D-WAVE-1", "frames refused", .number("0"), limit: "0", unit: "frames", source: "D-WAVE-1", "within"),
                 Self.check("D-WAVE-1", "frames presented under 60", .number("0"), limit: "0", unit: "frames", source: "D3", "within"),
@@ -77,18 +80,28 @@ import Testing
         // Canonical: the bytes are the scene file's spelling of that value, and end in one newline.
         #expect(bytes == Data(expected.written()))
         #expect(bytes.last == 0x0A)
-        #expect(DeviceRunReport.format == "hearth.device-run" && DeviceRunReport.version == 1)
+        #expect(DeviceRunReport.format == "hearth.device-run" && DeviceRunReport.version == 2)
         #expect(report.evidence)
         // The schema names every key the file holds.
         let schema = try Repo.read("docs/schema/device-run.md")
         for key in ["format", "version", "evidence", "device", "floor", "gpu", "model", "system", "scene", "frames",
                     "fullestSortables", "name", "ticksPerSecond", "display", "cpuMs", "finished", "framesRefused",
-                    "framesUnderRate", "intervalMs", "targetIntervalMs", "sort", "pairTestsMax", "timeMs", "memory",
+                    "framesUnderRate", "presentedIntervalMs", "presentsDropped", "tickIntervalMs", "targetIntervalMs", "sort", "pairTestsMax", "timeMs", "memory",
                     "footprintBytes", "textureBytes", "checks", "id", "limit", "measure", "source", "unit", "value",
                     "verdict", "count", "max", "p50", "p99"] {
             #expect(schema.contains("`\(key)`"), "\(key)")
         }
         #expect(schema.contains("`hearth.device-run`"))
+        // The schema is version 2's, and the version the script reads is the report's.
+        #expect(schema.contains("`hearth.device-run`, version 2"))
+        #expect(try Repo.read("scripts/device-run").contains("REPORT_VERSION = \(DeviceRunReport.version)\n"))
+        // A dropped present is written as counted.
+        var dropped = Self.finished()
+        dropped.presentsDropped = 3
+        let display = try SceneValue(json: SceneJSON.parse([UInt8](
+            DeviceRunReport(device: Self.floor, scene: Self.scene, measurements: dropped).encoded())), path: "")
+            .members().value("display").members()
+        #expect(try display.value("presentsDropped").int() == 3)
     }
 
     @Test func `E-BENCH-4 a run that measured nothing reports null and notMeasured`() throws {
@@ -97,8 +110,9 @@ import Testing
         let members = try root.members()
         #expect(try members.value("evidence").bool() == false)
         let display = try members.value("display").members()
-        #expect(try display.value("cpuMs").isNull && display.value("intervalMs").isNull)
-        #expect(try display.value("frames").int() == 0)
+        #expect(try display.value("cpuMs").isNull && display.value("tickIntervalMs").isNull)
+        #expect(try display.value("presentedIntervalMs").isNull)
+        #expect(try display.value("frames").int() == 0 && display.value("presentsDropped").int() == 0)
         #expect(try members.value("sort").members().value("timeMs").isNull)
         let memory = try members.value("memory").members()
         #expect(try memory.value("footprintBytes").isNull && memory.value("textureBytes").isNull)
@@ -115,6 +129,7 @@ import Testing
     @Test func `E-BENCH-4 over the budget is said as over`() throws {
         var run = Self.finished()
         run.intervals.append(40)
+        run.presentedIntervals.append(40)
         run.cpu.append(2.5)
         run.sort.append(1.5)
         run.textureBytes = 64_000_001
@@ -157,7 +172,8 @@ import Testing
         #expect(lines.count == 10)
         #expect(lines[0] == "peak-wave: 90 frames, 220 movers at the fullest")
         #expect(lines[1] == "iPad12,1, Apple A13 GPU, Version 27.0 (Build 24A1)")
-        #expect(lines[4] == "D-WAVE-1 intervals over 1.5x target: 0 frames, limit 0 (D-HITCH-1): within")
+        #expect(lines[3] == "D-WAVE-1 presented interval deviation from target, p99: \(DeviceRunReport.text(17.25 - DeviceBudgets.targetInterval)) ms, limit 1 (D-PACE-1): within")
+        #expect(lines[4] == "D-WAVE-1 link ticks skipped: 0 ticks, limit 0 (D-HITCH-1): within")
         #expect(lines[5] == "D-WAVE-1 CPU per frame, p99: 1.5 ms, limit 2 (D-GPU-1): within")
         #expect(lines[9] == "D-WAVE-3 resident texture bytes: 245760 bytes, limit 64000000 (D-MEM-1): within")
         #expect(DeviceRunReport.text(2) == "2")

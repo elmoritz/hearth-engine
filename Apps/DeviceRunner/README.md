@@ -1,7 +1,8 @@
 # DeviceRunner
 
 The device runner (HE-133, D25 consequence 4): an iOS app that plays the pinned peak-wave trace under continuous
-motion on a frame loop and reports frame intervals, CPU time per frame, sort time and texture memory against the
+motion on a frame loop and reports frame intervals (on the glass, by `presentedTime`, and between the link's
+targets; HE-162), CPU time per frame, sort time and texture memory against the
 budgets of D3 and D10. It measures the device rows D-WAVE-1, D-WAVE-2 and D-WAVE-3 of `docs/TestCatalogue.md`.
 The benchmark suite of #13 grows from it.
 

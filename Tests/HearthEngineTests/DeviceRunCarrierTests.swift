@@ -72,11 +72,11 @@ import Testing
         ("a carrier that is not base64",
          DeviceRunScriptTests.junit(carrying: nil, more: "<testcase name=\"x\"><failure message=\"HEARTH-DEVICE-RUN-BEGIN e30*= HEARTH-DEVICE-RUN-END\"/></testcase>"),
          "junit: a carried report that is not base64"),
-        ("a carrier that is no version 1 report",
+        ("a carrier that is no version 2 report",
          DeviceRunScriptTests.junit(
             carrying: nil,
-            more: "<testcase name=\"x\"><failure message=\"HEARTH-DEVICE-RUN-BEGIN \(Data("{\"format\": \"hearth.device-run\", \"version\": 2}".utf8).base64EncodedString()) HEARTH-DEVICE-RUN-END\"/></testcase>"),
-         "junit: what lies between the markers is not a hearth.device-run version 1 report"),
+            more: "<testcase name=\"x\"><failure message=\"HEARTH-DEVICE-RUN-BEGIN \(Data("{\"format\": \"hearth.device-run\", \"version\": 1}".utf8).base64EncodedString()) HEARTH-DEVICE-RUN-END\"/></testcase>"),
+         "junit: what lies between the markers is not a hearth.device-run version 2 report"),
     ]
 
     @Test(arguments: DeviceRunCarrierTests.refusedJUnit.indices)
@@ -104,10 +104,10 @@ import Testing
     @Test(arguments: [
         ("not base64", "HEARTH-DEVICE-RUN-BEGIN not*base64 HEARTH-DEVICE-RUN-END", "a carried report that is not base64"),
         ("cut padding", "HEARTH-DEVICE-RUN-BEGIN e30 HEARTH-DEVICE-RUN-END", "a carried report that is not base64"),
-        ("empty", "HEARTH-DEVICE-RUN-BEGIN  HEARTH-DEVICE-RUN-END", "what lies between the markers is not a hearth.device-run version 1 report"),
-        ("an empty object", "HEARTH-DEVICE-RUN-BEGIN e30= HEARTH-DEVICE-RUN-END", "what lies between the markers is not a hearth.device-run version 1 report"),
+        ("empty", "HEARTH-DEVICE-RUN-BEGIN  HEARTH-DEVICE-RUN-END", "what lies between the markers is not a hearth.device-run version 2 report"),
+        ("an empty object", "HEARTH-DEVICE-RUN-BEGIN e30= HEARTH-DEVICE-RUN-END", "what lies between the markers is not a hearth.device-run version 2 report"),
     ])
-    func `E-BENCH-8 a carried line that is not base64 or not a version 1 report is refused by extract`(kind name: String, line: String, said: String) throws {
+    func `E-BENCH-8 a carried line that is not base64 or not a version 2 report is refused by extract`(kind name: String, line: String, said: String) throws {
         let folder = try Folder("carrier-bad-\(name.replacingOccurrences(of: " ", with: "-"))")
         defer { folder.remove() }
 

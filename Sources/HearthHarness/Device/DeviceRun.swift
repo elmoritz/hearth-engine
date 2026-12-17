@@ -8,8 +8,9 @@ import QuartzCore
 /// scene is another source behind the same measurements, checks and report.
 ///
 /// The run reads no clock (invariant 1). Frame intervals are differences of the frames' engine times, which
-/// the loop takes from the display link's targets. CPU and sort time need a stopwatch, and the host injects
-/// it: it measures, and nothing it returns reaches a frame.
+/// the loop takes from the display link's targets; presented intervals are differences of the times the display
+/// reports each frame reached the glass (`presentedTime`, HE-162). CPU and sort time need a stopwatch, and the
+/// host injects it: it measures, and nothing it returns reaches a frame.
 @MainActor
 public final class DeviceRun: FrameSource {
     /// Nanoseconds on a clock that only goes forward, read by the host.
@@ -52,6 +53,8 @@ public final class DeviceRun: FrameSource {
     private var previous: Double?
     /// The stopwatch at the end of a measured frame's description, until that frame is presented.
     private var described: UInt64?
+    /// The `presentedTime` of the frame last reported on the glass.
+    private var lastPresented: Double?
 
     public init(playback: PeakWavePlayback, configuration: Configuration = Configuration(), stopwatch: @escaping Stopwatch) {
         self.playback = playback
@@ -106,6 +109,25 @@ public final class DeviceRun: FrameSource {
         }
     }
 
+    /// The display reported a frame (HE-162, D-PACE-1). A frame built after the warm-up, by its engine time, is
+    /// measured: on the glass, its interval to the frame last on the glass is recorded; never presented, it is
+    /// counted and the next interval spans the gap. A warm-up frame's time is where the first interval starts.
+    /// Nothing is recorded before the first frame or once the run has finished.
+    func displayed(_ frame: DisplayedFrame) {
+        guard !measurements.finished, let first else { return }
+        let measured = frame.time.seconds - first >= Configuration.seconds(configuration.warmupSeconds)
+        guard frame.presented else {
+            if measured {
+                measurements.presentsDropped += 1
+            }
+            return
+        }
+        if measured, let lastPresented {
+            measurements.presentedIntervals.append((frame.presentedTime - lastPresented) * 1000)
+        }
+        lastPresented = frame.presentedTime
+    }
+
     /// The rate a content rate prefers, 0 when paused.
     static func preferred(_ rate: FrameRate) -> Float {
         switch rate {
@@ -152,6 +174,7 @@ public final class DeviceRun: FrameSource {
     public func attach(to loop: FrameLoop) {
         self.loop = loop
         loop.onPresented = { [weak self] _ in self?.presented() }
+        loop.onDisplayed = { [weak self] frame in self?.displayed(frame) }
         loop.interacting = !measurements.finished
     }
 
@@ -165,6 +188,7 @@ public final class DeviceRun: FrameSource {
     public func stop() {
         loop?.interacting = false
         loop?.onPresented = nil
+        loop?.onDisplayed = nil
         loop?.invalidate()
         loop = nil
     }

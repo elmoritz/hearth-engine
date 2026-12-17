@@ -57,7 +57,7 @@ Not checked here; each is read in one place:
      measuring test (testTheRunReachesItsEnd), alphabetically, in one process, so that it can carry what the
      measuring test read; XCUITest gives the carrier test the label's whole accessibility value, and the
      JUnit failure's message and text keep its one base64 line of several KB whole (neither Apple nor
-     TestingBot documents either: a line cut short is refused as not base64 or not a version 1 report)
+     TestingBot documents either: a line cut short is refused as not base64 or not a version 2 report)
 
 Exit codes: 0 the report came back, is written and the measuring test passed; 1 refused by this script
 (arguments, credentials, team id, no iPad offered, the build or no xcodebuild, a log without exactly one report
@@ -174,15 +174,21 @@ def say(line, stream=None):
 
 # The console form --------------------------------------------------------------------------------------------
 
+# DeviceRunReport.version: 2 since HE-162, whose report checks D-PACE-1 on presented intervals. A version 1 report
+# (D-PACE-1 on target intervals) is refused, so no run of the old runner is read as the new measure.
+REPORT_VERSION = 2
+NOT_A_REPORT = "what lies between the markers is not a hearth.device-run version %d report" % REPORT_VERSION
+
+
 def check_report(data):
-    """`data` when it is a hearth.device-run version 1 object, or NoReport."""
+    """`data` when it is a hearth.device-run object of REPORT_VERSION, or NoReport."""
     try:
         value = json.loads(data.decode("utf-8"))
     except (ValueError, UnicodeDecodeError):
         value = None
     if (not isinstance(value, dict) or value.get("format") != "hearth.device-run"
-            or type(value.get("version")) is not int or value.get("version") != 1):
-        raise NoReport("what lies between the markers is not a hearth.device-run version 1 report")
+            or type(value.get("version")) is not int or value.get("version") != REPORT_VERSION):
+        raise NoReport(NOT_A_REPORT)
     return data
 
 
@@ -833,7 +839,7 @@ def self_test():
 
     HTTP = no_network
     rng = random.Random(158)
-    report = b'{\n  "checks": [],\n  "evidence": true,\n  "format": "hearth.device-run",\n  "version": 1\n}\n'
+    report = b'{\n  "checks": [],\n  "evidence": true,\n  "format": "hearth.device-run",\n  "version": 2\n}\n'
     lines = [BEGIN] + [TAG + l for l in report.decode().split("\n")[:-1]] + [END]
     prefixes = ["", "Dec 16 12:00:01 iPad DeviceRunner(HearthHarness)[412] <Notice>: ",
                 "2026-12-16 12:00:01.123 DeviceRunner[412:9001] ", "\t"]
@@ -954,10 +960,13 @@ def self_test():
          == "two reports in the logs, and they differ"),
         ("a tagged line outside the markers is not read and an untagged line inside is skipped",
          extract([TAG + "x\n" + "\n".join(lines[:2] + ["noise"] + lines[2:]) + "\n" + TAG + "y"]) == report),
-        ("bytes that are not a version 1 report are refused",
-         all(refuses(check_report, b) == "what lies between the markers is not a hearth.device-run version 1 report"
-             for b in (b"", b"[]", b"{", b'{"format": "hearth.device-run", "version": 2}',
-                       b'{"format": "other", "version": 1}', b'{"format": "hearth.device-run", "version": true}'))),
+        ("bytes that are not a version 2 report are refused, a version 1 report among them",
+         NOT_A_REPORT == "what lies between the markers is not a hearth.device-run version 2 report"
+         and check_report(b'{"format": "hearth.device-run", "version": 2}') == b'{"format": "hearth.device-run", "version": 2}'
+         and all(refuses(check_report, b) == NOT_A_REPORT
+                 for b in (b"", b"[]", b"{", b'{"format": "hearth.device-run", "version": 1}',
+                           b'{"format": "hearth.device-run", "version": 3}', b'{"format": "other", "version": 2}',
+                           b'{"format": "hearth.device-run", "version": true}'))),
         ("the pick is the same in any order (1000 seeded shuffles) and is the available floor iPad of the highest version",
          order_free()),
         ("the pick reads iPad (9th generation) by model and by name, and not an iPad Pro 12.9 or a simulator",
@@ -1007,8 +1016,8 @@ def self_test():
         ("a carried line that is not base64 or no report is refused, and the same report in both forms is one",
          refuses(extract, [BEGIN + " not*base64 " + END]) == "a carried report that is not base64"
          and refuses(extract, [carrier.replace(" " + END, "=" + " " + END)]) == "a carried report that is not base64"
-         and refuses(extract, [BEGIN + " e30= " + END]) == "what lies between the markers is not a hearth.device-run version 1 report"
-         and refuses(extract, [BEGIN + "  " + END]) == "what lies between the markers is not a hearth.device-run version 1 report"
+         and refuses(extract, [BEGIN + " e30= " + END]) == NOT_A_REPORT
+         and refuses(extract, [BEGIN + "  " + END]) == NOT_A_REPORT
          and extract(["\n".join(lines) + "\n" + carrier + "\n" + carrier]) == report
          and refuses(extract, ["\n".join(lines) + "\n" + other_carrier]) == "two reports in one log, and they differ"),
         ("a JUnit report gives the carrier's report, its message and text once, and the measuring test apart",

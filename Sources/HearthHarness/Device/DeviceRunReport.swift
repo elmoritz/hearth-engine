@@ -40,10 +40,11 @@ public struct DeviceIdentity: Sendable, Hashable {
 }
 
 /// What a device run measured and how it compares with the budgets (E-BENCH-4): the value the runner shows and
-/// the file it writes, `hearth.device-run` version 1 (`docs/schema/device-run.md`).
+/// the file it writes, `hearth.device-run` version 2 (`docs/schema/device-run.md`). Version 2 (HE-162) holds the
+/// presented intervals D-PACE-1 is checked on; a version 1 report's D-PACE-1 check was on target intervals.
 public struct DeviceRunReport: Sendable, Hashable {
     public static let format = "hearth.device-run"
-    public static let version = 1
+    public static let version = 2
 
     /// What was played.
     public struct Scene: Sendable, Hashable {
@@ -112,8 +113,10 @@ public struct DeviceRunReport: Sendable, Hashable {
                 "frames": .int(measurements.frames),
                 "framesRefused": .int(measurements.refusedFrames),
                 "framesUnderRate": .int(measurements.framesUnderRate),
-                "intervalMs": summary(measurements.intervals),
+                "presentedIntervalMs": summary(measurements.presentedIntervals),
+                "presentsDropped": .int(measurements.presentsDropped),
                 "targetIntervalMs": .double(DeviceBudgets.targetInterval),
+                "tickIntervalMs": summary(measurements.intervals),
             ]),
             "sort": .object(["pairTestsMax": .int(measurements.sortPairTests), "timeMs": summary(measurements.sort)]),
             "memory": .object([

@@ -856,7 +856,9 @@ The engine imports nothing of the harness or the host view, and `HearthGrid` not
   completions arrive in. A submit that finds every slot held is refused (`framesInFlight`) before the table is
   pinned or anything is encoded; the loop's own cap is the same number, so the loop is never refused. A submit
   that throws holds no slot and takes no id. `submit(_:to:presentAfter:)` is `submit(_:into:finish:)` with the
-  present as `finish`: the second takes any texture of the drawable's format (another is a `gpuFailure`), which
+  present as `finish`, which is handed the id the frame takes and registers the drawable's presented handler
+  before the present (HE-162): `presentationHandler(for:)` hands the drawable's `presentedTime` and the id to
+  `onPresentation` on the main actor, as a completion goes to `onCompletion`. The second takes any texture of the drawable's format (another is a `gpuFailure`), which
   is how E-API-4 reads frames back from this path, holding the queue with an enqueued, uncommitted command
   buffer so that "in flight" is exact. `reusesSlotsInFlight` is that test's negative control and nothing else.
 - **`Loop/`**: the frame loop. Pure parts: `FramePolicy` (D3's table, E-RATE-1), `FrameClock` (time from link
@@ -899,6 +901,13 @@ The engine imports nothing of the harness or the host view, and `HearthGrid` not
   requests nothing. `FrameLoop.onPresented` (HE-131, E-HOST-4) is the signal: called with the new value each
   time `presented` is written, so once per frame handed to the display and never for a refused frame or a
   tick that drew nothing. What a failed completion does to `presented` is not decided: it keeps the frame.
+  When the frame reached the glass is the display's to say, later (HE-162, D-PACE-1): `FrameDrawable` takes a
+  presented handler, the submitter registers it before the present and reports the drawable's `presentedTime`
+  with the submission id, and the loop, which kept each submitted frame's engine time until then, counts it in
+  `FrameLoopStats` (`framesDisplayed`; `presentsDropped` for a `presentedTime` of 0, a drawable never on the glass;
+  `lastPresentedTime`) and calls `onDisplayed` (package, for the device run) with a `DisplayedFrame`, the frame's
+  engine time and its `presentedTime`. An id reported twice or never submitted is ignored; a refused frame
+  registers no handler. The time is the drawable's: no clock is read (invariant 1).
   The box sort's cycles (HE-24, E-SORT-8) reach the host the same way: `FrameSubmitter.sortCycles` is what the
   plan of the frame last submitted broke, and after each submitted frame the loop emits
   `EngineEvent.warning(.sortCycle(_:))` for every cycle the frame before did not have, compared as `SortCycle`
@@ -1218,24 +1227,30 @@ Inside `HearthHarness`:
   no summary without samples or with one that is not finite). `BudgetCheck` is one number against one limit:
   `within` at the limit and below, `over` above, `notMeasured` without a finite value, never `within`.
   `DeviceBudgets` holds the limits, each quoted from the device row it names (D-PACE-1, D-HITCH-1, D-GPU-1,
-  D-SORT-1, D-MEM-1, and D3's 60), and `checks(for:)`, the seven checks of a run in a fixed order.
+  D-SORT-1, D-MEM-1, and D3's 60), and `checks(for:)`, the seven checks of a run in a fixed order. D-PACE-1 is
+  checked on presented intervals (HE-162); the link's target intervals, multiples of the refresh period at a
+  steady rate, are reported as the ticks they skipped (`ticksSkipped`, D-HITCH-1's check), since a frame on the
+  glass a period late leaves them untouched (pitfall 2.11).
   `RunMeasurements` is what a run measured, as plain numbers. `DeviceRun` (`@MainActor`) is the run: the loop's
   `FrameSource`, which answers each frame with the playback at the time since its first frame, fitted to the
   view the host laid out, and after the warm-up records the interval to the frame before (differences of
   `FrameContext.time`, the link's targets), the stopwatch from the end of `frame(for:)` to `onPresented` (the
   engine's CPU time of a presented frame), a described frame that was never presented (refused), and a frame
-  presented while `contentRate` prefers under 60. The first frame at or past warm-up plus duration ends it:
+  presented while `contentRate` prefers under 60. From the loop's `onDisplayed` it records, for each frame built
+  after the warm-up (by its engine time) that reached the glass, the interval of its `presentedTime` to the frame
+  on the glass before it, and counts a dropped present; reports after the end are not waited for. The first frame at or past warm-up plus duration ends it:
   texture bytes from `FrameLoop.textures.usage`, the footprint, `interacting` taken back, `onFinished` once.
   **The run reads no clock** (invariant 1): `DeviceRun.Stopwatch` is injected by the host and only measures; a
   reading below the one before gives no sample. `sortPass()` times `SpriteOrder.sortCost` once per playback
-  frame at 60 per second, off the frame path. `attach(to:)` sets the loop's `onPresented` and the host's flag
+  frame at 60 per second, off the frame path. `attach(to:)` sets the loop's `onPresented` and `onDisplayed`
+  (`stop()` clears both) and the host's flag
   `interacting` for the run: `ContentMotion` has no case for content that always moves, so that is how D3's
   policy is told to run at 60 without a touch (the run's `motion` is `.still`); the missing case is a
   follow-up of HE-133, not built. `DeviceRun.start(layer:device:trace:stopwatch:configuration:loop:)` is the
   one entry point a host calls: placeholder sheets, the 2:1 diamond, the sort pass, a `FrameLoop` on the
   layer, every sheet loaded into the loop's library, attached; what the engine refuses is
-  `DeviceRunFault.engine`. `DeviceRunReport` is the result: `encoded()` is `hearth.device-run` version 1
-  (`docs/schema/device-run.md`) through the engine's `SceneJSON`, canonical, with no date; `lines` the same for
+  `DeviceRunFault.engine`. `DeviceRunReport` is the result: `encoded()` is `hearth.device-run` version 2
+  (`docs/schema/device-run.md`; version 2 since HE-162, which `scripts/device-run` requires) through the engine's `SceneJSON`, canonical, with no date; `lines` the same for
   a person; `consoleLines` (HE-158, E-BENCH-5) the console form: `consoleBegin`, every line of `encoded()` behind
   `consoleTag`, `consoleEnd`, which `scripts/device-run extract` turns back into `encoded()` from any log;
   `carrierMessage` (HE-176, E-BENCH-8) the one-line form, `consoleBegin`, the base64 of `encoded()` and
@@ -1474,7 +1489,7 @@ Inside `HearthHarness`:
   `EngineEvent` (`warning`, `commandBufferFailed`, `frameRefused`, `texturesPurged`, `texturesEvicted`),
   `EngineWarning`
   (`highRateWithoutPlistKey`, `sortCycle`), `CommandBufferFailure`,
-  `FrameLoopStats`.
+  `FrameLoopStats` (since HE-162 with `framesDisplayed`, `presentsDropped`, `lastPresentedTime`).
 - `SceneFile` (`layers`, `views`, `init(data:)`, `encoded()`, `view(named:)`, `format`, `version`,
   `supportedVersions`), `SceneView`, `SceneTileLayer` (`name`, `snapshot`).
 - `PixelImage`: RGBA8, row-major, top row first; sides in `1...16384`. As a texture it is a page: 8192 at most
@@ -1494,7 +1509,7 @@ Inside `HearthHarness`:
 At `package` access, for the harness and not for a consumer (HE-27): `DrawList`, `IDColor`, `FrameCapture` and
 `OffscreenRenderer.capture(_:target:options:)` with `OffscreenRenderer.init(device:restrictions:textureBudget:idMap:)`,
 `TextureLibrary.described(budget:)` and `install(_:image:)`, `SceneJSON`, `SceneValue`, `SceneMembers`,
-`SceneSpelling`.
+`SceneSpelling`, and `FrameLoop.onDisplayed` with `DisplayedFrame` (HE-162, for the device run).
 
 `HearthHost` (macOS):
 

@@ -82,17 +82,20 @@ public enum DeviceBudgets {
     public static let textureBytes = 64_000_000.0
 
     /// The checks of a run's measurements, in a fixed order. A measure the run has no sample of has no value.
+    ///
+    /// D-PACE-1 is held on presented intervals, the time between frames on the glass (HE-162). The link's target
+    /// intervals are multiples of the refresh period, so their only finding is a skipped tick, which D-HITCH-1's
+    /// check counts.
     public static func checks(for run: RunMeasurements) -> [BudgetCheck] {
-        let deviation = SampleSummary(run.intervals.map { abs($0 - targetInterval) })
-        let hitches = run.intervals.filter { $0 > hitchFactor * targetInterval }.count
+        let deviation = SampleSummary(run.presentedIntervals.map { abs($0 - targetInterval) })
         let ran = run.frames > 0
         return [
             BudgetCheck(
-                id: "D-WAVE-1", measure: "interval deviation from target, p99", value: deviation?.p99,
+                id: "D-WAVE-1", measure: "presented interval deviation from target, p99", value: deviation?.p99,
                 limit: intervalTolerance, unit: "ms", source: "D-PACE-1"),
             BudgetCheck(
-                id: "D-WAVE-1", measure: "intervals over 1.5x target", value: deviation == nil ? nil : Double(hitches),
-                limit: 0, unit: "frames", source: "D-HITCH-1"),
+                id: "D-WAVE-1", measure: "link ticks skipped", value: ticksSkipped(run.intervals), limit: 0,
+                unit: "ticks", source: "D-HITCH-1"),
             BudgetCheck(
                 id: "D-WAVE-1", measure: "CPU per frame, p99", value: SampleSummary(run.cpu)?.p99, limit: cpu, unit: "ms",
                 source: "D-GPU-1"),
@@ -110,6 +113,18 @@ public enum DeviceBudgets {
                 limit: textureBytes, unit: "bytes", source: "D-MEM-1"),
         ]
     }
+
+    /// The ticks the display link skipped between frames: for each target interval over `hitchFactor` x target
+    /// (D-HITCH-1), the periods it spans, to the nearest, less one. `nil` without intervals or with one that is not
+    /// finite. Counted in `Double`, so no interval is too long to count. An interval over 1.5x target is at least
+    /// 1.5 periods after the division too (rounding is monotonic and 1.5 is exact), so it skips at least one.
+    static func ticksSkipped(_ intervals: [Double]) -> Double? {
+        guard !intervals.isEmpty, intervals.allSatisfy(\.isFinite) else { return nil }
+        return intervals.reduce(0) { skipped, interval in
+            guard interval > hitchFactor * targetInterval else { return skipped }
+            return skipped + (interval / targetInterval).rounded() - 1
+        }
+    }
 }
 
 /// What a run measured, as plain numbers: the input of its report.
@@ -118,8 +133,14 @@ public struct RunMeasurements: Sendable, Hashable {
     public var finished = false
     /// Frames described after the warm-up, presented or refused.
     public var frames = 0
-    /// Milliseconds between consecutive frames' engine times, after the warm-up.
+    /// Milliseconds between consecutive frames' engine times, after the warm-up: the display link's target times,
+    /// so at a steady rate multiples of the refresh period.
     public var intervals: [Double] = []
+    /// Milliseconds between consecutive frames' `presentedTime`s, the time each reached the glass (D-PACE-1,
+    /// HE-162), per frame built after the warm-up that the display reported presented while the run measured.
+    public var presentedIntervals: [Double] = []
+    /// Frames built after the warm-up that the display reported never presented (`presentedTime` 0).
+    public var presentsDropped = 0
     /// Milliseconds from the end of the frame's description to its commit, per presented frame.
     public var cpu: [Double] = []
     public var refusedFrames = 0

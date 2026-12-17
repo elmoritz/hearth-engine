@@ -114,7 +114,8 @@ import Testing
         // And each check names the row its limit is from.
         var run = RunMeasurements()
         run.frames = 3
-        run.intervals = [DeviceBudgets.targetInterval, DeviceBudgets.targetInterval + 0.5]
+        run.intervals = [DeviceBudgets.targetInterval, DeviceBudgets.targetInterval]
+        run.presentedIntervals = [DeviceBudgets.targetInterval, DeviceBudgets.targetInterval + 0.5]
         run.cpu = [1.5]
         run.sort = [0.25]
         run.textureBytes = 1000
@@ -122,7 +123,9 @@ import Testing
         #expect(checks.map(\.id) == ["D-WAVE-1", "D-WAVE-1", "D-WAVE-1", "D-WAVE-1", "D-WAVE-1", "D-WAVE-2", "D-WAVE-3"])
         #expect(checks.map(\.source) == ["D-PACE-1", "D-HITCH-1", "D-GPU-1", "D-WAVE-1", "D3", "D-SORT-1", "D-MEM-1"])
         #expect(checks.map(\.limit) == [1, 0, 2, 0, 0, 1, 64_000_000])
-        #expect(checks.map(\.unit) == ["ms", "frames", "ms", "frames", "frames", "ms", "bytes"])
+        #expect(checks.map(\.unit) == ["ms", "ticks", "ms", "frames", "frames", "ms", "bytes"])
+        #expect(checks[0].measure == "presented interval deviation from target, p99")
+        #expect(checks[1].measure == "link ticks skipped")
         let late = (DeviceBudgets.targetInterval + 0.5) - DeviceBudgets.targetInterval
         #expect(checks.map(\.value) == [late, 0, 1.5, 0, 0, 0.25, 1000])
         #expect(checks.allSatisfy { $0.verdict == .within })
@@ -132,18 +135,26 @@ import Testing
         let target = DeviceBudgets.targetInterval
         var run = RunMeasurements()
         run.frames = 4
-        // Two early frames, one exactly at 1.5x target (not a hitch) and one just past it.
-        run.intervals = [target - 3, target - 2, 1.5 * target, (1.5 * target).nextUp]
+        // Presented: two early frames, one exactly at 1.5x target and one just past it.
+        run.presentedIntervals = [target - 3, target - 2, 1.5 * target, (1.5 * target).nextUp]
+        run.intervals = [target, target, 1.5 * target, (1.5 * target).nextUp]
         let checks = DeviceBudgets.checks(for: run)
         #expect(checks[0].value == (1.5 * target).nextUp - target)
         #expect(checks[0].verdict == .over)
+        // Target: exactly 1.5x skips no tick, just past it one.
         #expect(checks[1].value == 1)
         #expect(checks[1].verdict == .over)
         // An early frame is as far from the target as a late one.
+        run.presentedIntervals = [target - 3]
         run.intervals = [target - 3]
         #expect(DeviceBudgets.checks(for: run)[0].value == target - (target - 3))
         #expect(DeviceBudgets.checks(for: run)[0].verdict == .over)
         #expect(DeviceBudgets.checks(for: run)[1].value == 0)
+        // Within the tolerance on either side, and at it.
+        run.presentedIntervals = [target - 1, target + 1, target + 0.25]
+        #expect(DeviceBudgets.checks(for: run)[0].verdict == .within)
+        run.presentedIntervals = [target + 1.001]
+        #expect(DeviceBudgets.checks(for: run)[0].verdict == .over)
         // Refused frames and frames under the rate are over at one.
         run.refusedFrames = 1
         run.framesUnderRate = 2
@@ -151,6 +162,63 @@ import Testing
         #expect(DeviceBudgets.checks(for: run)[3].verdict == .over)
         #expect(DeviceBudgets.checks(for: run)[4].value == 2)
         #expect(DeviceBudgets.checks(for: run)[4].verdict == .over)
+    }
+
+    @Test func `E-BENCH-2 skipped ticks count the ticks a long target interval skipped`() {
+        let target = DeviceBudgets.targetInterval
+        func skipped(_ periods: [Double]) -> Double? {
+            DeviceBudgets.ticksSkipped(periods.map { $0 * target })
+        }
+        // One period skips nothing; two skip one; 2.6 periods are three on the glass's grid, two skipped.
+        #expect(skipped([1, 1, 1]) == 0)
+        #expect(skipped([2]) == 1)
+        #expect(skipped([2.6]) == 2)
+        #expect(skipped([1, 3, 1, 2]) == 3)
+        // The D-HITCH-1 boundary: exactly 1.5x target is not over it, the next interval is, and skips one.
+        #expect(DeviceBudgets.ticksSkipped([1.5 * target]) == 0)
+        #expect(DeviceBudgets.ticksSkipped([(1.5 * target).nextUp]) == 1)
+        // Short and early intervals skip nothing and take nothing away; 0 and negative likewise.
+        #expect(skipped([0.4, 0.1, 0, -2, 2]) == 1)
+        // No intervals, or one not finite, is no count.
+        #expect(DeviceBudgets.ticksSkipped([]) == nil)
+        #expect(DeviceBudgets.ticksSkipped([target, .nan]) == nil)
+        #expect(DeviceBudgets.ticksSkipped([.infinity]) == nil)
+        // A very long finite interval is counted, not trapped.
+        #expect(DeviceBudgets.ticksSkipped([1e300]) == (1e300 / target).rounded() - 1)
+        // In the checks: over at one tick.
+        var run = RunMeasurements()
+        run.intervals = [target, 2 * target]
+        #expect(DeviceBudgets.checks(for: run)[1].value == 1 && DeviceBudgets.checks(for: run)[1].verdict == .over)
+    }
+
+    @Test func `E-BENCH-2 skipped ticks are none exactly when no target interval is over 1.5x target`() {
+        var random = SplitMix64(seed: 0xBE_0162)
+        let target = DeviceBudgets.targetInterval
+        for _ in 0..<1000 {
+            let count = Int.random(in: 1...120, using: &random)
+            let intervals = (0..<count).map { _ in Double.random(in: 0...(4 * target), using: &random) }
+            let skipped = DeviceBudgets.ticksSkipped(intervals)
+            let hitches = intervals.filter { $0 > 1.5 * target }.count
+            #expect((skipped == 0) == (hitches == 0))
+            // Every hitch skips at least one tick, and the order of the intervals does not count.
+            #expect((skipped ?? -1) >= Double(hitches))
+            #expect(DeviceBudgets.ticksSkipped(intervals.shuffled(using: &random)) == skipped)
+        }
+    }
+
+    @Test func `E-BENCH-2 a run with target intervals and no presented ones is not measured on D-PACE-1`() {
+        var run = RunMeasurements()
+        run.frames = 3
+        run.intervals = [DeviceBudgets.targetInterval, DeviceBudgets.targetInterval]
+        let checks = DeviceBudgets.checks(for: run)
+        // Target intervals never stand in for the glass: without a presented time D-PACE-1 was not measured.
+        #expect(checks[0].value == nil && checks[0].verdict == .notMeasured)
+        #expect(checks[1].value == 0 && checks[1].verdict == .within)
+        // Presented intervals alone measure D-PACE-1 and leave the skipped ticks unmeasured.
+        run.intervals = []
+        run.presentedIntervals = [DeviceBudgets.targetInterval]
+        #expect(DeviceBudgets.checks(for: run)[0].verdict == .within)
+        #expect(DeviceBudgets.checks(for: run)[1].verdict == .notMeasured)
     }
 }
 #endif

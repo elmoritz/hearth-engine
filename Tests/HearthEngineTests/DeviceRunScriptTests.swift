@@ -535,7 +535,7 @@ import Testing
         let standIn = try DeviceRunStandIn("unforeseen")
         defer { standIn.remove() }
         // A report the markers and the format accept whose device is a string: the summary cannot read it.
-        let body = "{\"device\": \"iPad\", \"format\": \"hearth.device-run\", \"version\": 1}"
+        let body = "{\"device\": \"iPad\", \"format\": \"hearth.device-run\", \"version\": 2}"
         let log = "HEARTH-DEVICE-RUN-BEGIN\nHEARTH-DEVICE-RUN| \(body)\nHEARTH-DEVICE-RUN-END\n"
         let answers = Self.answers(log: log)
         try standIn.credentials(Self.key + ":" + Self.secret)
