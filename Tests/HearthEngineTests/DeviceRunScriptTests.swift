@@ -161,6 +161,26 @@ import Testing
         #expect(lines.last?.range(of: #"^took \d+ s$"#, options: .regularExpression) != nil)
     }
 
+    @Test func `E-BENCH-7 the runner upload and the start take any 2xx whatever its body`() throws {
+        // A3 and A4: neither answer is documented. A 201 whose body is no JSON and a 204 with none still run on.
+        let standIn = try DeviceRunStandIn("undocumented-answers")
+        defer { standIn.remove() }
+        let report = Self.report()
+        var answers = Self.answers(log: Self.deviceLog(report))
+        answers[2] = .init("POST", Self.project + "/tests", 201, "Created")
+        answers[3] = .init("POST", Self.project + "/run", 204, "")
+        try standIn.credentials(Self.key + ":" + Self.secret)
+        try standIn.answer(answers)
+
+        let result = try standIn.run(["run"])
+
+        #expect(result.code == 0, "\(result.output)\(result.error)")
+        #expect(result.error == "")
+        #expect(try standIn.calls().filter { $0.tool == "curl" }.map(\.url) == answers.map(\.url))
+        let folder = try #require(try standIn.runFolders().first)
+        #expect(try Data(contentsOf: folder.appendingPathComponent("device-run.json")) == report.encoded())
+    }
+
     @Test func `E-BENCH-7 the pick takes an available real floor iPad of the highest version`() throws {
         let standIn = try DeviceRunStandIn("pick")
         defer { standIn.remove() }
@@ -226,10 +246,10 @@ import Testing
             ("the poll limit before any run is listed",
              Array(good[0...3]) + Array(repeating: projectAnswer("{\"completed\": false, \"runs\": []}"), count: 3),
              "device-run: status: the run had not ended after 3 polls 0 s apart; 0 run(s) asked to stop\n", []),
-            ("a run that names no status",Array(good[0...4]) + [run("{\"success\": true}")],
+            ("a run that names no status", Array(good[0...4]) + [run("{\"success\": true}")],
              "device-run: run 77: TestingBot's answer names no status\n", []),
             ("a run TestingBot cancelled", Array(good[0...4]) + [run("{\"status\": \"CANCELLED\", \"success\": false}")],
-             "device-run: run 77: TestingBot cancelled it\n", []),
+             "device-run: run 77: TestingBot cancelled it; 0 run(s) asked to stop\n", []),
             ("a session id that is no id", Array(good[0...4]) + [run("{\"status\": \"DONE\", \"test\": {\"sessionId\": \"a/b\"}}")],
              "device-run: run 77: a session id that is no id\n", []),
             ("the session refused", Array(good[0...7]) + [.init("GET", api + "/tests/ab_12-c", 404, "{\"message\": \"no such test\"}")],
@@ -319,6 +339,33 @@ import Testing
             result.error == "device-run: stop 77: TestingBot answered 500: busy\n"
                 + "device-run: status: the run had not ended after 2 polls 0 s apart; 2 run(s) asked to stop\n")
         #expect(result.output.split(separator: "\n").last == "stopped run 78: stopped=true")
+        #expect(try standIn.calls().filter { $0.tool == "curl" }.map(\.url) == answers.map(\.url))
+        #expect(try standIn.calls().filter { $0.tool == "curl" }.map(\.method) == answers.map(\.method))
+        #expect(try standIn.runFolders().isEmpty)
+    }
+
+    @Test func `E-BENCH-7 a run TestingBot cancelled stops every other run still going once the poll is read`() throws {
+        let standIn = try DeviceRunStandIn("cancelled")
+        defer { standIn.remove() }
+        let good = Self.answers(log: "")
+        let runs = "{\"completed\": false, \"runs\": [{\"id\": 77}, {\"id\": 78}, {\"id\": 79}, {\"id\": 80}]}"
+        func run(_ id: Int, _ status: String) -> DeviceRunStandIn.Answer {
+            .init("GET", Self.project + "/\(id)", 200, "{\"status\": \"\(status)\", \"success\": false}")
+        }
+        // 77 is cancelled first, yet 78..80 are still read; the two going are stopped, the one done is not.
+        let answers = Array(good[0...3]) + [
+            .init("GET", Self.project, 200, runs), run(77, "CANCELLED"), run(78, "READY"), run(79, "DONE"), run(80, "WAITING"),
+            .init("POST", Self.project + "/78/stop", 200, "{\"stopped\": true}"),
+            .init("POST", Self.project + "/80/stop", 200, "{\"stopped\": true}"),
+        ]
+        try standIn.credentials(Self.key + ":" + Self.secret)
+        try standIn.answer(answers)
+
+        let result = try standIn.run(["run", "--polls", "3"])
+
+        #expect(result.code == 2)
+        #expect(result.error == "device-run: run 77: TestingBot cancelled it; 2 run(s) asked to stop\n")
+        #expect(result.output.split(separator: "\n").suffix(2).map(String.init) == ["stopped run 78: stopped=true", "stopped run 80: stopped=true"])
         #expect(try standIn.calls().filter { $0.tool == "curl" }.map(\.url) == answers.map(\.url))
         #expect(try standIn.calls().filter { $0.tool == "curl" }.map(\.method) == answers.map(\.method))
         #expect(try standIn.runFolders().isEmpty)

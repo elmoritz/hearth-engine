@@ -13,7 +13,8 @@ run      Reads the credentials, asks TestingBot for its devices and picks an ava
          for the device (`xcodebuild build-for-testing`, Release, generic iOS; unsigned for TestingBot to
          re-sign, or with --team signed by that development team), uploads the app as DeviceRunner.ipa and then
          the UI test runner as a zip to that app's project, starts the XCUITest on the picked iPad, polls each
-         run until it ends (at the poll limit it stops every run still going), reads each run's session logs
+         run until it ends (at the poll limit, or when TestingBot cancelled a run, it stops every run still
+         going), reads each run's session logs
          and its JUnit report, and writes .build/device-runs/<UTC time>/device-run.json beside the sources it
          read: console.log and junit-<run id>.xml. The report is taken from the logs when they hold exactly one,
          else from the carrier test's failure in the JUnit report; the measuring test's verdict is read from the
@@ -54,13 +55,15 @@ Not checked here; each is read in one place:
      a failed test's message. Assumed: GET /tests/<session id> of an XCUITest names its logs as https URLs
      under a key with `log` in its name; XCTest runs the carrier test (testZCarriesTheReport) after the
      measuring test (testTheRunReachesItsEnd), alphabetically, in one process, so that it can carry what the
-     measuring test read
+     measuring test read; XCUITest gives the carrier test the label's whole accessibility value, and the
+     JUnit failure's message and text keep its one base64 line of several KB whole (neither Apple nor
+     TestingBot documents either: a line cut short is refused as not base64 or not a version 1 report)
 
 Exit codes: 0 the report came back, is written and the measuring test passed; 1 refused by this script
 (arguments, credentials, team id, no iPad offered, the build or no xcodebuild, a log without exactly one report
 for `extract`, a saved device list for `pick` that is not one); 2 TestingBot or the network: no curl, a call that
-failed or an answer not as documented, a run TestingBot cancelled, the poll limit (after the stops), a JUnit
-report without the measuring test or with it failed, no report in either source or a report holding a
+failed or an answer not as documented, a run TestingBot cancelled or the poll limit (each after the stops), a
+JUnit report without the measuring test or with it failed, no report in either source or a report holding a
 credential, and an error nobody foresaw.
 """
 import base64
@@ -88,7 +91,7 @@ CARRIED = re.compile(re.escape(BEGIN) + r"[ \t]+(\S*)[ \t]+" + re.escape(END))
 # The UI test's measuring test, whose verdict the JUnit report gives (Apps/DeviceRunner/UITests/RunnerUITests.swift).
 MEASURING = "testTheRunReachesItsEnd"
 
-API ="https://api.testingbot.com/v1"
+API = "https://api.testingbot.com/v1"
 API_HOST = "api.testingbot.com"
 CREDENTIALS = "~/.testingbot"
 FLOOR_MODELS = ("iPad12,1", "iPad12,2")
@@ -535,8 +538,9 @@ def session_of(step, value):
 
 
 def poll(credentials, base, options, sleep):
-    """[(run id, its last answer)] once every run of the project has ended. A cancelled run is Refusal(2); at
-    the poll limit every run not ended is stopped, each stop said with its answer, and then Refusal(2)."""
+    """[(run id, its last answer)] once every run of the project has ended. A run TestingBot cancelled, once
+    every run of that poll is read, and the poll limit both stop every run not ended, each stop said with its
+    answer, and then Refusal(2)."""
     last = {}
     for n in range(options.polls):
         if n:
@@ -545,12 +549,21 @@ def poll(credentials, base, options, sleep):
         for rid in ids:
             step = "run %s" % rid
             value = answer(credentials, step, "GET", "%s/%s" % (base, rid))
-            status = run_status(step, value)
-            if status == "CANCELLED":
-                raise Refusal(2, "%s: TestingBot cancelled it" % step)
-            last[rid] = (status, value)
+            last[rid] = (run_status(step, value), value)
+        cancelled = [rid for rid in ids if last[rid][0] == "CANCELLED"]
+        if cancelled:
+            going = stop_going(credentials, base, last)
+            raise Refusal(2, "run %s: TestingBot cancelled it; %d run(s) asked to stop" % (cancelled[0], going))
         if ids and all(last[rid][0] in ENDED for rid in ids):
             return [(rid, last[rid][1]) for rid in ids]
+    going = stop_going(credentials, base, last)
+    raise Refusal(2, "status: the run had not ended after %d polls %g s apart; %d run(s) asked to stop" % (
+        options.polls, options.poll_seconds, going))
+
+
+def stop_going(credentials, base, last):
+    """Asks TestingBot to stop every run whose last status has not ended it, each stop said with its answer (a
+    refused stop is said and the next still asked); the number asked."""
     going = [rid for rid in last if last[rid][0] not in ENDED]
     for rid in going:
         try:
@@ -559,8 +572,7 @@ def poll(credentials, base, options, sleep):
             say("stopped run %s: stopped=%s" % (rid, json.dumps(said)))
         except Refusal as fault:
             say("device-run: %s" % fault.message, sys.stderr)
-    raise Refusal(2, "status: the run had not ended after %d polls %g s apart; %d run(s) asked to stop" % (
-        options.polls, options.poll_seconds, len(going)))
+    return len(going)
 
 
 def sources(credentials, base, runs):

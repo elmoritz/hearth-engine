@@ -117,7 +117,7 @@ never by the gate: it reads `~/.testingbot`, picks an available iPad (9th genera
 for the device (unsigned for TestingBot to re-sign, or with `--team`), and follows TestingBot's documented XCUITest
 API (its header, A1 to A7, says which answers stay assumptions): it uploads the app as an ipa and then the UI test
 runner as a zip to that app's project, starts the XCUITest with a JSON body, polls each run until it ends and stops
-every run still going at the poll limit, then reads each run's session logs and JUnit report and writes the report,
+every run still going at the poll limit or when TestingBot cancelled one, then reads each run's session logs and JUnit report and writes the report,
 from the logs when they hold exactly one and else from the carrier test's failure, with both sources, under
 `.build/device-runs/<UTC time>/`; the measuring test's verdict is read from the JUnit report apart from the
 carrier. Its one network seam is one `curl`
