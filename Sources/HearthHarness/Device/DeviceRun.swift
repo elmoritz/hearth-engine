@@ -112,7 +112,9 @@ public final class DeviceRun: FrameSource {
     /// The display reported a frame (HE-162, D-PACE-1). A frame built after the warm-up, by its engine time, is
     /// measured: on the glass, its interval to the frame last on the glass is recorded; never presented, it is
     /// counted and the next interval spans the gap. A warm-up frame's time is where the first interval starts.
-    /// Nothing is recorded before the first frame or once the run has finished.
+    /// Nothing is recorded before the first frame or once the run has finished. A report that arrives out of order,
+    /// with a `presentedTime` not after the latest on the glass, gives no interval and leaves the latest: the next
+    /// interval is taken from it, so none is negative and the gap is spanned once.
     func displayed(_ frame: DisplayedFrame) {
         guard !measurements.finished, let first else { return }
         let measured = frame.time.seconds - first >= Configuration.seconds(configuration.warmupSeconds)
@@ -122,8 +124,11 @@ public final class DeviceRun: FrameSource {
             }
             return
         }
-        if measured, let lastPresented {
-            measurements.presentedIntervals.append((frame.presentedTime - lastPresented) * 1000)
+        if let lastPresented {
+            guard frame.presentedTime > lastPresented else { return }
+            if measured {
+                measurements.presentedIntervals.append((frame.presentedTime - lastPresented) * 1000)
+            }
         }
         lastPresented = frame.presentedTime
     }

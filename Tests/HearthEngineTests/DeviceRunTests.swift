@@ -397,11 +397,35 @@ struct RunRig {
         #expect(rig.run.measurements.presentedIntervals == [15.625])
     }
 
+    @Test func `E-BENCH-3 a report out of order gives no interval and the next spans from the latest`() throws {
+        let rig = try RunRig(warmup: RunRig.tick, display: 6 * RunRig.tick)
+        rig.fire()
+        rig.fire()
+        rig.fire()
+        Self.present(rig, 0, at: 20)
+        // Frame 2 is reported before frame 1: one interval of two periods, none negative.
+        Self.present(rig, 2, at: 20 + 2 * RunRig.tick)
+        Self.present(rig, 1, at: 20 + RunRig.tick)
+        #expect(rig.run.measurements.presentedIntervals == [31.25])
+        // A report at the latest time again is not after it either.
+        rig.fire()
+        Self.present(rig, 3, at: 20 + 2 * RunRig.tick)
+        #expect(rig.run.measurements.presentedIntervals == [31.25])
+        // The next frame's interval runs from the latest on the glass, frame 2.
+        rig.fire()
+        Self.present(rig, 4, at: 20 + 3 * RunRig.tick)
+        #expect(rig.run.measurements.presentedIntervals == [31.25, 15.625])
+        #expect(rig.run.measurements.presentsDropped == 0 && rig.loop.stats.framesDisplayed == 5)
+    }
+
     @Test func `E-BENCH-3 presentations after the end and before any frame record nothing`() throws {
         let rig = try RunRig()
-        for _ in 0..<6 { rig.fire() }
+        // Reported before the loop stops waiting for them: a frame four newer has not completed yet.
+        for _ in 0..<4 { rig.fire() }
         Self.present(rig, 1, at: 1)
         Self.present(rig, 2, at: 1 + RunRig.tick)
+        rig.fire()
+        rig.fire()
         #expect(rig.run.measurements.presentedIntervals == [15.625])
         // The frame at tick 6 ends the run; the frames still in flight are not waited for.
         rig.fire()

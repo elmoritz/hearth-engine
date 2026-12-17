@@ -55,7 +55,7 @@ final class MetalFrameSubmitter: FrameSubmitter {
     }
 
     func submit(_ frame: FrameDescription, to drawable: any FrameDrawable, presentAfter: Double?) throws(EngineError) -> SubmissionID {
-        guard let metal = drawable as? MetalDrawable else {
+        guard let metal = drawable as? any MetalBackedDrawable else {
             throw .gpuFailure("drawable: not a CAMetalDrawable")
         }
         let shown = metal.drawable

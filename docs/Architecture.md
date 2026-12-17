@@ -907,7 +907,12 @@ The engine imports nothing of the harness or the host view, and `HearthGrid` not
   `FrameLoopStats` (`framesDisplayed`; `presentsDropped` for a `presentedTime` of 0, a drawable never on the glass;
   `lastPresentedTime`) and calls `onDisplayed` (package, for the device run) with a `DisplayedFrame`, the frame's
   engine time and its `presentedTime`. An id reported twice or never submitted is ignored; a refused frame
-  registers no handler. The time is the drawable's: no clock is read (invariant 1).
+  registers no handler. The frames awaited are bounded, so a drawable that never reports (a layer on no
+  display) leaks nothing: when a frame completes, every frame more than `maximumInFlight` submissions older is
+  no longer awaited (its drawable has long been replaced on the glass), nor is a frame whose command buffer
+  failed, nor any at `invalidate()`; a later report for one is ignored. At most `2 * maximumInFlight + 1` are
+  awaited. The submitter takes any `MetalBackedDrawable` and registers through its `addPresentedHandler`, so a
+  test wraps a real drawable and sees the registration. The time is the drawable's: no clock is read (invariant 1).
   The box sort's cycles (HE-24, E-SORT-8) reach the host the same way: `FrameSubmitter.sortCycles` is what the
   plan of the frame last submitted broke, and after each submitted frame the loop emits
   `EngineEvent.warning(.sortCycle(_:))` for every cycle the frame before did not have, compared as `SortCycle`
@@ -1238,7 +1243,8 @@ Inside `HearthHarness`:
   engine's CPU time of a presented frame), a described frame that was never presented (refused), and a frame
   presented while `contentRate` prefers under 60. From the loop's `onDisplayed` it records, for each frame built
   after the warm-up (by its engine time) that reached the glass, the interval of its `presentedTime` to the frame
-  on the glass before it, and counts a dropped present; reports after the end are not waited for. The first frame at or past warm-up plus duration ends it:
+  on the glass before it, and counts a dropped present; a report out of order, not after the latest
+  `presentedTime`, gives no interval, so none is negative; reports after the end are not waited for. The first frame at or past warm-up plus duration ends it:
   texture bytes from `FrameLoop.textures.usage`, the footprint, `interacting` taken back, `onFinished` once.
   **The run reads no clock** (invariant 1): `DeviceRun.Stopwatch` is injected by the host and only measures; a
   reading below the one before gives no sample. `sortPass()` times `SpriteOrder.sortCost` once per playback

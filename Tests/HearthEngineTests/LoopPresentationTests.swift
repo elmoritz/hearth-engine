@@ -1,6 +1,7 @@
 import Foundation
 import HearthHarness
 import Metal
+import QuartzCore
 import Testing
 
 @testable import HearthEngine
@@ -106,6 +107,139 @@ import Testing
         rig.link.fire(drawable: own)
         own.present(at: 4)
         #expect(displayed.frames.last == DisplayedFrame(time: try #require(rig.source.contexts.last).time, presentedTime: 4))
+    }
+
+    @Test func `E-BENCH-3 frames never reported are dropped once a frame more than three newer completes`() throws {
+        let (rig, displayed) = Self.rig()
+        let limit = FrameLoop.maximumInFlight
+        // Ten frames drawn and completed, none reported: a layer on no display.
+        var awaited: [Int] = []
+        for _ in 0..<10 {
+            rig.link.fire()
+            rig.submitter.completeAll()
+            awaited.append(rig.loop.framesAwaitingPresentation)
+        }
+        // Up to three completions nothing is dropped; from the fourth on, one entry per completion.
+        #expect(awaited == [1, 2, 3, 4, 4, 4, 4, 4, 4, 4])
+        #expect(rig.loop.framesAwaitingPresentation == limit + 1)
+        let stats = rig.loop.stats
+        // Frame 5 is four older than frame 9, which completed: dropped, and its late report changes nothing.
+        rig.layer.vended[5].present(at: 5)
+        rig.layer.vended[0].present(at: 0)
+        #expect(rig.loop.stats == stats && displayed.frames.isEmpty)
+        // Frame 6 is three older: still awaited, and counted.
+        rig.layer.vended[6].present(at: 6)
+        #expect(displayed.frames == [DisplayedFrame(time: rig.source.contexts[6].time, presentedTime: 6)])
+        #expect(rig.loop.stats.framesDisplayed == 1 && rig.loop.framesAwaitingPresentation == limit)
+        // Three more in flight beside them, and no fourth while they are: 7 to 12, under the bound of 2 * 3 + 1.
+        rig.link.fire()
+        rig.link.fire()
+        rig.link.fire()
+        rig.link.fire()
+        #expect(rig.layer.vended.count == 13)
+        #expect(rig.loop.framesAwaitingPresentation == limit + limit)
+    }
+
+    @Test func `E-BENCH-3 completions out of order drop every older frame at once`() throws {
+        let (rig, displayed) = Self.rig()
+        rig.link.fire()
+        rig.link.fire()
+        rig.link.fire()
+        // The last frame completes first: its id less three is below every id, so nothing goes.
+        rig.submitter.complete(SubmissionID(value: 2))
+        rig.submitter.complete(SubmissionID(value: 1))
+        rig.submitter.complete(SubmissionID(value: 0))
+        #expect(rig.loop.framesAwaitingPresentation == 3)
+        rig.link.fire()
+        rig.link.fire()
+        rig.link.fire()
+        // Frame 5 completes before 3 and 4: frames 0 and 1 are dropped by the one completion, 2 to 5 remain.
+        rig.submitter.complete(SubmissionID(value: 5))
+        #expect(rig.loop.framesAwaitingPresentation == 4)
+        rig.layer.vended[0].present(at: 1)
+        rig.layer.vended[1].present(at: 2)
+        #expect(displayed.frames.isEmpty)
+        // An older completion afterwards drops nothing more.
+        rig.submitter.complete(SubmissionID(value: 3))
+        #expect(rig.loop.framesAwaitingPresentation == 4)
+        rig.layer.vended[2].present(at: 3)
+        #expect(displayed.frames.map(\.presentedTime) == [3])
+    }
+
+    @Test func `E-BENCH-3 a failed frame and frames in flight at invalidate are not waited for`() throws {
+        let (rig, displayed) = Self.rig()
+        rig.link.fire()
+        rig.link.fire()
+        // A command buffer that failed: its frame's report is not awaited; the other frame's is.
+        rig.submitter.complete(SubmissionID(value: 0), .failed(.other(code: 5)))
+        #expect(rig.loop.framesAwaitingPresentation == 1)
+        rig.layer.vended[0].present(at: 1)
+        #expect(displayed.frames.isEmpty && rig.loop.stats.presentsDropped == 0)
+        // A completed frame stays awaited.
+        rig.submitter.complete(SubmissionID(value: 1))
+        rig.layer.vended[1].present(at: 2)
+        #expect(displayed.frames.map(\.presentedTime) == [2])
+        // Frames in flight when the loop is invalidated: dropped, and reports after it change nothing.
+        rig.link.fire()
+        rig.link.fire()
+        #expect(rig.loop.framesAwaitingPresentation == 2)
+        rig.loop.invalidate()
+        #expect(rig.loop.framesAwaitingPresentation == 0)
+        let stats = rig.loop.stats
+        rig.layer.vended[2].present(at: 3)
+        rig.layer.vended[3].present(at: 0)
+        #expect(rig.loop.stats == stats && displayed.frames.count == 1)
+    }
+
+    /// A real drawable whose presented handlers the test sees: registered by the submitter, run by the test.
+    @MainActor
+    final class ObservedDrawable: MetalBackedDrawable {
+        let wrapped: MetalDrawable
+        private(set) var handlers: [@Sendable (Double) -> Void] = []
+
+        init(_ wrapped: MetalDrawable) {
+            self.wrapped = wrapped
+        }
+
+        var drawable: CAMetalDrawable { wrapped.drawable }
+        var pixelWidth: Int { wrapped.pixelWidth }
+        var pixelHeight: Int { wrapped.pixelHeight }
+
+        func addPresentedHandler(_ handler: @escaping @Sendable (Double) -> Void) {
+            handlers.append(handler)
+            wrapped.addPresentedHandler(handler)
+        }
+    }
+
+    @Test(.requiresGPU) func `E-BENCH-3 the Metal submitter registers one presented handler per frame it presents`() async throws {
+        let device = try #require(HarnessGPU.current.device)
+        let (layer, surface) = try LoopGPUTests.surface()
+        layer.drawableSize = CGSize(width: 8, height: 8)
+        let warmup = try await MetalBackend.warm(device: device, restrictions: .none)
+        let submitter = try MetalFrameSubmitter(backend: MetalBackend(device: device, warmup: warmup), options: RenderOptions())
+        // A frame refused before any GPU work registers nothing.
+        let refused = ObservedDrawable(try #require(surface.nextDrawable() as? MetalDrawable))
+        #expect(throws: EngineError.missingTexture("absent")) {
+            try submitter.submit(FrameDescription(quads: [Quad(x: 0, y: 0, width: 1, height: 1, texture: "absent")]),
+                                 to: refused, presentAfter: nil)
+        }
+        #expect(refused.handlers.isEmpty)
+        let observed = ObservedDrawable(try #require(surface.nextDrawable() as? MetalDrawable))
+        let id = try submitter.submit(HarnessScene.bars.frame(.zero), to: observed, presentAfter: nil)
+        #expect(observed.handlers.count == 1)
+        // The handler it registered reports that frame's id with the display's time, on the main actor.
+        let handler = try #require(observed.handlers.first)
+        let reported = await withCheckedContinuation { (continuation: CheckedContinuation<(SubmissionID, Double), Never>) in
+            // Only the test's call: should Metal also report the drawable, the continuation is resumed once.
+            submitter.onPresentation = { id, time in
+                guard time == 42.5 else { return }
+                submitter.onPresentation = nil
+                continuation.resume(returning: (id, time))
+            }
+            DispatchQueue.global().async { handler(42.5) }
+        }
+        #expect(reported.0 == id && reported.1 == 42.5)
+        submitter.waitUntilScheduled(id)
     }
 
     @Test(.requiresGPU) func `E-BENCH-3 the Metal submitter reports a presentation on the main actor`() async throws {

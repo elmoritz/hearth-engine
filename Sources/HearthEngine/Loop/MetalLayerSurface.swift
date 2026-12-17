@@ -29,9 +29,16 @@ final class MetalLayerSurface: DrawableLayer {
     }
 }
 
+/// A drawable backed by a `CAMetalDrawable`: what `MetalFrameSubmitter` renders into and presents. The submitter
+/// registers the presented handler through `addPresentedHandler`, so a test can wrap a real drawable and see it.
+@MainActor
+protocol MetalBackedDrawable: FrameDrawable {
+    var drawable: CAMetalDrawable { get }
+}
+
 /// A `CAMetalDrawable` as the loop sees it.
 @MainActor
-final class MetalDrawable: FrameDrawable {
+final class MetalDrawable: MetalBackedDrawable {
     let drawable: CAMetalDrawable
 
     init(_ drawable: CAMetalDrawable) {
@@ -42,6 +49,6 @@ final class MetalDrawable: FrameDrawable {
     var pixelHeight: Int { drawable.texture.height }
 
     func addPresentedHandler(_ handler: @escaping @Sendable (Double) -> Void) {
-        drawable.addPresentedHandler { shown in handler(shown.presentedTime) }  // cov:allow - Metal calls it when the drawable leaves the display; a test's layer is on no display
+        drawable.addPresentedHandler { shown in handler(shown.presentedTime) }  // cov:allow - the closure runs when Metal reports the presented drawable, on a layer that is on a display; no test layer is
     }
 }

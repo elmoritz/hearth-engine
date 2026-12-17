@@ -296,8 +296,11 @@ public final class FrameLoop {
     private var lastSubmission: SubmissionID?
     /// The activation each frame in flight was submitted in (`LifecycleGate.activation`).
     private var submittedIn: [SubmissionID: Int] = [:]
-    /// The engine time of each submitted frame whose presentation the display has not reported yet.
+    /// The engine time of each submitted frame whose presentation the display has not reported yet, and may still:
+    /// bounded by `forgetPresentations(before:)`, so a drawable that never reports leaks nothing.
     private var awaitingPresentation: [SubmissionID: EngineTime] = [:]
+    /// Ids below it are no longer awaited: every entry under it has been dropped.
+    private var presentationFloor = 0
     /// The last refusal reported, so a frame refused on every tick is logged once.
     private var lastRefusal: EngineError?
     /// The sort cycles of the last frame submitted, so a cycle that lasts is reported once (E-SORT-8).
@@ -410,7 +413,13 @@ public final class FrameLoop {
         systemConditions?.invalidate()
         memoryWarnings?.invalidate()
         textures.leaveUploads(forGood: true)
+        // Frames still in flight are not waited for: a report that comes after this is ignored.
+        awaitingPresentation.removeAll()
     }
+
+    /// The number of submitted frames whose presentation report is still awaited (HE-162): at most
+    /// `2 * maximumInFlight + 1` while completions come.
+    var framesAwaitingPresentation: Int { awaitingPresentation.count }
 
     /// A memory warning: purge the textures at `level` and tell the host, in any lifecycle state. No frame is
     /// requested: frames in flight keep their pinned pages until they complete (D20), and the next frame the host
@@ -535,7 +544,10 @@ public final class FrameLoop {
     private func completed(_ id: SubmissionID, _ outcome: CommandBufferOutcome) {
         inFlight = Swift.max(0, inFlight - 1)
         let activation = submittedIn.removeValue(forKey: id)
+        forgetPresentations(before: id.value - FrameLoop.maximumInFlight)
         guard case .failed(let failure) = outcome else { return }
+        // A frame whose command buffer failed is not waited for on the glass.
+        awaitingPresentation[id] = nil
         emit(.commandBufferFailed(failure))
         switch failure {
         case .notPermitted, .accessRevoked:
@@ -546,8 +558,21 @@ public final class FrameLoop {
         }
     }
 
+    /// Stops waiting for the presentation of every frame with an id below `floor` (HE-162). Called with the id of
+    /// each completed frame less `maximumInFlight`: a frame more than that many submissions older than one that
+    /// completed has had its drawable replaced on the glass long since (the layer has `maximumInFlight` drawables,
+    /// and each newer frame needed one), so a report still missing for it is one the display will not send, as for
+    /// a layer on no display. Allocation-free: the floor only rises, and each id is dropped once.
+    private func forgetPresentations(before floor: Int) {
+        while presentationFloor < floor {
+            awaitingPresentation[SubmissionID(value: presentationFloor)] = nil
+            presentationFloor += 1
+        }
+    }
+
     /// The display reported a submitted frame's drawable (HE-162): counted, and handed to `onDisplayed` with the
-    /// frame's engine time. An id the loop does not wait for (reported before, or never submitted) is ignored.
+    /// frame's engine time. An id the loop does not wait for (reported before, never submitted, or dropped by
+    /// `forgetPresentations(before:)`, a failed completion or `invalidate()`) is ignored.
     func displayed(_ id: SubmissionID, _ presentedTime: Double) {
         guard let time = awaitingPresentation.removeValue(forKey: id) else { return }
         let frame = DisplayedFrame(time: time, presentedTime: presentedTime)
