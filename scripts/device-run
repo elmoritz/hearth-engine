@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""The device runner on a TestingBot real iPad (HE-158, HE-176, HE-180; E-BENCH-5..8). Started by the owner or the
-supervisor, never by the gate: it reaches the network and reads credentials.
+"""The device runner on a TestingBot real iPad (HE-158, HE-176, HE-180, HE-181; E-BENCH-5..8). Started by the owner
+or the supervisor, never by the gate: it reaches the network and reads credentials.
 
-  scripts/device-run run [--rehearsal] [--team TEAMID] [--runs DIR] [--derived-data DIR]
+  scripts/device-run run [--rehearsal] [--video] [--team TEAMID] [--runs DIR] [--derived-data DIR]
                          [--poll-seconds S] [--polls N]
   scripts/device-run extract LOG [LOG ...] [--out FILE]
   scripts/device-run pick DEVICES.json [--rehearsal]
@@ -14,11 +14,15 @@ run      Reads the credentials and the runner's OS floor (the highest IPHONEOS_D
          iOS version is at least that floor, compared as dotted numbers; builds Apps/DeviceRunner and its UI test
          for the device (`xcodebuild build-for-testing`, Release, generic iOS; unsigned for TestingBot to
          re-sign, or with --team signed by that development team), uploads the app as DeviceRunner.ipa and then
-         the UI test runner as a zip to that app's project, starts the XCUITest on the picked iPad, polls each
+         the UI test runner as a zip to that app's project, starts the XCUITest on the picked iPad (asking
+         TestingBot not to record the screen, `tb:options` {"screenrecorder": false}, unless --video; a start
+         refused with that option is said so and not retried without it), polls each
          run until it ends (at the poll limit, or when TestingBot cancelled a run, it stops every run still
          going), reads each run's session logs as bytes (a gzip one decompressed, anything else kept as it came)
          and its JUnit report, and writes .build/device-runs/<UTC time>/device-run.json beside the sources it
-         read: log-<where>.txt per log and junit-<run id>.xml. The report is taken from the logs when they hold
+         read: log-<where>.txt per log and junit-<run id>.xml, and video.txt, which says, as the output does,
+         `video: recorded` (with a line naming where) when an answer of a run or its session names a video (A9),
+         else `video: none`. The report is taken from the logs when they hold
          exactly one, else from the carrier test's failure in the JUnit report. The measuring test's verdict
          is read from the JUnit report apart from the carrier; when the report holds no measuring test, a run
          whose answer says the app did not install, or JUnit reports holding no test case, end saying that no
@@ -51,7 +55,10 @@ Not checked here; each is read in one place:
      POST /app-automate/xcuitest/<id>/tests, multipart `file` a zip whose root is the runner bundle.
      Assumed: the second answer is not documented, so any 2xx is taken
   A4 documented: POST /app-automate/xcuitest/<id>/run, a JSON body {"capabilities": [{deviceName, platformName,
-     realDevice}]}. Assumed: its answer is not documented, so any 2xx is taken, and the runs come from polling
+     realDevice}]}. Assumed: its answer is not documented, so any 2xx is taken, and the runs come from polling.
+     Assumed (HE-181): the capability's `tb:options` {"screenrecorder": false}, documented for TestingBot's Appium
+     and Selenium sessions (support/app-automate/appium/options, support/other/test-options; screenrecorder is a
+     boolean, default true), is read by the XCUITest start too; its XCUITest guide documents no video switch
   A5 documented: TestingBot re-signs an uploaded app and runner for its real devices
   A6 documented: GET /app-automate/xcuitest/<id> answers `completed`, `success`, `runs`; GET .../<id>/<run_id>
      answers `status` (WAITING, READY, DONE, FAILED, CANCELLED) and `success`, and once allocated `test`;
@@ -70,11 +77,16 @@ Not checked here; each is read in one place:
      depth, holding no URL) naming `install` with `fail`, `error`, `unable`, `could not`, `couldn't`, `cannot`,
      `can't`, or `not` before `install` (`not installed`, `not be installed`); its words are said, cut at 200
      characters. Read only when the JUnit report holds no measuring test: a guess never outranks the JUnit
+  A9 assumed (HE-181): an answer of a run or its session that names a recording names it under a key with
+     `video` in its name (any case, any depth) holding something (a non-empty string, true, a number not 0, or a
+     list or object holding one of those), or as an http(s) URL naming `video` or a video file (.mp4, .mov, .webm,
+     .m4v, .flv). Said by where it is, never by its URL. Not read as evidence of anything but the recording
 
 Exit codes: 0 the report came back, is written and the measuring test passed; 1 refused by this script
 (arguments, credentials, team id, a project file naming no deployment target, no iPad offered on the OS floor,
 the build or no xcodebuild, a log without exactly one report for `extract`, a saved device list for `pick` that
-is not one); 2 TestingBot or the network: no curl, a call that failed or an answer not as documented, a run
+is not one); 2 TestingBot or the network: no curl, a call that failed (a refused start naming the screen recorder
+option when it carried it) or an answer not as documented, a run
 TestingBot cancelled or the poll limit (each after the stops), a JUnit report without the measuring test (said
 as no test ran when a run says it did not install or the report holds no test case) or with it failed, no
 report in either source or a report holding a credential, and an error nobody foresaw.
@@ -426,13 +438,23 @@ def pick(devices, rehearsal, minimum):
     raise Refusal(1, "TestingBot offers no available real iPad %s: %s. %s" % (on, counts, named))
 
 
-def capabilities(device):
-    """The one capability object of the start (A4): the device's exact name from the list, and no version."""
-    return {"deviceName": device["name"], "platformName": "iOS", "realDevice": True}
+# HE-181: TestingBot records the screen unless told not to, and the recording loads the device being measured.
+NO_VIDEO = {"screenrecorder": False}
+NO_VIDEO_REFUSED = ("; the start asked TestingBot not to record the screen (tb:options.screenrecorder false) and is not "
+                    "retried without it: scripts/device-run run --video starts with the recording")
 
 
-def start_body(device):
-    return json.dumps({"capabilities": [capabilities(device)]}, separators=(",", ":"))
+def capabilities(device, video=False):
+    """The one capability object of the start (A4): the device's exact name from the list, and no version; unless
+    `video`, the option that asks TestingBot not to record the screen."""
+    capability = {"deviceName": device["name"], "platformName": "iOS", "realDevice": True}
+    if not video:
+        capability["tb:options"] = dict(NO_VIDEO)
+    return capability
+
+
+def start_body(device, video=False):
+    return json.dumps({"capabilities": [capabilities(device, video)]}, separators=(",", ":"))
 
 
 def device_line(device, floor):
@@ -543,7 +565,9 @@ def http(credentials, step, method, url, files=(), body=None):
 HTTP = http
 
 
-def answer(credentials, step, method, url, files=(), body=None, decode=True):
+def answer(credentials, step, method, url, files=(), body=None, decode=True, refused=""):
+    """The answer of one call: its JSON, or its bytes when not `decode`. A status not 2xx is Refusal(2) naming the
+    step, TestingBot's error or message, and then `refused`."""
     status, data = HTTP(credentials, step, method, url, files, body)
     if not 200 <= status < 300:
         said = ""
@@ -553,7 +577,7 @@ def answer(credentials, step, method, url, files=(), body=None, decode=True):
             said = ": " + str(named)[:200] if named else ""
         except (ValueError, UnicodeDecodeError):
             pass
-        raise Refusal(2, "%s: TestingBot answered %d%s" % (step, status, said))
+        raise Refusal(2, "%s: TestingBot answered %d%s%s" % (step, status, said, refused))
     if not decode:
         return data
     try:
@@ -684,13 +708,15 @@ def log_names(wheres):
 
 
 def sources(credentials, base, runs):
-    """The logs of each run's session and each run's JUnit report: ([(where, bytes)], [(run id, xml)], cases)."""
-    logs, junits, cases = [], [], []
+    """The logs of each run's session, each run's JUnit report and each session's answer: ([(where, bytes)],
+    [(run id, xml)], cases, [(session id, answer)])."""
+    logs, junits, cases, sessions = [], [], [], []
     for rid, value in runs:
         step = "run %s" % rid
         session = session_of(step, value)
         if session is not None:
             named = answer(credentials, "session", "GET", "%s/tests/%s" % (API, session))
+            sessions.append((session, named))
             for where, url in log_urls(named, "run-%s" % rid):
                 data, broken = log_bytes(answer(credentials, "log %s" % where, "GET", url, decode=False))
                 if broken:
@@ -706,7 +732,7 @@ def sources(credentials, base, runs):
         except NoReport as fault:
             raise Refusal(2, "%s: %s" % (step, fault))
         junits.append((rid, xml))
-    return logs, junits, cases
+    return logs, junits, cases, sessions
 
 
 def log_urls(value, path="", under_log=False):
@@ -757,6 +783,60 @@ def not_installed(runs):
             if INSTALL.search(said) and FAULT.search(said) and "://" not in said:
                 return rid, " ".join(said.split())[:200]
     return None
+
+
+# The recording (A9) ------------------------------------------------------------------------------------------
+
+VIDEO_FILE = re.compile(r"\.(?:mp4|mov|webm|m4v|flv)(?:[?#]|$)", re.I)
+
+
+def holds(value):
+    """Whether a value under a video key holds something: a non-empty string, true, a number not 0, or a list or
+    object holding one of those. Null, false, 0, "", [], {} and {"url": null} hold nothing."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, dict):
+        return any(holds(v) for v in value.values())
+    if isinstance(value, list):
+        return any(holds(v) for v in value)
+    return False
+
+
+def is_video_url(text):
+    return bool(re.match(r"https?://", text, re.I)) and ("video" in text.lower() or bool(VIDEO_FILE.search(text)))
+
+
+def videos(value, path=""):
+    """Where an answer names a video (A9), in its order: each key with `video` in its name holding something, and
+    each http(s) URL naming `video` or a video file, at any depth. Only where, never the URL."""
+    found = []
+    if isinstance(value, dict):
+        for key in value:
+            here = "%s.%s" % (path, key) if path else str(key)
+            if "video" in str(key).lower() and holds(value[key]):
+                found.append(here)
+            else:
+                found += videos(value[key], here)
+    elif isinstance(value, list):
+        for i, item in enumerate(value):
+            found += videos(item, "%s[%d]" % (path, i))
+    elif isinstance(value, str) and is_video_url(value):
+        found.append(path)
+    return found
+
+
+def video_lines(runs, sessions):
+    """What the answers of the runs and their sessions say of a recording: `video: recorded` and where, each where
+    on one line with its whitespace as one space; or `video: none`."""
+    named = (["run %s at %s" % (rid, " ".join(where.split())) for rid, value in runs for where in videos(value)]
+             + ["session %s at %s" % (sid, " ".join(where.split())) for sid, value in sessions for where in videos(value)])
+    if not named:
+        return ["video: none"]
+    return ["video: recorded", "video named by: " + ", ".join(named)]
 
 
 # The run -----------------------------------------------------------------------------------------------------
@@ -811,10 +891,13 @@ def run(options, sleep=time.sleep):
         raise Refusal(2, "upload app: TestingBot's answer names no id")
     base = "%s/app-automate/xcuitest/%s" % (API, project)
     answer(credentials, "upload runner", "POST", base + "/tests", files=[("file", runner)], decode=False)
-    answer(credentials, "start", "POST", base + "/run", body=start_body(device), decode=False)
+    # Without --video the start carries the option, and a start refused with it stops here: a run that recorded is
+    # never passed off as one that did not.
+    answer(credentials, "start", "POST", base + "/run", body=start_body(device, options.video), decode=False,
+           refused="" if options.video else NO_VIDEO_REFUSED)
     say("started on TestingBot; polling every %g s, %d times at most" % (options.poll_seconds, options.polls))
     runs = poll(credentials, base, options, sleep)
-    logs, junits, cases = sources(credentials, base, runs)
+    logs, junits, cases, sessions = sources(credentials, base, runs)
     folder = stamp_folder(options.runs)
     # Each log goes to its own file, its bytes as they came (decompressed) with the credentials masked; the report
     # is taken from the sources as they came, so that a mask never changes its bytes, and one that holds a
@@ -827,7 +910,12 @@ def run(options, sleep=time.sleep):
     for rid, xml in junits:
         write(os.path.join(folder, "junit-%s.xml" % rid), xml)
         saved.append("junit-%s.xml" % rid)
+    # What the answers say of a recording, whatever the verdict below: a counted run says whether it was recorded.
+    video = video_lines(runs, sessions)
+    write(os.path.join(folder, "video.txt"), "\n".join(video) + "\n")
     say("written: %s" % shown(folder))
+    for line in video:
+        say(line)
     # The logs win when they hold exactly one report; else the carrier test's failure in the JUnit report.
     report, source, why = None, None, []
     if logs:
@@ -875,6 +963,7 @@ def run(options, sleep=time.sleep):
 
 class Options:
     rehearsal = False
+    video = False
     team = None
     runs = os.path.join(ROOT, ".build", "device-runs")
     derived_data = os.path.join(ROOT, ".build", "device-run-build")
@@ -888,7 +977,7 @@ def parse(arguments):
     if not arguments or arguments[0] not in ("run", "extract", "pick"):
         raise Refusal(1, "usage: scripts/device-run run|extract|pick ... (see the script's header)")
     command, rest, options, positional = arguments[0], list(arguments[1:]), Options(), []
-    allowed = {"run": ("--rehearsal", "--team", "--runs", "--derived-data", "--poll-seconds", "--polls"),
+    allowed = {"run": ("--rehearsal", "--video", "--team", "--runs", "--derived-data", "--poll-seconds", "--polls"),
                "extract": ("--out",), "pick": ("--rehearsal",)}[command]
     while rest:
         word = rest.pop(0)
@@ -897,8 +986,8 @@ def parse(arguments):
             continue
         if word not in allowed:
             raise Refusal(1, "%s takes no %s" % (command, word))
-        if word == "--rehearsal":
-            options.rehearsal = True
+        if word in ("--rehearsal", "--video"):
+            setattr(options, word[2:], True)
             continue
         if not rest:
             raise Refusal(1, "%s needs a value" % word)
@@ -1087,6 +1176,20 @@ def self_test():
         return said == ["step: TestingBot answered 500: busy", "step: TestingBot answered 500: no",
                         "step: TestingBot answered 500", "step: TestingBot answered 500", "step: TestingBot answered 500"]
 
+    def refused_start():
+        global HTTP
+        HTTP = lambda *arguments: (400, b'{"error": "unknown option"}')
+        said = [refuses(answer, ("k", "s"), "start", "POST", API + "/x", (), "{}", False, NO_VIDEO_REFUSED),
+                refuses(answer, ("k", "s"), "start", "POST", API + "/x", (), "{}", False)]
+        HTTP = lambda *arguments: (204, b"")
+        taken = answer(("k", "s"), "start", "POST", API + "/x", (), "{}", False, NO_VIDEO_REFUSED)
+        HTTP = no_network
+        return taken == b"" and said == [
+            "start: TestingBot answered 400: unknown option; the start asked TestingBot not to record the screen "
+            "(tb:options.screenrecorder false) and is not retried without it: scripts/device-run run --video starts "
+            "with the recording",
+            "start: TestingBot answered 400: unknown option"]
+
     carrier = "%s %s %s" % (BEGIN, base64.b64encode(report).decode(), END)
     other_carrier = "%s %s %s" % (BEGIN, base64.b64encode(report.replace(b'"checks": []', b'"checks": [1]')).decode(), END)
 
@@ -1242,8 +1345,31 @@ def self_test():
          session_of("r", {"test": {"sessionId": "ab_1"}}) == "ab_1" and session_of("r", {"test": {"session_id": 12}}) == "12"
          and session_of("r", {}) is None and session_of("r", {"test": "ab"}) is None and session_of("r", {"test": {}}) is None
          and refuses(session_of, "r", {"test": {"sessionId": "a/b"}}) == "r: a session id that is no id"),
-        ("the start names the device by its exact name, iOS, a real device, and no version",
-         start_body(describe(devices[1])) == '{"capabilities":[{"deviceName":"iPad (9th generation)","platformName":"iOS","realDevice":true}]}'),
+        ("the start names the device by its exact name, iOS, a real device, and no version, and asks for no screen "
+         "recording unless --video",
+         start_body(describe(devices[1])) == '{"capabilities":[{"deviceName":"iPad (9th generation)","platformName":"iOS",'
+                                              '"realDevice":true,"tb:options":{"screenrecorder":false}}]}'
+         and start_body(describe(devices[1]), True) == '{"capabilities":[{"deviceName":"iPad (9th generation)",'
+                                                       '"platformName":"iOS","realDevice":true}]}'
+         and capabilities(describe(devices[1]))["tb:options"] is not capabilities(describe(devices[1]))["tb:options"]),
+        ("a refused start names the screen recorder option it carried, and a refused call without it does not",
+         refused_start()),
+        ("a video is named by a key with video in its name holding something or by a URL naming one, by where only",
+         videos({"video": "https://a/v.mp4", "logs": {"device": "https://a/d.log"}, "test": {"videoUrl": "pending"},
+                 "assets": ["https://a/b/clip.WEBM?s=1", "https://a/video/7", "https://a/x.mp4.txt", "http://a/r.mov#t"],
+                 "Recorded_VIDEOS": [0, "x"]})
+         == ["video", "test.videoUrl", "assets[0]", "assets[1]", "assets[3]", "Recorded_VIDEOS"]
+         and videos({"video": None, "videoUrl": "", "videos": [], "video_count": 0, "video_file": {"url": None},
+                     "recordVideo": False, "screenrecorder": False, "v": " ", "w": "ftp://a/v.mp4", "n": 1.5}) == []
+         and videos({"video": {"url": None, "id": 3}}) == ["video"]
+         and videos([{"video": 0.5}]) == ["[0].video"]
+         and [holds(v) for v in (True, False, 1, 0, -2, 0.0, "a", " \n", [], [None], {"a": [0, "b"]}, None)]
+         == [True, False, True, False, True, False, True, False, False, False, True, False]),
+        ("the answers say video: recorded naming each where on one line, or video: none",
+         video_lines([("7", {"status": "DONE"}), ("8", {"test": {"video": True}})], [("ab", {"a b\nvideo": "x"})])
+         == ["video: recorded", "video named by: run 8 at test.video, session ab at a b video"]
+         and video_lines([("7", {"status": "DONE", "video": None})], []) == ["video: none"]
+         and video_lines([], []) == ["video: none"]),
         ("a carried report under any prefix and among other lines comes back byte for byte (1000 seeded logs)",
          carried_round_trips()),
         ("a carried line that is not base64 or no report is refused, and the same report in both forms is one",
@@ -1285,6 +1411,11 @@ def self_test():
          and refuses(parse, ["run", "--polls", "0"]) is not None and refuses(parse, ["run", "--poll-seconds", "nan"]) is not None
          and refuses(parse, ["pick"]) is not None and refuses(parse, ["run", "--team"]) == "--team needs a value"
          and parse(["pick", "d.json", "--rehearsal"])[2].rehearsal is True),
+        ("--video is run's alone and asks for the recording; without it there is none",
+         parse(["run", "--video"])[2].video is True and parse(["run"])[2].video is False
+         and parse(["run", "--rehearsal", "--video"])[2].rehearsal is True
+         and refuses(parse, ["pick", "d.json", "--video"]) == "pick takes no --video"
+         and refuses(parse, ["extract", "l.txt", "--video"]) == "extract takes no --video"),
         ("the self-test called no network", calls == []),
     ]
     failed = [name for name, ok in checks if not ok]

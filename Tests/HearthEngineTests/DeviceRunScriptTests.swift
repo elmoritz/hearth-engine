@@ -16,7 +16,12 @@ import Testing
     static let api = "https://api.testingbot.com/v1"
     static let project = api + "/app-automate/xcuitest/4242"
     static let logURL = "https://storage.example.invalid/runs/7/device.log?token=signed0123"
-    static let start = "{\"capabilities\":[{\"deviceName\":\"iPad (9th generation)\",\"platformName\":\"iOS\",\"realDevice\":true}]}"
+    // HE-181: the start asks TestingBot not to record the screen unless `--video`.
+    static let start = "{\"capabilities\":[{\"deviceName\":\"iPad (9th generation)\",\"platformName\":\"iOS\",\"realDevice\":true,"
+        + "\"tb:options\":{\"screenrecorder\":false}}]}"
+    static let startWithVideo = "{\"capabilities\":[{\"deviceName\":\"iPad (9th generation)\",\"platformName\":\"iOS\",\"realDevice\":true}]}"
+    static let videoClause = "; the start asked TestingBot not to record the screen (tb:options.screenrecorder false) and is not "
+        + "retried without it: scripts/device-run run --video starts with the recording"
 
     // The iOS versions are on the runner's deployment target, 26.4 (HE-180), or above it: 26.10 is above 26.4.
     static let devices = """
@@ -160,16 +165,22 @@ import Testing
         #expect(folders.count == 1)
         let folder = try #require(folders.first)
         #expect(folder.lastPathComponent.range(of: #"^\d{8}T\d{6}Z$"#, options: .regularExpression) != nil)
-        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == ["device-run.json", "junit-77.xml", Self.logFile])
+        #expect(
+            try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted()
+                == ["device-run.json", "junit-77.xml", Self.logFile, "video.txt"])
         #expect(try Data(contentsOf: folder.appendingPathComponent("device-run.json")) == report.encoded())
         #expect(try String(contentsOf: folder.appendingPathComponent(Self.logFile), encoding: .utf8) == log)
         #expect(try String(contentsOf: folder.appendingPathComponent("junit-77.xml"), encoding: .utf8) == Self.junit(carrying: report))
+        // HE-181: no answer of the run or its session names a video.
+        #expect(try String(contentsOf: folder.appendingPathComponent("video.txt"), encoding: .utf8) == "video: none\n")
         // What it says: the device, the files, the source, the report's device, evidence and every check, the time.
         let lines = result.output.split(separator: "\n").map(String.init)
         #expect(lines.first == Self.floorLine)
         #expect(lines.contains("built: DeviceRunner.ipa and DeviceRunnerUITests-Runner.zip"))
         #expect(lines.contains { $0.hasPrefix("written: /") && $0.hasSuffix("/runs/" + folder.lastPathComponent) })
         #expect(lines.contains("report from: the session's logs (log-*.txt)"))
+        #expect(lines.contains("video: none"))
+        #expect(!lines.contains { $0.hasPrefix("video named by") })
         #expect(lines.contains("report: iPad12,1, Apple A13 GPU, Version 27.0 (Build 24A1)"))
         #expect(lines.contains("evidence: true"))
         #expect(lines.contains("D-WAVE-1 CPU per frame, p99: 1.5 ms, limit 2 (D-GPU-1): within"))
@@ -196,6 +207,111 @@ import Testing
         #expect(try standIn.calls().filter { $0.tool == "curl" }.map(\.url) == answers.map(\.url))
         let folder = try #require(try standIn.runFolders().first)
         #expect(try Data(contentsOf: folder.appendingPathComponent("device-run.json")) == report.encoded())
+    }
+
+    @Test func `E-BENCH-7 with --video the start asks for no option and a session naming a video says video recorded`() throws {
+        let standIn = try DeviceRunStandIn("video")
+        defer { standIn.remove() }
+        let report = Self.report()
+        let video = "https://storage.example.invalid/runs/7/video.mp4?token=signed0123"
+        var answers = Self.answers(log: Self.deviceLog(report))
+        answers[8] = .init(
+            "GET", Self.api + "/tests/ab_12-c", 200,
+            "{\"session_id\": \"ab_12-c\", \"video\": \"\(video)\", \"logs\": {\"device\": \"\(Self.logURL)\"}}")
+        try standIn.credentials(Self.key + ":" + Self.secret)
+        try standIn.answer(answers)
+
+        let result = try standIn.run(["run", "--video"])
+
+        #expect(result.code == 0, "\(result.output)\(result.error)")
+        let curls = try standIn.calls().filter { $0.tool == "curl" }
+        try #require(curls.map(\.url) == answers.map(\.url))
+        #expect(curls[3].body == Self.startWithVideo)
+        let lines = result.output.split(separator: "\n").map(String.init)
+        #expect(lines.contains("video: recorded"))
+        #expect(lines.contains("video named by: session ab_12-c at video"))
+        let folder = try #require(try standIn.runFolders().first)
+        #expect(
+            try String(contentsOf: folder.appendingPathComponent("video.txt"), encoding: .utf8)
+                == "video: recorded\nvideo named by: session ab_12-c at video\n")
+        // No URL from an answer is printed or written.
+        #expect(!(result.output + result.error).contains("video.mp4"))
+        for file in try standIn.writtenFiles() {
+            #expect(try Data(contentsOf: file).range(of: Data("video.mp4".utf8)) == nil, "\(file.lastPathComponent)")
+        }
+    }
+
+    @Test func `E-BENCH-7 a refused start names the screen recorder option and is not retried`() throws {
+        let standIn = try DeviceRunStandIn("start-refused-option")
+        defer { standIn.remove() }
+        let good = Self.answers(log: "")
+        let answers = Array(good[0...2]) + [.init("POST", Self.project + "/run", 400, "{\"error\": \"unknown capability tb:options\"}")]
+        try standIn.credentials(Self.key + ":" + Self.secret)
+        try standIn.answer(answers)
+
+        let result = try standIn.run(["run"])
+
+        #expect(result.code == 2)
+        #expect(result.error == "device-run: start: TestingBot answered 400: unknown capability tb:options" + Self.videoClause + "\n")
+        // One start, with the option, and nothing after it.
+        let curls = try standIn.calls().filter { $0.tool == "curl" }
+        #expect(curls.map(\.url) == answers.map(\.url))
+        #expect(curls.filter { $0.url == Self.project + "/run" }.map(\.body) == [Self.start])
+        #expect(try standIn.runFolders().isEmpty)
+    }
+
+    @Test func `E-BENCH-7 a refused start with --video names no option`() throws {
+        let standIn = try DeviceRunStandIn("start-refused-video")
+        defer { standIn.remove() }
+        let good = Self.answers(log: "")
+        let answers = Array(good[0...2]) + [.init("POST", Self.project + "/run", 400, "{\"error\": \"no device\"}")]
+        try standIn.credentials(Self.key + ":" + Self.secret)
+        try standIn.answer(answers)
+
+        let result = try standIn.run(["run", "--video"])
+
+        #expect(result.code == 2)
+        #expect(result.error == "device-run: start: TestingBot answered 400: no device\n")
+        #expect(try standIn.calls().filter { $0.tool == "curl" }.last?.body == Self.startWithVideo)
+    }
+
+    /// The run's and the session's answers of a run, and what the script says of a video for them (HE-181).
+    static let videoCases: [(name: String, run: String, session: String, said: [String])] = [
+        ("a video key in the run's answer", "\"test\": {\"sessionId\": \"ab_12-c\", \"video_url\": \"pending\"}", "",
+         ["video: recorded", "video named by: run 77 at test.video_url"]),
+        ("a video file under another key", "\"test\": {\"sessionId\": \"ab_12-c\"}", ", \"assets\": [\"https://cdn.example.invalid/r/7.MOV?x=1\"]",
+         ["video: recorded", "video named by: session ab_12-c at assets[0]"]),
+        ("a video key in both", "\"test\": {\"sessionId\": \"ab_12-c\"}, \"videos\": [\"x\"]", ", \"recordVideo\": true",
+         ["video: recorded", "video named by: run 77 at videos, session ab_12-c at recordVideo"]),
+        ("video keys that hold nothing", "\"test\": {\"sessionId\": \"ab_12-c\", \"video\": null}, \"videoUrl\": \"\"",
+         ", \"video\": false, \"video_count\": 0, \"videos\": {}, \"video_file\": {\"url\": null}, \"recordVideo\": []",
+         ["video: none"]),
+        ("a log URL that names no video", "\"test\": {\"sessionId\": \"ab_12-c\"}", ", \"screenrecorder\": false, \"thumb\": \"https://a.invalid/t.png\"",
+         ["video: none"]),
+    ]
+
+    @Test(arguments: DeviceRunScriptTests.videoCases.indices)
+    func `E-BENCH-7 what names a video in a run's or a session's answer`(index: Int) throws {
+        let item = Self.videoCases[index]
+        let standIn = try DeviceRunStandIn("video-\(index)")
+        defer { standIn.remove() }
+        var answers = Self.answers(log: Self.deviceLog(Self.report()))
+        answers[7] = .init("GET", Self.project + "/77", 200, "{\"status\": \"FAILED\", \"success\": false, \(item.run)}")
+        answers[8] = .init(
+            "GET", Self.api + "/tests/ab_12-c", 200, "{\"logs\": {\"device\": \"\(Self.logURL)\"}\(item.session)}")
+        try standIn.credentials(Self.key + ":" + Self.secret)
+        try standIn.answer(answers)
+
+        let result = try standIn.run(["run"])
+
+        #expect(result.code == 0, "\(item.name): \(result.output)\(result.error)")
+        let lines = result.output.split(separator: "\n").map(String.init)
+        #expect(lines.filter { $0.hasPrefix("video") } == item.said, "\(item.name)")
+        let folder = try #require(try standIn.runFolders().first)
+        #expect(
+            try String(contentsOf: folder.appendingPathComponent("video.txt"), encoding: .utf8)
+                == item.said.joined(separator: "\n") + "\n", "\(item.name)")
+        #expect(!result.output.contains("https://"), "\(item.name)")
     }
 
     @Test func `E-BENCH-7 a passing measuring test wins over install failure words in the run's answer`() throws {
@@ -232,7 +348,8 @@ import Testing
         #expect(result.code == 0, "\(result.error)")
         #expect(
             result.output == Self.floorLine + "\n"
-                + "capabilities: {\"deviceName\": \"iPad (9th generation)\", \"platformName\": \"iOS\", \"realDevice\": true}\n")
+                + "capabilities: {\"deviceName\": \"iPad (9th generation)\", \"platformName\": \"iOS\", \"realDevice\": true, "
+                + "\"tb:options\": {\"screenrecorder\": false}}\n")
         #expect(try standIn.calls().isEmpty)
     }
 
@@ -338,7 +455,9 @@ import Testing
     /// The answers of a run that fails at one step, the step's line, and the files written (none: no folder).
     static let failures: [(name: String, answers: [DeviceRunStandIn.Answer], said: String, written: [String])] = {
         let good = answers(log: deviceLog(report()))
-        let sources = ["junit-77.xml", logFile]
+        // HE-181: a folder, once made, holds what the answers said of a video whatever the verdict after it.
+        let sources = ["junit-77.xml", logFile, "video.txt"]
+        let withReport = ["device-run.json", "junit-77.xml", logFile, "video.txt"]
         let noTests = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites tests=\"0\" failures=\"0\"></testsuites>\n"
         let notInstalled = "{\"status\": \"FAILED\", \"success\": false, \"error\": \"Failed to install\\n the app on the device\", "
             + "\"test\": {\"sessionId\": \"ab_12-c\"}}"
@@ -359,7 +478,7 @@ import Testing
              Array(good[0...1]) + [.init("POST", project + "/tests", 404, "{\"message\": \"No such API call available.\"}")],
              "device-run: upload runner: TestingBot answered 404: No such API call available.\n", []),
             ("the start refused", Array(good[0...2]) + [.init("POST", project + "/run", 422, "not json")],
-             "device-run: start: TestingBot answered 422\n", []),
+             "device-run: start: TestingBot answered 422" + videoClause + "\n", []),
             ("a project that is no object", Array(good[0...3]) + [projectAnswer("[]")],
              "device-run: status: TestingBot's answer is not an object\n", []),
             ("runs that are no list", Array(good[0...3]) + [projectAnswer("{\"runs\": {\"id\": 77}}")],
@@ -390,18 +509,18 @@ import Testing
                 + "junit: no failure in the JUnit report carries a report\n", sources),
             ("the measuring test failed", Array(good[0...9]) + [junitAnswer(junit(carrying: report(), failure: "the run did not end within 900 s"))],
              "device-run: junit: the measuring test testTheRunReachesItsEnd failed: the run did not end within 900 s (a report came back)\n",
-             ["device-run.json", "junit-77.xml", logFile]),
+             withReport),
             ("the measuring test failed with an empty message: its text is said",
              Array(good[0...9]) + [junitAnswer(junit(carrying: report(), failure: ""))],
              "device-run: junit: the measuring test testTheRunReachesItsEnd failed: RunnerUITests.swift:22: (a report came back)\n",
-             ["device-run.json", "junit-77.xml", logFile]),
+             withReport),
             // HE-180: the second rehearsal's end, a JUnit report of tests="0", is no test ran and not no measuring test.
             ("a JUnit report with no test case",
              Array(good[0...8]) + [.init("GET", logURL, 200, "nothing\n"), junitAnswer(noTests)],
              "device-run: junit: no test ran: the JUnit report holds no test case; saved: \(logFile), junit-77.xml\n", sources),
             ("a JUnit report with no test case and no session log",
              Array(good[0...6]) + [run("{\"status\": \"FAILED\"}"), junitAnswer(noTests)],
-             "device-run: junit: no test ran: the JUnit report holds no test case; saved: junit-77.xml\n", ["junit-77.xml"]),
+             "device-run: junit: no test ran: the JUnit report holds no test case; saved: junit-77.xml\n", ["junit-77.xml", "video.txt"]),
             ("a run that says the app did not install and a JUnit report without the measuring test",
              Array(good[0...6]) + [run(notInstalled), good[8], .init("GET", logURL, 200, "nothing\n"),
                                    junitAnswer(junit(carrying: nil, measured: false))],
@@ -416,7 +535,7 @@ import Testing
              "device-run: junit: the measuring test testTheRunReachesItsEnd failed: HEARTH-DEVICE-RUN-FAULT\n", sources),
             ("no measuring test", Array(good[0...9]) + [junitAnswer(junit(carrying: report(), measured: false))],
              "device-run: junit: no test case is the measuring test testTheRunReachesItsEnd\n",
-             ["device-run.json", "junit-77.xml", logFile]),
+             withReport),
             ("a report that holds the secret", Array(good[0...8]) + [.init("GET", logURL, 200, deviceLog(holdingSecret)), good[10]],
              "device-run: report: it holds the key or the secret, so it is not written\n", sources),
             ("a device list that is no list", [.init("GET", api + "/devices", 200, "{\"devices\": []}")],
@@ -449,6 +568,8 @@ import Testing
                 let text = try String(contentsOf: folder.appendingPathComponent(file), encoding: .utf8)
                 #expect(!text.contains(Self.secret) && !text.contains(Self.key), "\(failure.name): \(file)")
             }
+            #expect(
+                try String(contentsOf: folder.appendingPathComponent("video.txt"), encoding: .utf8) == "video: none\n", "\(failure.name)")
         }
         #expect(!(result.output + result.error).contains(Self.secret) && !(result.output + result.error).contains(Self.key))
     }
@@ -550,7 +671,9 @@ import Testing
         #expect(result.code == 0, "\(result.error)")
         #expect(try standIn.calls().filter { $0.tool == "curl" }.map(\.url) == answers.map(\.url))
         let folder = try #require(try standIn.runFolders().first)
-        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == ["device-run.json", "junit-77.xml"])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == ["device-run.json", "junit-77.xml", "video.txt"])
+        // No session: the runs' answers alone are read, and they name no video.
+        #expect(result.output.contains("video: none\n"))
         #expect(try Data(contentsOf: folder.appendingPathComponent("device-run.json")) == report.encoded())
         #expect(result.output.contains("report from: the carrier test's failure (junit-*.xml)\n"))
     }
@@ -630,9 +753,12 @@ import Testing
         #expect(try standIn.calls().filter { $0.tool == "curl" }.map(\.url) == answers.map(\.url))
         let folder = try #require(try standIn.runFolders().first)
         #expect(try standIn.runFolders().count == 1)
-        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == ["device-run.json", "junit-77.xml", Self.logFile])
+        #expect(
+            try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted()
+                == ["device-run.json", "junit-77.xml", Self.logFile, "video.txt"])
         #expect(try Data(contentsOf: folder.appendingPathComponent("device-run.json")) == report.encoded())
         #expect(result.output.contains("report from: the carrier test's failure (junit-*.xml)\n"))
+        #expect(result.output.contains("video: none\n"))
         // A failed run prints no summary of its report: the report is the file's.
         #expect(!result.output.contains("report:") && !result.output.contains("evidence:"))
     }
@@ -686,7 +812,9 @@ import Testing
         #expect(result.error == "device-run: unexpected AttributeError: 'str' object has no attribute 'get'\n")
         #expect(try standIn.calls().filter { $0.tool == "curl" }.map(\.url) == answers.map(\.url))
         let folder = try #require(try standIn.runFolders().first)
-        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == ["device-run.json", "junit-77.xml", Self.logFile])
+        #expect(
+            try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted()
+                == ["device-run.json", "junit-77.xml", Self.logFile, "video.txt"])
         #expect(try Data(contentsOf: folder.appendingPathComponent("device-run.json")) == Data((body + "\n").utf8))
         let said = result.output + result.error
         #expect(!said.contains(Self.key) && !said.contains(Self.secret))
@@ -768,7 +896,9 @@ import Testing
         let folder = try #require(try standIn.runFolders().first)
         #expect(
             try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted()
-                == ["device-run.json", "junit-77.xml", Self.logFile, "log-run-77.logs.more_0_.txt"])
+                == ["device-run.json", "junit-77.xml", Self.logFile, "log-run-77.logs.more_0_.txt", "video.txt"])
+        // The session's `video` is a video, not a log: said as recorded, its URL fetched by nobody.
+        #expect(result.output.contains("video: recorded\nvideo named by: session xy-9 at video\n"))
         #expect(try String(contentsOf: folder.appendingPathComponent(Self.logFile), encoding: .utf8) == log)
         #expect(
             try String(contentsOf: folder.appendingPathComponent("log-run-77.logs.more_0_.txt"), encoding: .utf8)
@@ -893,7 +1023,9 @@ import Testing
         let folder = try #require(try standIn.runFolders().first)
         #expect(try Data(contentsOf: folder.appendingPathComponent("device-run.json")) == report.encoded())
         let start = try standIn.calls().filter { $0.tool == "curl" }[3]
-        #expect(start.body == "{\"capabilities\":[{\"deviceName\":\"iPad Pro 12.9\",\"platformName\":\"iOS\",\"realDevice\":true}]}")
+        #expect(
+            start.body == "{\"capabilities\":[{\"deviceName\":\"iPad Pro 12.9\",\"platformName\":\"iOS\",\"realDevice\":true,"
+                + "\"tb:options\":{\"screenrecorder\":false}}]}")
     }
 
     @Test func `E-BENCH-7 the script's self-test passes with its properties and calls nothing`() throws {
@@ -907,8 +1039,8 @@ import Testing
         #expect(result.code == 0, "\(result.output)")
         #expect(!result.output.contains("FAIL"))
         #expect(counts.count == 2 && counts.first == counts.last)
-        // 39 checks as built (HE-180), the seeded properties among them.
-        #expect((counts.first ?? 0) >= 39)
+        // 43 checks as built (HE-181), the seeded properties among them.
+        #expect((counts.first ?? 0) >= 43)
         #expect(try standIn.calls().isEmpty)
         let script = try Repo.read("scripts/device-run")
         for property in [

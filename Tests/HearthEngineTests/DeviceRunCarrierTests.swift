@@ -104,7 +104,8 @@ import Testing
         #expect(result.code == 2, "\(item.name): \(result.output)")
         #expect(result.error == "device-run: no report: logs: the runs name no session log; \(item.said)\n", "\(item.name)")
         let folder = try #require(try standIn.runFolders().first)
-        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == ["junit-77.xml"], "\(item.name)")
+        // HE-181: beside the JUnit report, what the answers said of a recording.
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == ["junit-77.xml", "video.txt"], "\(item.name)")
     }
 
     @Test(arguments: [
