@@ -126,9 +126,9 @@ runner as a zip to that app's project, starts the XCUITest with a JSON body, pol
 every run still going at the poll limit or when TestingBot cancelled one, then reads each run's session logs as
 bytes (a gzip one decompressed) and JUnit report and writes the report,
 from the logs when they hold exactly one and else from the carrier test's failure, with both sources (one
-`log-<where>.txt` per log), under `.build/device-runs/<UTC time>/`; a run that says it did not install, or JUnit
-reports holding no test case, end as no test ran, naming the files saved; else the measuring test's verdict is
-read from the JUnit report apart from the carrier. Its one network seam is one `curl`
+`log-<where>.txt` per log), under `.build/device-runs/<UTC time>/`; the measuring test's verdict is read from the
+JUnit report apart from the carrier, and only when it holds no measuring test do a run that says it did not
+install, or JUnit reports holding no test case, end as no test ran, naming the files saved. Its one network seam is one `curl`
 process per call, with the credentials on its stdin and only for the API's host; every line it prints and every
 file it writes has them masked. Whether a report is evidence stays the report's (`evidence`, E-BENCH-4).
 

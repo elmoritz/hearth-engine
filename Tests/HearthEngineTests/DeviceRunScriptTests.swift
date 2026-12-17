@@ -198,6 +198,30 @@ import Testing
         #expect(try Data(contentsOf: folder.appendingPathComponent("device-run.json")) == report.encoded())
     }
 
+    @Test func `E-BENCH-7 a passing measuring test wins over install failure words in the run's answer`() throws {
+        // A retried install: the first failure is still named in the answer, and the measuring test ran and passed.
+        let standIn = try DeviceRunStandIn("install-retried")
+        defer { standIn.remove() }
+        let report = Self.report()
+        var answers = Self.answers(log: Self.deviceLog(report))
+        answers[7] = .init(
+            "GET", Self.project + "/77", 200,
+            "{\"status\": \"FAILED\", \"success\": false, \"error\": \"Failed to install the app, retrying\", \"test\": {\"sessionId\": \"ab_12-c\"}}")
+        try standIn.credentials(Self.key + ":" + Self.secret)
+        try standIn.answer(answers)
+
+        let result = try standIn.run(["run"])
+
+        #expect(result.code == 0, "\(result.output)\(result.error)")
+        #expect(result.error == "")
+        let lines = result.output.split(separator: "\n").map(String.init)
+        #expect(lines.contains("report from: the session's logs (log-*.txt)"))
+        #expect(lines.contains("evidence: true"))
+        #expect(lines.filter { $0.hasPrefix("D-WAVE-") }.count == report.checks.count)
+        let folder = try #require(try standIn.runFolders().first)
+        #expect(try Data(contentsOf: folder.appendingPathComponent("device-run.json")) == report.encoded())
+    }
+
     @Test func `E-BENCH-7 the pick takes an available real floor iPad of the highest version`() throws {
         let standIn = try DeviceRunStandIn("pick")
         defer { standIn.remove() }
@@ -265,9 +289,12 @@ import Testing
     @Test func `E-BENCH-7 the OS floor is the project file's deployment target`() throws {
         let standIn = try DeviceRunStandIn("floor-read")
         defer { standIn.remove() }
-        let targets = try Self.targets()
-        let target = try #require(targets.first)
-        #expect(!targets.isEmpty && targets.allSatisfy { $0 == target })
+        // Of several configurations the highest, as dotted numbers: a device must install every one.
+        func numbers(_ version: String) -> [Int] {
+            let parts = version.split(separator: ".").compactMap { Int($0) }
+            return parts + Array(repeating: 0, count: max(0, 4 - parts.count))
+        }
+        let target = try #require(try Self.targets().max { numbers($0).lexicographicallyPrecedes(numbers($1)) })
         // A floor iPad on exactly the target is picked; one on iOS 15.0 is not, and the refusal names the target.
         let at = try standIn.file("at.json", "[{\"name\": \"iPad (9th generation)\", \"version\": \"\(target)\", \"model_number\": \"iPad12,1\"}]")
         let below = try standIn.file("below.json", "[{\"name\": \"iPad (9th generation)\", \"version\": \"15.0\", \"model_number\": \"iPad12,1\"}]")
@@ -375,8 +402,13 @@ import Testing
             ("a JUnit report with no test case and no session log",
              Array(good[0...6]) + [run("{\"status\": \"FAILED\"}"), junitAnswer(noTests)],
              "device-run: junit: no test ran: the JUnit report holds no test case; saved: junit-77.xml\n", ["junit-77.xml"]),
-            ("a run that says the app did not install, whatever its JUnit report",
-             Array(good[0...6]) + [run(notInstalled), good[8], .init("GET", logURL, 200, "nothing\n"), junitAnswer(junit(carrying: nil))],
+            ("a run that says the app did not install and a JUnit report without the measuring test",
+             Array(good[0...6]) + [run(notInstalled), good[8], .init("GET", logURL, 200, "nothing\n"),
+                                   junitAnswer(junit(carrying: nil, measured: false))],
+             "device-run: run 77: TestingBot says the app did not install: Failed to install the app on the device; no test ran; "
+                + "saved: \(logFile), junit-77.xml\n", sources),
+            ("a run that says the app did not install and a JUnit report with no test case",
+             Array(good[0...6]) + [run(notInstalled), good[8], .init("GET", logURL, 200, "nothing\n"), junitAnswer(noTests)],
              "device-run: run 77: TestingBot says the app did not install: Failed to install the app on the device; no test ran; "
                 + "saved: \(logFile), junit-77.xml\n", sources),
             ("the measuring test failed without a report",
@@ -802,12 +834,21 @@ import Testing
         defer { standIn.remove() }
         let report = Self.report()
         let file = standIn.url.appendingPathComponent("device.log.gz")
-        try Gzip.member(Data(Self.deviceLog(report).utf8)).write(to: file)
+        let raw = standIn.url.appendingPathComponent("device.log.raw")
+        // A member every 7 bytes: each marker and tagged line is cut by a gzip header, so read without decompressing
+        // the file holds no marker and no report; its plain copy, given to extract as not gzip, shows that.
+        let gzip = Gzip.members(Data(Self.deviceLog(report).utf8), every: 7)
+        try gzip.write(to: file)
+        try (Data("plain\n".utf8) + gzip).write(to: raw)
+        #expect(!String(decoding: gzip, as: UTF8.self).contains("HEARTH-DEVICE-RUN-BEGIN"))
 
         let result = try standIn.run(["extract", file.path])
+        let unread = try standIn.run(["extract", raw.path])
 
         #expect(result.code == 0, "\(result.error)")
         #expect(Data(result.output.utf8) == report.encoded())
+        #expect(unread.code == 1)
+        #expect(unread.error == "device-run: no report: no log holds the begin marker HEARTH-DEVICE-RUN-BEGIN\n")
     }
 
     @Test func `E-BENCH-7 a busy floor iPad a simulator and an iPad Pro 12.9 are not picked`() throws {
@@ -866,8 +907,8 @@ import Testing
         #expect(result.code == 0, "\(result.output)")
         #expect(!result.output.contains("FAIL"))
         #expect(counts.count == 2 && counts.first == counts.last)
-        // 38 checks as built (HE-180), the seeded properties among them.
-        #expect((counts.first ?? 0) >= 38)
+        // 39 checks as built (HE-180), the seeded properties among them.
+        #expect((counts.first ?? 0) >= 39)
         #expect(try standIn.calls().isEmpty)
         let script = try Repo.read("scripts/device-run")
         for property in [
@@ -1328,6 +1369,13 @@ enum Gzip {
         } while start < bytes.count
         out.append(contentsOf: little(crc32(bytes), 4) + little(UInt32(truncatingIfNeeded: bytes.count), 4))
         return out
+    }
+
+    /// `data` as one member per `every` bytes, one after the other: a gzip file of several members (RFC 1952 2.2).
+    static func members(_ data: Data, every: Int) -> Data {
+        stride(from: 0, to: data.count, by: every).reduce(into: Data()) { out, start in
+            out += member(data.subdata(in: (data.startIndex + start)..<(data.startIndex + min(start + every, data.count))))
+        }
     }
 
     static func little(_ value: UInt32, _ count: Int) -> [UInt8] {

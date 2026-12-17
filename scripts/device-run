@@ -19,10 +19,10 @@ run      Reads the credentials and the runner's OS floor (the highest IPHONEOS_D
          going), reads each run's session logs as bytes (a gzip one decompressed, anything else kept as it came)
          and its JUnit report, and writes .build/device-runs/<UTC time>/device-run.json beside the sources it
          read: log-<where>.txt per log and junit-<run id>.xml. The report is taken from the logs when they hold
-         exactly one, else from the carrier test's failure in the JUnit report. A run whose answer says the app
-         did not install, or JUnit reports holding no test case, end saying that no test ran and naming the
-         files saved; otherwise the measuring test's verdict is read from the JUnit report apart from the
-         carrier. Without an iPad (9th generation) on the OS floor it stops before the build, naming each one
+         exactly one, else from the carrier test's failure in the JUnit report. The measuring test's verdict
+         is read from the JUnit report apart from the carrier; when the report holds no measuring test, a run
+         whose answer says the app did not install, or JUnit reports holding no test case, end saying that no
+         test ran and naming the files saved. Without an iPad (9th generation) on the OS floor it stops before the build, naming each one
          offered and the best rehearsal candidate with model, iOS version and availability; --rehearsal then
          runs on another real iPad on the OS floor, whose report says `evidence: false`. Whether a report is
          evidence is the report's own `evidence` (docs/schema/device-run.md), never this script's.
@@ -67,15 +67,16 @@ Not checked here; each is read in one place:
      TestingBot documents either: a line cut short is refused as not base64 or not a version 3 report)
      Seen on 2026-12-17 (the second rehearsal, HE-180): the session logs come gzip-compressed
   A8 assumed: a run that could not install the app or its runner says so in its answer, a string value (at any
-     depth, holding no URL) naming `install` with `fail`, `error`, `unable`, `could not`, `cannot` or `not`; its
-     words are said, cut at 200 characters
+     depth, holding no URL) naming `install` with `fail`, `error`, `unable`, `could not`, `couldn't`, `cannot`,
+     `can't`, or `not` before `install` (`not installed`, `not be installed`); its words are said, cut at 200
+     characters. Read only when the JUnit report holds no measuring test: a guess never outranks the JUnit
 
 Exit codes: 0 the report came back, is written and the measuring test passed; 1 refused by this script
 (arguments, credentials, team id, a project file naming no deployment target, no iPad offered on the OS floor,
 the build or no xcodebuild, a log without exactly one report for `extract`, a saved device list for `pick` that
 is not one); 2 TestingBot or the network: no curl, a call that failed or an answer not as documented, a run
-TestingBot cancelled or the poll limit (each after the stops), a run that says it did not install or JUnit
-reports holding no test case (no test ran), a JUnit report without the measuring test or with it failed, no
+TestingBot cancelled or the poll limit (each after the stops), a JUnit report without the measuring test (said
+as no test ran when a run says it did not install or the report holds no test case) or with it failed, no
 report in either source or a report holding a credential, and an error nobody foresaw.
 """
 import base64
@@ -733,7 +734,8 @@ def log_urls(value, path="", under_log=False):
 
 
 INSTALL = re.compile(r"install", re.I)
-FAULT = re.compile(r"fail|error|unable|could not|couldn't|cannot|can't|\bnot\b", re.I)
+# `not` counts only as "not installed" or "not be installed": "Install log not available" says no fault (HE-180).
+FAULT = re.compile(r"fail|error|unable|could not|couldn't|cannot|can't|\bnot\s+(?:be\s+)?install", re.I)
 
 
 def strings(value):
@@ -846,15 +848,16 @@ def run(options, sleep=time.sleep):
         with open(os.path.join(folder, "device-run.json"), "wb") as f:
             f.write(report)
         say("report from: %s" % source)
-    # A run that installed nothing ran no test: said so, with what was saved to read why, before the verdict.
-    failed = not_installed(runs)
-    if failed is not None:
-        raise Refusal(2, "run %s: TestingBot says the app did not install: %s; no test ran; saved: %s" % (
-            failed[0], failed[1], ", ".join(saved)))
-    if not cases:
-        raise Refusal(2, "junit: no test ran: the JUnit report holds no test case; saved: %s" % ", ".join(saved))
+    # The JUnit report's measuring test is the evidence of what ran. Only without it are the answers' words read: a
+    # run that installed nothing ran no test, said so with what was saved to read why.
     found = measured(cases)
     if found is None:
+        failed = not_installed(runs)
+        if failed is not None:
+            raise Refusal(2, "run %s: TestingBot says the app did not install: %s; no test ran; saved: %s" % (
+                failed[0], failed[1], ", ".join(saved)))
+        if not cases:
+            raise Refusal(2, "junit: no test ran: the JUnit report holds no test case; saved: %s" % ", ".join(saved))
         raise Refusal(2, "junit: no test case is the measuring test %s" % MEASURING)
     if found[1]:
         message = " ".join((found[1][0][0] or found[1][0][1]).split())[:200]
@@ -1046,7 +1049,7 @@ def self_test():
                     and target("MACOSX_DEPLOYMENT_TARGET = 14.0;") == "%s names no IPHONEOS_DEPLOYMENT_TARGET" % path
                     and refuses(deployment_target, path + ".absent")
                     == "cannot read %s.absent for the runner's deployment target" % path
-                    and deployment_target(os.path.join(ROOT, PROJECT, "project.pbxproj")) == "26.4")
+                    and bool(re.fullmatch(r"\d+(\.\d+)*", deployment_target(os.path.join(ROOT, PROJECT, "project.pbxproj")))))
 
     def masks_bytes():
         for _ in range(1000):
@@ -1178,7 +1181,9 @@ def self_test():
              "17.4, available, below the floor), iPad 9th Gen (model not named, iOS 17.4, available, below the floor), "
              "iPad (9th generation) (iPad12,1, iOS 16.6, available, below the floor); rehearsal candidate: iPad Pro "
              "12.9 (iPad13,8, iOS 18.0, available, below the floor)" % PROJECT)
-         and refuses(pick, [], True, "1").endswith("iPad (9th generation): none offered; rehearsal candidate: none")),
+         and refuses(pick, [], True, "1").endswith("iPad (9th generation): none offered; rehearsal candidate: none")
+         and "iPad (9th generation): iPad (9th generation) (iPad12,1, iOS ?, available, below the floor); rehearsal "
+         "candidate: none" in refuses(pick, [{"name": "iPad (9th generation)", "model_number": "iPad12,1"}], False, "26.4")),
         ("a gzip log is decompressed, several members too, anything else is kept, and a gzip that does not decompress "
          "is kept as it came and said",
          log_bytes(gzip.compress(b"a\xff") + gzip.compress(b"b")) == (b"a\xffb", False)
@@ -1200,6 +1205,14 @@ def self_test():
          and not_installed([("7", {"note": "app installed"}), ("8", {"log": "https://x/install-failed"}),
                             ("9", {"status": "FAILED", "n": 1})]) is None
          and not_installed([("7", {"m": "Installation " + "e" * 300 + " error"})])[1] == ("Installation " + "e" * 300)[:200]),
+        ("each fault word beside install is a failed install, and a not that is not before install is no fault",
+         [not_installed([("7", {"m": s})]) is not None for s in (
+             "install failed", "Install ERROR", "unable to install", "could not install", "couldn't install",
+             "cannot install", "can't install", "the app was not installed", "it could not be installed",
+             "app will not be installed")] == [True] * 10
+         and [not_installed([("7", {"m": s})]) for s in (
+             "Install log not available", "not available: install.log", "installed, but notes follow", "installing",
+             "knot install")] == [None] * 5),
         ("credentials are one line KEY:SECRET, and a refusal shows nothing of the file",
          parse_credentials("ab12:cd.-_\n") == ("ab12", "cd.-_")
          and all(refuses(parse_credentials, t) is not None and "zz" not in refuses(parse_credentials, t)
