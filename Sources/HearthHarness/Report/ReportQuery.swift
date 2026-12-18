@@ -1,8 +1,9 @@
 import Foundation
 import HearthEngine
 
-/// Queries on a report's intended half (E-RPT-7). Until hit shapes exist (#26) a drawable is where its draws'
-/// quads are: no slop, no shape.
+/// Queries on a report's intended half (E-RPT-7), in target pixels: a drawable is where its draws' quads are, no
+/// slop, no hit shape. What the consumer's hits answer is the engine's `Picking`, which `hearth-harness pick` asks
+/// beside these when the frame is at hand (HE-146); a report holds the hits but is no second picker.
 extension FrameReport {
     /// The drawable of this id, culled or not.
     public func entry(id: String) -> IntendedReport.Drawable? {
@@ -36,7 +37,9 @@ extension FrameReport {
 /// that say how many they left out. A texture name is cut at `nameLimit` scalars and marked.
 public struct ReportSummary: Sendable, Equatable {
     public static let format = "hearth.frame-report-summary"
-    public static let version = 1
+    /// Version 2 (report version 4, HE-146) adds the scene's camera, which the summary's scene spells as the
+    /// report's does, and the frame's layers with their counts.
+    public static let version = 2
     /// The catalogue's bound on the encoded summary.
     public static let byteLimit = 65_536
     public static let listLimit = 16
@@ -81,6 +84,9 @@ public struct ReportSummary: Sendable, Equatable {
     public var visible: Int?
     /// Culled drawables by reason, in `CulledReason.allCases` order.
     public var culled: [Int]
+    /// The frame's layers, ground and overlay, with what the engine walked and culled of each.
+    public var tileLayers: Capped<IntendedReport.LayerCulling>
+    public var overlayLayers: Capped<IntendedReport.LayerCulling>
     /// Drawables per band, unkeyed first, then by band.
     public var bands: Capped<Band>
     /// Textures by the draws that sample them, the most first, then by name.
@@ -105,6 +111,8 @@ public struct ReportSummary: Sendable, Equatable {
         batchCount = report.intended.batches.count
         visible = report.observed.map { $0.drawables.filter { $0.visiblePixels > 0 }.count }
         culled = IntendedReport.CulledReason.allCases.map { reason in all.filter { $0.culledReason == reason }.count }
+        tileLayers = Capped(report.intended.tileLayers)
+        overlayLayers = Capped(report.intended.overlayLayers)
         var perBand = [Int?: Int]()
         for drawable in all {
             perBand[drawable.order?.band, default: 0] += 1
@@ -155,6 +163,8 @@ public struct ReportSummary: Sendable, Equatable {
                 "batches": .int(batchCount), "visible": visible.map { .int($0) } ?? .null,
             ]),
             "culled": .object(Dictionary(uniqueKeysWithValues: zip(reasons, culled).map { ($0.rawValue, SceneJSON.int($1)) })),
+            "tileLayers": capped(tileLayers, FrameReportCodec.encode),
+            "overlayLayers": capped(overlayLayers, FrameReportCodec.encode),
             "bands": capped(bands) { .object(["band": $0.band.map { .int($0) } ?? .null, "drawables": .int($0.drawables)]) },
             "textures": capped(textures) {
                 .object(["name": .string($0.name), "truncated": .bool($0.truncated), "draws": .int($0.draws)])

@@ -613,7 +613,33 @@ import Testing
         #expect(summary.culled == [0, 0, 0] && summary.bands.omitted == 0)
         try ReportSchema.validate(summary.encoded(), as: .summary)
         #expect(ReportSummary(try ReportFixtures.observed(report)).visible == 0)
-        #expect(ReportSummary.format == "hearth.frame-report-summary" && ReportSummary.version == 1)
+        #expect(ReportSummary.format == "hearth.frame-report-summary" && ReportSummary.version == 2)
+        // Version 2 (HE-146): a frame without layers lists none, and a scene without a camera says so.
+        #expect(summary.tileLayers.listed.isEmpty && summary.overlayLayers.listed.isEmpty && summary.tileLayers.omitted == 0)
+        guard case .object(let root) = try SceneJSON.parse([UInt8](summary.encoded())), case .object(let scene)? = root["scene"] else {
+            Issue.record("the summary is not an object with a scene")
+            return
+        }
+        #expect(scene["camera"] == .null && root["version"] == .int(2))
+        #expect(root["tileLayers"] == .object(["listed": .array([]), "omitted": .int(0)]) && root["overlayLayers"] == root["tileLayers"])
+    }
+
+    @Test func `E-RPT-7 a summary caps its layer lists at 16`() throws {
+        var report = try Self.report([])
+        report.intended.tileLayers = (0..<17).map { IntendedReport.LayerCulling(tiles: $0 + 1, listed: $0) }
+        report.intended.overlayLayers = [IntendedReport.LayerCulling(tiles: 3, listed: 3)]
+        let summary = ReportSummary(report)
+        #expect(summary.tileLayers.listed.count == 16 && summary.tileLayers.omitted == 1 && summary.tileLayers.listed[15].tiles == 16)
+        #expect(summary.overlayLayers.listed == [IntendedReport.LayerCulling(tiles: 3, listed: 3)] && summary.overlayLayers.omitted == 0)
+        let bytes = summary.encoded()
+        try ReportSchema.validate(bytes, as: .summary)
+        guard case .object(let root) = try SceneJSON.parse([UInt8](bytes)), case .object(let layers)? = root["tileLayers"],
+            case .array(let listed)? = layers["listed"]
+        else {
+            Issue.record("the summary has no layer list")
+            return
+        }
+        #expect(listed.first == .object(["tiles": .int(1), "listed": .int(0), "culled": .int(1)]) && layers["omitted"] == .int(1))
     }
 
     /// 65,536 drawables on a 256x256 grid, 64 textures, 300 bands.
@@ -678,6 +704,10 @@ import Testing
                 report.observed?.drawables[index].id = "\(long)\(index)"
                 report.observed?.drawables[index].hidden = 0.5
             }
+            // Layer counts as long as they are written (HE-146): more layers than a list holds, the largest counts.
+            report.intended.tileLayers = (0..<Int.random(in: 0...40, using: &rng)).map { _ in IntendedReport.LayerCulling(tiles: .max, listed: 0) }
+            report.intended.overlayLayers = report.intended.tileLayers
+            report.scene.camera = try Camera(scale: 1e-300, translation: ViewPoint(x: -.greatestFiniteMagnitude, y: .pi), pixelsPerPoint: 3)
             let bytes = ReportSummary(report).encoded()
             largest = max(largest, bytes.count)
             #expect(bytes.count <= ReportSummary.byteLimit, "seed \(seed)")

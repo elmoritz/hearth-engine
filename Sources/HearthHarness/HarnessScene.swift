@@ -62,7 +62,7 @@ public struct HarnessScene: Sendable {
         for projection in CorpusProjection.allCases {
             scenes.append(try grid(projection))
         }
-        scenes += [try tilesFlat(), try tilesTerrace()]
+        scenes += [try tilesFlat(), try tilesTerrace(), try tilesFlatLayered()]
         return scenes
     }
 
@@ -113,6 +113,30 @@ public struct HarnessScene: Sendable {
     /// Sixteen pages are one bound set, so the ground is one opaque draw; the crossfade's target and the
     /// overlays are a second.
     public static func tilesFlat() throws(EngineError) -> HarnessScene {
+        let parts = try tilesFlatParts()
+        let ground = parts.ground
+        let intent = parts.regions + ground.indices.map { IntentStatement.visible("tile:\($0)") } + [.draws(atMost: 2)]
+        let fading = tilesFlatFading.j * tilesFlatSide + tilesFlatFading.i
+        let budget = Budget(draws: 3, textureBinds: 17, pipelineBinds: 3)
+        let lattice = parts.lattice
+        return HarnessScene(name: "tiles-flat", target: parts.target, textures: parts.textures, budget: budget, intent: intent) {
+            [ground] time in
+            var tiles = ground
+            tiles[fading].crossfade = tilesFlatCrossfade(at: time)
+            return FrameDescription(clearColor: tilesGround, projection: lattice, tiles: tiles)
+        }
+    }
+
+    /// The crossfade of `tiles-flat`'s fading tile at `time`.
+    static func tilesFlatCrossfade(at time: EngineTime) -> Tile.Crossfade {
+        Tile.Crossfade(to: .texture(TextureID(tilesFlatPage(tilesFlatFadeTo))), progress: tilesFlatProgress(at: time))
+    }
+
+    /// What `tiles-flat` and its layered twin share: the target, the projection, the pages, the 16 tiles with
+    /// their overlays and dim but no crossfade, row by row, and the statements on the overlays' colours.
+    static func tilesFlatParts() throws(EngineError) -> (
+        target: RenderTarget, lattice: GridProjection, textures: [CorpusEntry], ground: [Tile], regions: [IntentStatement]
+    ) {
         let kind = tilesProjection
         let side = tilesFlatSide
         let (origin, target) = tilesLayout(side: side)
@@ -122,7 +146,7 @@ public struct HarnessScene: Sendable {
             textures.append(CorpusEntry(name: tilesFlatPage(number), image: try SyntheticCorpus.numberedTile(number, projection: kind)))
         }
         var ground = [Tile]()
-        var intent = [IntentStatement]()
+        var regions = [IntentStatement]()
         for j in 0..<side {
             for i in 0..<side {
                 let at = LatticePoint(i: i, j: j)
@@ -137,19 +161,51 @@ public struct HarnessScene: Sendable {
                     // line, between its top corner and its digits.
                     let region = tilesFlatRegion(of: at)
                     let shown = tilesFlatOverlay.composited(over: SyntheticCorpus.muted[number % SyntheticCorpus.muted.count])
-                    intent.append(.regionColor(x: region.x, y: region.y, width: region.width, height: region.height, shown, tolerance: 1))
+                    regions.append(.regionColor(x: region.x, y: region.y, width: region.width, height: region.height, shown, tolerance: 1))
                 }
             }
         }
-        intent += ground.indices.map { IntentStatement.visible("tile:\($0)") }
-        intent.append(.draws(atMost: 2))
-        let fading = tilesFlatFading.j * side + tilesFlatFading.i
+        return (target, lattice, textures, ground, regions)
+    }
+
+    /// `tiles-flat` drawn through retained layers (HE-146): its fifteen still tiles as one tile layer, their
+    /// overlays as one overlay layer of the same colour (E-LAYER-8), and the tile in a crossfade, whose progress
+    /// follows the time, as the one loose tile. It renders the bytes of `tiles-flat` at every time (E-LAYER-1,
+    /// E-LAYER-8), so it has no reference of its own. Its report lists `layer:0:<i>,<j>`, `tile:0` and
+    /// `overlay:0:<i>,<j>` drawables.
+    ///
+    /// Both layers are made once, here: a snapshot is equal only to itself, and a scene is one function of its
+    /// time (E-HAR-2).
+    public static func tilesFlatLayered() throws(EngineError) -> HarnessScene {
+        let parts = try tilesFlatParts()
+        let side = tilesFlatSide
+        let bounds = GridBounds(i: 0...side - 1, j: 0...side - 1)
+        var still = parts.ground
+        let fading = still.remove(at: tilesFlatFading.j * side + tilesFlatFading.i)
+        let overlays = still.compactMap { tile in tile.overlay.map { Tile(at: tile.at, fill: $0) } }
+        let groundLayer = try TileLayer(bounds: bounds).edit(setting: still.map { tile in
+            var plain = tile
+            plain.overlay = nil
+            return plain
+        })
+        let overlayLayer = try TileLayer(bounds: bounds).edit(setting: overlays)
+        // An overlay tile covers its ground tile's whole outline, so that ground tile is behind it rather than
+        // visible; every other ground tile, the loose tile and each overlay tile is visible.
+        func name(_ list: String, _ at: LatticePoint) -> String { "\(list):0:\(at.i),\(at.j)" }
+        let shown = still.filter { $0.overlay == nil }.map { IntentStatement.visible(name("layer", $0.at)) }
+        let covered = overlays.flatMap { tile -> [IntentStatement] in
+            [.visible(name("overlay", tile.at)), .inFront(name("overlay", tile.at), of: name("layer", tile.at))]
+        }
+        let intent = parts.regions + shown + [.visible("tile:0")] + covered + [.draws(atMost: 2)]
         let budget = Budget(draws: 3, textureBinds: 17, pipelineBinds: 3)
-        return HarnessScene(name: "tiles-flat", target: target, textures: textures, budget: budget, intent: intent) { [ground] time in
-            var tiles = ground
-            tiles[fading].crossfade = Tile.Crossfade(
-                to: .texture(TextureID(tilesFlatPage(tilesFlatFadeTo))), progress: tilesFlatProgress(at: time))
-            return FrameDescription(clearColor: tilesGround, projection: lattice, tiles: tiles)
+        let lattice = parts.lattice
+        return HarnessScene(
+            name: "tiles-flat-layered", target: parts.target, textures: parts.textures, budget: budget, intent: intent
+        ) { time in
+            var loose = fading
+            loose.crossfade = tilesFlatCrossfade(at: time)
+            return FrameDescription(
+                clearColor: tilesGround, projection: lattice, tiles: [loose], tileLayers: [groundLayer], overlayLayers: [overlayLayer])
         }
     }
 

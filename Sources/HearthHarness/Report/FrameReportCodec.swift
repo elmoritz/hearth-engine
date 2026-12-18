@@ -76,11 +76,29 @@ enum FrameReportCodec {
                 "height": .int(scene.target.height),
             ]),
             "sha256": .string(scene.sha256),
+            // Since version 4 (HE-146), as the scene file writes it.
+            "camera": scene.camera.map(SceneSpelling.camera) ?? .null,
+        ])
+    }
+
+    /// A layer's counts: the tiles it holds, those listed and those culled.
+    static func encode(_ layer: IntendedReport.LayerCulling) -> SceneJSON {
+        .object(["tiles": .int(layer.tiles), "listed": .int(layer.listed), "culled": .int(layer.culled)])
+    }
+
+    /// A hit: the id as a decimal string and the shape as a scene file of version 11 spells them, and the mask's
+    /// size.
+    static func encode(_ hit: IntendedReport.Hit) -> SceneJSON {
+        .object([
+            "id": SceneSpelling.hitID(hit.id), "shape": SceneSpelling.hitShape(hit.shape),
+            "mask": hit.mask.map { .object(["width": .int($0.width), "height": .int($0.height)]) } ?? .null,
         ])
     }
 
     static func encode(_ intended: IntendedReport) -> SceneJSON {
         .object([
+            "tileLayers": .array(intended.tileLayers.map(encode)),
+            "overlayLayers": .array(intended.overlayLayers.map(encode)),
             "drawables": .array(intended.drawables.map(encode)),
             "batches": .array(intended.batches.map { batch in
                 .object([
@@ -121,6 +139,9 @@ enum FrameReportCodec {
             // A grid point since version 2 (HE-22), null without one; a sort box since version 3 (HE-24).
             "grid": drawable.grid.map(point) ?? .null,
             "sortBox": drawable.sortBox.map { .object(["max": point($0.max), "min": point($0.min)]) } ?? .null,
+            // The consumer's hit and the space since version 4 (HE-146).
+            "hit": drawable.hit.map(encode) ?? .null,
+            "space": .string(SceneSpelling.space(drawable.space)),
             "bounds": bounds,
             "culled": .bool(drawable.culled),
             "culledReason": drawable.culledReason.map { .string($0.rawValue) } ?? .null,
@@ -261,15 +282,19 @@ enum FrameReportCodec {
     // MARK: Reading
 
     /// The body of a report of `version`, one of `FrameReport.supportedVersions`. The versions share their shape:
-    /// version 1 holds no grid point and every order key a depth.
+    /// version 1 holds no grid point and every order key a depth; version 3 and earlier have no `camera`, `hit`,
+    /// `space`, `tileLayers` or `overlayLayers` key, no layer tile and no `live` source.
     static func decode(_ root: SceneValue, version: Int) throws(EngineError) -> FrameReport {
         let members = try root.members(exactly: ["format", "version", "scene", "intended", "observed"])
         let observedValue = try members.value("observed")
         return FrameReport(
-            scene: try decodeScene(try members.value("scene")),
+            scene: try decodeScene(try members.value("scene"), version: version),
             intended: try decodeIntended(try members.value("intended"), version: version),
             observed: observedValue.isNull ? nil : try decodeObserved(observedValue))
     }
+
+    /// What version 4 adds (HE-146).
+    private static let layered = 4
 
     /// `value` unless it is `null`.
     private static func optional(_ value: SceneValue) -> SceneValue? {
@@ -283,21 +308,53 @@ enum FrameReportCodec {
         try SceneSpelling.named(value, what) { $0.rawValue }
     }
 
-    private static func decodeScene(_ value: SceneValue) throws(EngineError) -> FrameReport.Scene {
-        let members = try value.members(exactly: ["name", "view", "source", "time", "target", "sha256"])
+    private static func decodeScene(_ value: SceneValue, version: Int) throws(EngineError) -> FrameReport.Scene {
+        var keys: Set<String> = ["name", "view", "source", "time", "target", "sha256"]
+        if version >= layered { keys.insert("camera") }
+        let members = try value.members(exactly: keys)
         let target = try members.value("target").members(exactly: ["format", "width", "height"])
+        let sourceValue = try members.value("source")
+        let source: FrameReport.Source = try named(sourceValue, "source")
+        guard source != .live || version >= layered else { throw sourceValue.failure("unknown source \"live\" in version \(version)") }
+        var camera: Camera?
+        if version >= layered, let filmed = optional(try members.value("camera")) {
+            camera = try SceneSpelling.camera(filmed)
+        }
         return FrameReport.Scene(
-            name: try members.value("name").string(), view: try members.value("view").string(),
-            source: try named(try members.value("source"), "source"),
+            name: try members.value("name").string(), view: try members.value("view").string(), source: source,
             time: try optional(try members.value("time"))?.double(),
             target: RenderTarget(
                 width: try target.value("width").int(), height: try target.value("height").int(),
                 format: try SceneSpelling.named(try target.value("format"), "pixel format", SceneSpelling.format)),
-            sha256: try members.value("sha256").string())
+            sha256: try members.value("sha256").string(), camera: camera)
+    }
+
+    /// A layer's counts: `tiles` from 0, `listed` from 0 to `tiles` and `culled` the difference, each held before
+    /// the next is computed from it.
+    private static func decodeLayer(counts value: SceneValue) throws(EngineError) -> IntendedReport.LayerCulling {
+        let members = try value.members(exactly: ["tiles", "listed", "culled"])
+        let tilesValue = try members.value("tiles"), listedValue = try members.value("listed")
+        let tiles = try tilesValue.int(), listed = try listedValue.int()
+        guard tiles >= 0 else { throw tilesValue.failure("\(tiles) is not a count") }
+        guard (0...tiles).contains(listed) else { throw listedValue.failure("\(listed) is outside 0...\(tiles), the layer's tiles") }
+        let culledValue = try members.value("culled")
+        guard try culledValue.int() == tiles - listed else { throw culledValue.failure("expected \(tiles - listed), tiles - listed") }
+        return IntendedReport.LayerCulling(tiles: tiles, listed: listed)
     }
 
     private static func decodeIntended(_ value: SceneValue, version: Int) throws(EngineError) -> IntendedReport {
-        let members = try value.members(exactly: ["drawables", "batches", "sceneDraws"])
+        var keys: Set<String> = ["drawables", "batches", "sceneDraws"]
+        if version >= layered { keys.formUnion(["tileLayers", "overlayLayers"]) }
+        let members = try value.members(exactly: keys)
+        var layers = (ground: [IntendedReport.LayerCulling](), overlays: [IntendedReport.LayerCulling]())
+        if version >= layered {
+            for counts in try members.value("tileLayers").elements() {
+                layers.ground.append(try decodeLayer(counts: counts))
+            }
+            for counts in try members.value("overlayLayers").elements() {
+                layers.overlays.append(try decodeLayer(counts: counts))
+            }
+        }
         var drawables = [IntendedReport.Drawable]()
         for drawable in try members.value("drawables").elements() {
             drawables.append(try decodeDrawable(drawable, version: version))
@@ -319,14 +376,52 @@ enum FrameReportCodec {
         }
         let sceneDraws = try members.value("sceneDraws")
         guard try sceneDraws.int() == batches.count else { throw sceneDraws.failure("expected \(batches.count), one per batch") }
-        return IntendedReport(drawables: drawables, batches: batches)
+        return IntendedReport(drawables: drawables, batches: batches, tileLayers: layers.ground, overlayLayers: layers.overlays)
+    }
+
+    /// A hit: an id in the scene file's one decimal spelling, a shape as it spells one, and a mask's size with
+    /// each side in `1...PixelImage.maximumDimension`.
+    private static func decodeHit(_ value: SceneValue) throws(EngineError) -> IntendedReport.Hit {
+        let members = try value.members(exactly: ["id", "shape", "mask"])
+        var mask: IntendedReport.Hit.MaskSize?
+        if let size = try optional(try members.value("mask"))?.members(exactly: ["width", "height"]) {
+            let sides = 1...PixelImage.maximumDimension
+            var found = [Int]()
+            for key in ["width", "height"] {
+                let side = try size.value(key)
+                let length = try side.int()
+                guard sides.contains(length) else { throw side.failure("\(length) is outside \(sides)") }
+                found.append(length)
+            }
+            mask = IntendedReport.Hit.MaskSize(width: found[0], height: found[1])
+        }
+        return IntendedReport.Hit(
+            id: try SceneSpelling.hitID(try members.value("id")), shape: try SceneSpelling.hitShape(try members.value("shape")),
+            mask: mask)
     }
 
     private static func decodeDrawable(_ value: SceneValue, version: Int) throws(EngineError) -> IntendedReport.Drawable {
-        let members = try value.members(exactly: [
+        var keys: Set<String> = [
             "id", "mapId", "order", "rect", "canvas", "mirrorAxis", "tint", "alpha", "mode", "grid", "sortBox", "bounds",
             "culled", "culledReason", "layers",
-        ])
+        ]
+        if version >= layered { keys.formUnion(["hit", "space"]) }
+        let members = try value.members(exactly: keys)
+        // A layer tile's id is version 4's, and is then of its one form.
+        let idValue = try members.value("id")
+        let id = try idValue.string()
+        if id.hasPrefix("layer:") || id.hasPrefix("overlay:") {
+            guard version >= layered else { throw idValue.failure("a layer tile's id is version \(layered)'s, not \(version)'s") }
+            guard ReportID(id)?.layerTile != nil else { throw idValue.failure("expected layer:<n>:<i>,<j> or overlay:<n>:<i>,<j>") }
+        }
+        var hit: IntendedReport.Hit?
+        var space = Sprite.Space.world
+        if version >= layered {
+            if let hitValue = optional(try members.value("hit")) {
+                hit = try decodeHit(hitValue)
+            }
+            space = try SceneSpelling.named(try members.value("space"), "space", SceneSpelling.space)
+        }
         // The grid point is version 2's, the sort box version 3's.
         let onGrid = version >= 2
         let gridValue = try members.value("grid")
@@ -374,12 +469,12 @@ enum FrameReportCodec {
             layers.append(try decodeLayer(layer))
         }
         return IntendedReport.Drawable(
-            id: try members.value("id").string(), mapId: try members.value("mapId").int(), order: order,
+            id: id, mapId: try members.value("mapId").int(), order: order,
             rect: try SceneSpelling.rect(try members.value("rect")), canvas: canvas,
             mirrorAxis: try optional(try members.value("mirrorAxis"))?.float(),
             tint: try SceneSpelling.color(try members.value("tint")), alpha: try members.value("alpha").float(),
             mode: try SceneSpelling.mode(try members.value("mode")), bounds: bounds, culledReason: culledReason, layers: layers,
-            grid: grid, sortBox: sortBox)
+            grid: grid, sortBox: sortBox, hit: hit, space: space)
     }
 
     private static func decodePoint(_ value: SceneValue) throws(EngineError) -> GridPoint {
@@ -531,16 +626,37 @@ enum FrameReportCodec {
     }
 
     /// The rules a report holds beyond its shape: the legend is complete (`mapId` is the place in draw order
-    /// plus 1 and every id is one drawable's), and an observed half has one entry per drawable, in order.
+    /// plus 1 and every id is one drawable's), every layer tile names a layer of the frame's lists and each
+    /// layer's `listed` is the number of its tiles listed (HE-146), and an observed half has one entry per
+    /// drawable, in order.
     static func check(_ report: FrameReport) throws(HarnessError) {
         var seen = Set<String>()
-        for (index, drawable) in report.intended.drawables.enumerated() {
+        let intended = report.intended
+        var listed = (ground: [Int](repeating: 0, count: intended.tileLayers.count), overlays: [Int](repeating: 0, count: intended.overlayLayers.count))
+        for (index, drawable) in intended.drawables.enumerated() {
             let path = "intended.drawables[\(index)]"
             guard drawable.mapId == index + 1 else {
                 throw .invalidReport(path: "\(path).mapId", reason: "expected \(index + 1), the place in draw order plus 1")
             }
             guard seen.insert(drawable.id).inserted else {
                 throw .invalidReport(path: "\(path).id", reason: "duplicate id \"\(drawable.id)\"")
+            }
+            guard let tile = ReportID(drawable.id)?.layerTile else { continue }
+            let count = tile.overlay ? listed.overlays.count : listed.ground.count
+            guard tile.layer < count else {
+                let list = tile.overlay ? "overlayLayers" : "tileLayers"
+                throw .invalidReport(path: "\(path).id", reason: "names layer \(tile.layer) of \(count) in \(list)")
+            }
+            if tile.overlay {
+                listed.overlays[tile.layer] += 1
+            } else {
+                listed.ground[tile.layer] += 1
+            }
+        }
+        for (list, counts, found) in [("tileLayers", intended.tileLayers, listed.ground), ("overlayLayers", intended.overlayLayers, listed.overlays)] {
+            for (place, (layer, tiles)) in zip(counts, found).enumerated() where layer.listed != tiles {
+                throw .invalidReport(
+                    path: "intended.\(list)[\(place)].listed", reason: "expected \(tiles), the drawables that name the layer")
             }
         }
         if let observed = report.observed {

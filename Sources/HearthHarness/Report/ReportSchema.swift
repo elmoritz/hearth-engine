@@ -1,8 +1,8 @@
 import Foundation
 import HearthEngine
 
-/// The published JSON Schema of the frame report (`frame-report-3.schema.json`, a resource of this target and
-/// the one copy; `docs/schema/frame-report.md` describes it; `frame-report-1.schema.json` and `-2` beside it are
+/// The published JSON Schema of the frame report (`frame-report-4.schema.json`, a resource of this target and
+/// the one copy; `docs/schema/frame-report.md` describes it; `frame-report-1.schema.json` to `-3` beside it are
 /// the versions before), and a validator for the part of JSON Schema it uses (E-RPT-1).
 ///
 /// The validator implements `type`, `enum`, `const`, `required`, `properties`, `additionalProperties: false`,

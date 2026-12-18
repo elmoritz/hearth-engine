@@ -437,7 +437,7 @@ import Testing
         #expect(empty.layers[0].outcome == .absent(.noArea) && last.grid == GridPoint(i: 1, j: 2, h: 1) && last.layers[0].outcome == .drawn(draw: 2, substitute: nil))
         // A bar's draw is said by its fill, whether the shader mixes it or not.
         #expect(list.draws[1].color == Self.fill && list.draws[2].color == Self.fill && list.draws[1].blend == .premultipliedOver)
-        let report = try IntendedReport(list, target: Self.target)
+        let report = IntendedReport(list, target: Self.target)
         #expect(report.drawables.map(\.id) == ["sprite:1", "sprite:0", "bar:0", "bar:1", "bar:2"])
         #expect(report.drawables[2].mapId == 3 && report.drawables[3].culledReason == .noArea && report.drawables[4].culledReason == nil)
     }

@@ -18,7 +18,8 @@ public struct HarnessResult: Sendable, Equatable {
 /// - `report`: the report of a scene, or of `--from REPORT`. Without a GPU it holds the intended half and
 ///   `observed: null`. `--probe x,y`, `--region x,y,w,h` and `--reference PNG` add to the observed half and need
 ///   a GPU; `--id`, `--at x,y`, `--in x,y,w,h` and `--summary` answer queries; `--out FILE` writes the report.
-/// - `pick`: the drawables under `--at x,y`, front first, and the id map's topmost where there is a map.
+/// - `pick`: the drawables under `--at x,y` (the frame's view space), front first, the id map's topmost where there
+///   is a map, and the engine's `Picking` answers (`hits`, `tile`) where the frame is at hand.
 /// - `probe`: a pixel (`--at`) or a region (`--region`) of `--image PNG`, or of a scene rendered now.
 /// - `diff`: `--actual PNG --reference PNG [--tier exact|near|flip --mean M --p99 P]`.
 /// - `verify`: `--from REPORT [--intended-only]`: the schema, the reader, the hashes of the files beside it,
@@ -226,11 +227,13 @@ public enum HarnessTool {
         }
     }
 
-    /// A frame as the tool holds it: its report and, where there was a device, its pixels and its id image.
+    /// A frame as the tool holds it: its report and, where there was a device, its pixels and its id image. A
+    /// frame described or drawn now has its plan's pick queries; one read from a report has none.
     struct Frame {
         var report: FrameReport
         var image: PixelImage?
         var idImage: PixelImage?
+        var picking: Picking?
     }
 
     /// Draws `loaded` where there is a device and describes it where there is none; `needsGPU` makes the lack of
@@ -244,10 +247,10 @@ public enum HarnessTool {
             guard !needsGPU else { throw .noGPU }
             let library = TextureLibrary.described()
             try await fill(library, loaded)
-            let intended = try HarnessError.engine { () throws(EngineError) in
-                try IntendedReport(try DrawList(frame: loaded.frame, target: target, textures: library), target: target)
+            let list = try HarnessError.engine { () throws(EngineError) in
+                try DrawList(frame: loaded.frame, target: target, textures: library)
             }
-            return Frame(report: FrameReport(scene: loaded.scene, intended: intended))
+            return Frame(report: FrameReport(scene: loaded.scene, intended: IntendedReport(list, target: target)), picking: list.picking)
         }
         let renderer: OffscreenRenderer
         if let warmed = device.renderer {
@@ -261,7 +264,7 @@ public enum HarnessTool {
         }
         try await fill(renderer.textures, loaded)
         let capture = try HarnessError.engine { () throws(EngineError) in try renderer.capture(loaded.frame, target: target) }
-        let intended = try HarnessError.engine { () throws(EngineError) in try IntendedReport(capture.drawList, target: target) }
+        let intended = IntendedReport(capture.drawList, target: target)
         var observed = try ObservedReport.measure(
             scene: loaded.scene, intended: intended, idImage: capture.idImage, image: capture.image, gpu: renderer.deviceName,
             counters: ObservedReport.Counters(capture.counters),
@@ -273,7 +276,7 @@ public enum HarnessTool {
         }
         return Frame(
             report: FrameReport(scene: loaded.scene, intended: intended, observed: observed), image: capture.image,
-            idImage: capture.idImage)
+            idImage: capture.idImage, picking: capture.drawList.picking)
     }
 
     /// The file stem a scene's files get: `--stem`, or the scene and its view.
@@ -486,11 +489,18 @@ public enum HarnessTool {
         return Outcome(outputs: outputs, result: result)
     }
 
+    /// `pick --at x,y`: the point is in the frame's view space, as `Picking` takes it (HE-146): view points under
+    /// a camera, target pixels without one. `entries` (every drawable whose draws hold the point, front first) and
+    /// `topmost` (the id map's) are read at the target pixel, `pixel`; `hits` and `tile` are the engine's
+    /// `Picking.hits(at:)` and `Picking.tile(at:)` for the frame described or drawn now, and `null` for a report
+    /// read with `--from`, which holds no `Picking`.
     static func pick(_ arguments: ToolArguments, _ gpu: Device) async throws(HarnessError) -> Outcome {
         guard let at = try arguments.numbers("at", count: 2) else { throw .usage("pick needs --at x,y") }
         let (found, folder) = try await source(arguments, gpu, needsGPU: false)
         let report = found.report
-        let (x, y) = (Float(at[0]), Float(at[1]))
+        let scale = report.scene.camera?.pixelsPerPoint ?? 1
+        let pixel = (x: at[0] * scale, y: at[1] * scale)
+        let (x, y) = (Float(pixel.x), Float(pixel.y))
         guard x >= 0, y >= 0, x < Float(report.scene.target.width), y < Float(report.scene.target.height) else {
             throw .outsideTarget("point (\(at[0]), \(at[1]))")
         }
@@ -504,10 +514,25 @@ public enum HarnessTool {
             guard id <= report.intended.drawables.count else { throw .unknownMapID(id) }
             topmost = .string(report.intended.drawables[id - 1].id)
         }
+        var hits = SceneJSON.null
+        var tile = SceneJSON.null
+        if let picking = found.picking {
+            let point = ViewPoint(x: at[0], y: at[1])
+            hits = .array(picking.hits(at: point).map(SceneSpelling.hitID))
+            if let picked = picking.tile(at: point) {
+                tile = .object([
+                    "at": .array([.int(picked.at.i), .int(picked.at.j)]), "level": .int(picked.level),
+                    "layer": picked.layer.map { .int($0) } ?? .null,
+                ])
+            }
+        }
         return Outcome(result: [
+            "pixel": .array([.double(pixel.x), .double(pixel.y)]),
             "entries": .array(report.entries(atX: x, y: y).map { .string($0.id) }),
             "topmost": topmost,
             "observed": .bool(idImage != nil),
+            "hits": hits,
+            "tile": tile,
         ])
     }
 

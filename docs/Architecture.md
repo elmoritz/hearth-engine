@@ -1306,7 +1306,7 @@ Inside `HearthHarness`:
   render names what it shows.
   Their renders at time 0 are the engine's first stored references (E-GOLD-9).
   `tilesFlat()` and `tilesTerrace()` (HE-148) are the catalogue's tiles, `tiles-flat` and `tiles-terrace`, the
-  last two scenes of `catalogue()`: tiles only (no quad, sprite, bar or layer), on the 2:1 diamond
+  two scenes of `catalogue()` before the layered twin: tiles only (no quad, sprite, bar or layer), on the 2:1 diamond
   (`tilesProjection`) at a whole-pixel origin, the map on the ground 16 pixels inside the target
   (`tilesLayout(side:)`), over the catalogue's usual clear colour. `tiles-flat` is a 4x4 ground of numbered
   tiles, tile (i, j) the frame's `tile:<j * 4 + i>` on a page of its own (`tiles/flat/<n>`): three tiles that
@@ -1332,18 +1332,36 @@ Inside `HearthHarness`:
   are visible and that it is two draws; `tiles-terrace` says which tile three levels up is in front of which
   tile behind it, and that it is one draw. A tile's statement names it by its place in the frame, and
   `inFront` reads the report's order, which for tiles is the order given: the scenes list their tiles row by
-  row, so a nearer tile is a later one.
-- **`Report/`** (HE-27): the frame report of D22, `hearth.frame-report` version 3 (HE-22, version 2: a
+  row, so a nearer tile is a later one. `tilesFlatLayered()` (HE-146) is `tiles-flat-layered`, the last scene of
+  `catalogue()`: `tiles-flat` drawn from retained layers, its fifteen still tiles a ground `TileLayer` without
+  overlays, the three overlays an overlay layer of colour tiles, and the fading tile loose (`tile:0`, its
+  crossfade from the time as in `tiles-flat`). It shares `tiles-flat`'s textures and target
+  (`tilesFlatParts()`), renders its bytes at every time (E-LAYER-1, both pass layouts) and has no reference of
+  its own. Its intent names layer tiles by their report ids: each uncovered ground tile `layer:0:<i>,<j>`
+  visible, `tile:0` visible, each overlay tile `overlay:0:<i>,<j>` visible and in front of its ground tile
+  (which it covers wholly, so that tile is not stated visible), the three regions of `tiles-flat`, and at most
+  two draws.
+- **`Report/`** (HE-27): the frame report of D22, `hearth.frame-report` version 4 (HE-22, version 2: a
   drawable's `grid` point, and an order key whose `depth` may be `null`; HE-24, version 3: a sprite's `sortBox`;
-  versions 1 and 2 still read), described in
+  HE-146, version 4: layer tiles, the layers' culling, each drawable's `hit` and `space`, the scene's `camera`
+  and the source `live`; versions 1 to 3 still read and are written back as 4), described in
   `docs/schema/frame-report.md`. `FrameReport` is a `scene` (name, view, source, time as a `Double`, target, the
-  hash of the frame as a scene file), an `IntendedReport` and an optional `ObservedReport`. The intended half is the
-  engine's `DrawList` with each drawable named (`tile:0`, `quad:3`, `sprite:5`; the tile's id form came with HE-7
-  and added no field, so no version), numbered for the id map (`mapId`, its place
+  hash of the frame as a scene file, its `camera` or `null`), an `IntendedReport` and an optional `ObservedReport`.
+  The source `live` is reserved for a report of a running host's frame (HE-89); nothing here writes it. The
+  intended half is the engine's `DrawList` with each drawable named (`ReportID`: `tile:0`, `quad:3`, `sprite:5`,
+  `bar:0`, and for a visible tile of a retained layer `layer:<n>:<i>,<j>`, of an overlay layer
+  `overlay:<n>:<i>,<j>`, by the layer's place in the frame's list and the tile's lattice point, so one point in a
+  ground and an overlay layer has two ids), numbered for the id map (`mapId`, its place
   in draw order plus 1, so the legend is complete by construction), bounded and marked culled (no area, nothing
-  drawn, off the target: the engine culls no loose content). A visible tile of a retained layer has no place in
-  the description to be named by, so `IntendedReport(_:target:)` throws `layersNotDescribed` for a draw list
-  that holds one (HE-25), the ground's or an overlay layer's (HE-42), until a report version says layer tiles and the layers' culling. `grid` is the sprite's grid point as the description
+  drawn, off the target: the engine culls no loose content, and lists only the layer tiles it walked). A layer
+  tile has a tile's fields with the values the same tile loose would have. Per layer the intended half says
+  `tiles` (the snapshot's count), `listed` (the tiles the engine walked, from `DrawList.tileLayers` and
+  `overlayLayers`) and `culled` (their difference) in `tileLayers` and `overlayLayers`
+  (`IntendedReport.LayerCulling`); the reader checks the three agree and that `listed` is the number of
+  drawables that name the layer, and refuses an id naming a layer past the list. `hit` is the consumer's hit as
+  the scene file spells it (`IntendedReport.Hit`: the `PickID` as a decimal string, the shape, the mask's size
+  and never its bits), `null` without one; `space` is `world` or `screen` (`DrawList.Drawable.hit`, `.space`).
+  `IntendedReport(_:target:)` no longer throws. `grid` is the sprite's grid point as the description
   holds it (`DrawList.Drawable.grid`), `null` for a quad and a sprite in world points; `rect` is the
   description's too, relative to that point, while `bounds` and each draw's quad are where it lands. `sortBox`
   is the sprite's box as the description holds it (`DrawList.Drawable.box`, relative to `grid`), `null` without
@@ -1359,8 +1377,8 @@ Inside `HearthHarness`:
   the thing that is byte-identical on any device and on none (E-RPT-2). `ReportSchema` is the published schema (a
   resource of the target per version, each the one copy; `data(version:)`) and a validator for the JSON Schema keywords it uses; a keyword it does
   not implement is an error. `ReportQuery` answers by id, point (a quad is hit where the rasteriser covers it) and
-  region; `ReportSummary` is a report in at most 64 KB by construction: every list capped at 16 with an `omitted`
-  count, every string cut at 64 scalars. `HarnessError` is the typed error of all of it, each case with a `code`
+  region; `ReportSummary` (version 2 since HE-146: the scene's camera and the two layer lists) is a report in at
+  most 64 KB by construction: every list capped at 16 with an `omitted` count, every string cut at 64 scalars. `HarnessError` is the typed error of all of it, each case with a `code`
   and an exit code.
 - **`Tool/`** (HE-27): `HarnessTool.run(_:gpu:)`, the six commands of D22 (`render`, `report`, `pick`, `probe`,
   `diff`, `verify`) and, since HE-35, `vendor` (`--export DIR --tier DIR --views DIR`: `OracleTier.vendor`, its
@@ -1388,7 +1406,11 @@ Inside `HearthHarness`:
   written beside its name (`<name>.writing`) and takes the name only when all are written, so a run that fails
   leaves the files of an earlier one as they were. The files a report names beside itself (`observed.image`,
   `observed.idMap`) are plain file names: the reader refuses a separator or `..`, so `pick --from` and `verify`
-  open nothing outside the report's folder. It reads no
+  open nothing outside the report's folder. `pick --at x,y` (HE-146) takes a point of the view: `pixel` is it
+  times the camera's `pixelsPerPoint` (1 without a camera), refused outside the target; `entries`, `topmost` and
+  `observed` read the report at that pixel; `hits` is `Picking.hits(at:)` of the frame's draw list front to back
+  and `tile` `Picking.tile(at:)` (`at`, `level`, `layer` or `null` for a loose tile), both `null` with `--from`,
+  which has a report and no frame. It reads no
   clock and writes no date, host or path. `ToolArguments` is its command line.
 - **`SplitMix64`**: the seeded generator of every property test. **`PixelImage.sha256`**: size and pixels.
 
@@ -1520,7 +1542,7 @@ Inside `HearthHarness`:
   `invalidSceneFile(path:reason:)`, `unsupportedSceneVersion`, `invalidSprite(index:_:)`,
   `idMapOverflow(drawables:limit:)`, `invalidGrid(_:)`, `framesInFlight(limit:)`, `invalidTile(index:_:)`,
   `invalidCamera(_:)`, `invalidLayerEdit(_:)`, `invalidLayerTile(layer:at:_:)`, `invalidOverlayTile(layer:at:_:)`,
-  `layersNotDescribed`, `invalidBar(index:_:)`. Every
+  `invalidBar(index:_:)` (`layersNotDescribed` went with HE-146, when the report learned layer tiles). Every
   throwing function is `throws(EngineError)`.
 
 At `package` access, for the harness and not for a consumer (HE-27): `DrawList`, `IDColor`, `FrameCapture` and
@@ -1554,7 +1576,9 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   `ReferenceViewFiles` and `ReviewBackground`, `RGBA8.composited(over:)`, `PixelImage.composited(over:)` and
   `PixelImage.isOpaque`, the view of a stored reference for its review.
 - The frame report: `FrameReport` (`scene`, `intended`, `observed`; `encoded()`, `init(data:)`, `intendedBytes()`,
-  `disagreements()`, `entry(id:)`, `entries(atX:y:)`, `entries(in:)`, `observation(id:)`), `IntendedReport`,
+  `disagreements()`, `entry(id:)`, `entries(atX:y:)`, `entries(in:)`, `observation(id:)`; `Scene.camera` and
+  `Source.live` since HE-146), `IntendedReport` (with `Hit`, `LayerCulling`, `tileLayers`, `overlayLayers` and a
+  drawable's `hit` and `space` since HE-146),
   `ObservedReport` (`measure`, `files`, `probe`, `region`), `IDMap`, `PixelBox`, `QuadGeometry`, `ImageDifference`
   with `DifferenceTier`, `ReportSummary`, `ReportSchema` (`data()`, `validate(_:as:)`), `HarnessError`.
 - The harness tool: `HarnessTool.run(_:gpu:)` and `HarnessResult`; `HarnessGPU.makeCapturingRenderer`.
@@ -1671,8 +1695,8 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   loose tiles and nothing else, each with a stored reference (E-GOLD-11). The postcard still draws its
   numbered tiles as quads, and the grid scenes (HE-106) stand their boxes on the clear colour with the
   lattice's lines as one sprite over it: tiles under them are a change of their stored references (E-GOLD-9).
-  A retained layer in a scene (the layered twin of `tiles-flat`, held byte-identical to it), textured cliff
-  art in the terrace and a camera over either are not built.
+  Retained layers are in the catalogue as `tiles-flat-layered` (HE-146), the layered twin of `tiles-flat`, held
+  byte-identical to it. Textured cliff art in the terrace and a camera over either are not built.
 - **The grid** (HE-22): whatever needs the lattice reads `GridProjection` and nothing else. Elevation (HE-23) is
   the `k` vector, `cliffEdges` and `GridPadding.maxHeight`; the box sort (HE-24) reads `Sprite.grid` and the
   projection's three vectors (`BoxSort.View`: the view direction of `depth(of:)` and the screen functionals) inside
@@ -1766,21 +1790,22 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   that vendors a kit split in linear light (D1 consequences 2 and 3). Overruling D1 for display values would be a
   ticket that changes the two places above, `RGBA8.premultiplied()`, the harness's composite and un-premultiply,
   `MipChain`, and the goldens and stored references that pin them.
-- **The frame report**: a field is a version. What the engine does not have yet is absent (tween state, #10), and
-  so is the consumer's id and hit shape, which HE-26 added to the description and not to the report: the ticket
+- **The frame report**: a field is a version. What the engine does not have yet is absent (tween state, #10): the ticket
   that puts a value in the report adds the next
   `FrameReport.version`, a schema file beside the others, and a reader that still reads the earlier ones, as
-  HE-22 did for `grid` (version 2) and HE-24 for `sortBox` (version 3, which version 2 held as `null`):
+  HE-22 did for `grid` (version 2), HE-24 for `sortBox` (version 3, which version 2 held as `null`) and HE-146 for
+  layer tiles, hits, spaces and the camera (version 4):
   `FrameReportCodec.decode(_:version:)` branches where the versions differ, and `ReportSchema.data(version:)`
   returns each schema. The sort's relation and its cycles are not in the report: E-DBG-2's wireframe of the
   boxes reads `sortBox` and the frame's projection. Intent statements and the receipt joined at `verify` (HE-28): a new kind of statement is a case of
   `IntentStatement` with its sentence and its rule, read from the report alone; statements in a scene file are a
   later scene-file version that spells those cases, and until then only catalogue scenes carry them. A receipt
-  field is a `Receipt.version`. Retained layers (HE-25) are the open case: their visible tiles are in the
-  `DrawList` (`.layerTile(layer:at:)`, and `.overlayTile(layer:at:)` for an overlay layer's, HE-42) and the report refuses a list with one (`layersNotDescribed`) until a
-  version names them (`layer:<n>:<i>,<j>` or a field) and says the layers' culling. Picking (HE-26) is the plan's
-  `Picking`, held to the id image as its oracle (E-PICK-1); the harness's `pick` command still answers from the
-  report's draws; the Simulator's draw-list comparison (E-SIM-1) compares `intendedBytes()`. A
+  field is a `Receipt.version`. Retained layers (HE-25, HE-42) are in the report since version 4 (HE-146): a
+  visible layer tile is `layer:<n>:<i>,<j>` or `overlay:<n>:<i>,<j>` and each layer says its tiles, listed and
+  culled; the consumer's hit, a drawable's space and the camera came in the same version. Picking (HE-26) is the
+  plan's `Picking`, held to the id image as its oracle (E-PICK-1); the harness's `pick` command answers `hits`
+  and `tile` from it and the report's entries from the report's draws; the Simulator's draw-list comparison
+  (E-SIM-1) compares `intendedBytes()`. A
   new harness command is a case of `ToolArguments.Command` and of `HarnessTool.perform`, as `vendor` is (HE-35).
 - **The art tier**: a new kit version is a new `KIT_VERSION` and new hashes in `sources.json`, then
   `hearth-harness vendor` against that export, run as `python3 -I scripts/harness.py vendor ...` (the gate's

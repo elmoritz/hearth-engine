@@ -86,8 +86,11 @@ import Testing
     }
 
     /// `list` with its layer tiles renamed as the tiles of a loose frame that lists them first, in walk order.
+    /// Its layers' counts and its pick queries, which a loose frame has otherwise (HE-146), are left out of both.
     static func mapped(_ list: DrawList) -> DrawList {
         var copy = list
+        copy.tileLayers = []
+        copy.picking = Picking()
         let layered = list.drawables.filter { if case .layerTile = $0.source { true } else { false } }.count
         var next = 0
         for index in copy.drawables.indices {
@@ -177,8 +180,18 @@ import Testing
                 let shown = try Self.visible(first, projection, camera) + Self.visible(second, projection, camera)
                 let combined = FrameDescription(projection: projection, tiles: shown + loose, camera: camera)
                 let list = DrawList(plan: try Self.plan(layered, recording: true), frame: layered)
-                let expected = DrawList(plan: try Self.plan(combined, recording: true), frame: combined)
+                var expected = DrawList(plan: try Self.plan(combined, recording: true), frame: combined)
+                #expect(expected.tileLayers.isEmpty && list.picking != expected.picking)
+                expected.picking = Picking()
                 #expect(Self.mapped(list) == expected, "\(kind) raised \(raised)")
+                // Each layer's count is its snapshot's tiles and its visible tiles (HE-146).
+                let visible = [try Self.visible(first, projection, camera).count, try Self.visible(second, projection, camera).count]
+                #expect(list.tileLayers == [
+                    DrawList.LayerCount(tiles: first.tileCount, listed: visible[0]), DrawList.LayerCount(tiles: second.tileCount, listed: visible[1]),
+                ])
+                // The camera culls some of the two layers' tiles on every projection (not of each layer on every one).
+                #expect(visible[0] <= first.tileCount && visible[1] <= second.tileCount, "\(kind) raised \(raised)")
+                #expect(visible[0] + visible[1] < first.tileCount + second.tileCount, "\(kind) raised \(raised)")
                 #expect(list.mapIDs == expected.mapIDs)
                 // Every visible layer tile once, named by its layer and point; a culled one not at all.
                 let named = list.drawables.compactMap { drawable -> LatticePoint? in
@@ -251,7 +264,7 @@ import Testing
         #expect(Self.failure(FrameDescription(projection: crossed, tiles: tiles)) == .invalidTile(index: 0, .outlineNotConvex))
     }
 
-    @Test func `E-LAYER-1 a layered frame's scene file holds its layers and its report is refused`() throws {
+    @Test func `E-LAYER-1 a layered frame's scene file holds its layers and its report lists them`() throws {
         let projection = try CorpusProjection.orthogonal.grid()
         let tiles = [Self.mapTile(0, 0, raised: false), Self.mapTile(1, 0, raised: false)].map { tile -> Tile in
             var plain = tile
@@ -260,9 +273,12 @@ import Testing
         }
         let layered = FrameDescription(projection: projection, tileLayers: [try Self.snapshot(tiles)])
         let loose = FrameDescription(projection: projection, tiles: tiles)
+        // The report lists the layer's tiles by their layer and lattice point (version 4, HE-146), in the fields
+        // the same tiles loose are listed in.
         let list = DrawList(plan: try Self.plan(layered, recording: true), frame: layered)
-        #expect(throws: EngineError.layersNotDescribed) { try IntendedReport(list, target: Self.target) }
-        #expect(EngineError.layersNotDescribed.description == "the frame draws tiles of a retained layer, which this format does not describe")
+        let layeredReport = IntendedReport(list, target: Self.target)
+        #expect(layeredReport.drawables.map(\.id) == ["layer:0:0,0", "layer:0:1,0"])
+        #expect(layeredReport.tileLayers == [IntendedReport.LayerCulling(tiles: 2, listed: 2)])
         // The scene file holds the layer (version 11, E-SER-5): the frame comes back with a new layer of the same
         // tiles, which plans the same draws.
         let scene = SceneFile(views: [SceneView(name: "main", target: Self.target, frame: layered)])
@@ -275,8 +291,14 @@ import Testing
         let bare = try SceneFile(data: try empty.encoded()).views[0].frame
         #expect(bare.tileLayers.count == 1 && bare.tileLayers[0].tileCount == 0 && bare.tileLayers[0].bounds == empty.views[0].frame.tileLayers[0].bounds)
         // The same tiles loose report and encode.
-        let report = try IntendedReport(DrawList(plan: try Self.plan(loose, recording: true), frame: loose), target: Self.target)
+        let report = IntendedReport(DrawList(plan: try Self.plan(loose, recording: true), frame: loose), target: Self.target)
         #expect(report.drawables.map(\.id) == ["tile:0", "tile:1"])
+        // But for the id, the layer's tiles are the loose tiles' entries.
+        #expect(zip(layeredReport.drawables, report.drawables).allSatisfy { layer, tile in
+            var renamed = layer
+            renamed.id = tile.id
+            return renamed == tile
+        })
         let encoded = try SceneFile(views: [SceneView(name: "main", target: Self.target, frame: loose)]).encoded()
         #expect(try SceneFile(data: encoded).views[0].frame == loose)
     }

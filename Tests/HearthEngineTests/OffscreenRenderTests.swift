@@ -204,15 +204,20 @@ import Testing
         }
         let renderer = try await OffscreenRenderer(device: device)
         let scenes = try HarnessScene.catalogue()
-        #expect(scenes.map(\.name) == ["postcard", "bars", "overlay", "parts", "depth", "grid-diamond48x28", "grid-diamond2to1", "grid-orthogonal", "tiles-flat", "tiles-terrace"])
+        #expect(scenes.map(\.name) == ["postcard", "bars", "overlay", "parts", "depth", "grid-diamond48x28", "grid-diamond2to1", "grid-orthogonal", "tiles-flat", "tiles-terrace", "tiles-flat-layered"])
+        var loaded = Set<String>()
         for scene in scenes {
-            // Without its textures, on the fallback path; then with them, on the textured path.
+            // Without its textures, on the fallback path; then with them, on the textured path. A scene whose pages
+            // an earlier scene loaded (the layered twin of `tiles-flat`, HE-146) has them already.
             let frame = scene.frame(EngineTime(seconds: 1.5))
             let fallback = try renderer.render(frame, target: scene.target, options: RenderOptions(missingTexture: .fallback))
+            let held = scene.textures.allSatisfy { loaded.contains($0.name) }
             try scene.load(into: renderer)
+            loaded.formUnion(scene.textures.map(\.name))
             let textured = try scene.render(at: EngineTime(seconds: 1.5), with: renderer)
             #expect(textured.width == scene.target.width && textured.height == scene.target.height)
-            #expect((fallback == textured) == scene.textures.isEmpty)
+            #expect((fallback == textured) == held, "\(scene.name)")
+            #expect(held == (scene.textures.isEmpty || scene.name == "tiles-flat-layered"), "\(scene.name)")
             var bgra = scene.target
             bgra.format = .bgra8Unorm
             #expect(try renderer.render(frame, target: bgra) == textured)

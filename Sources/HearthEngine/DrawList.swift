@@ -86,6 +86,18 @@ package struct DrawList: Sendable, Hashable {
         /// The sprite's sort box as the description holds it, relative to `grid` (HE-24); nil for a sprite without
         /// one, a quad and a tile.
         package var box: SortBox?
+        /// The consumer's hit as the description holds it (`Quad.hit`, `Sprite.hit`, HE-26); nil for a drawable
+        /// without one, a tile of any kind and a bar.
+        package var hit: Hit?
+        /// The sprite's space; `.world` for every other drawable.
+        package var space: Sprite.Space = .world
+    }
+
+    /// A layer of the frame's `tileLayers` or `overlayLayers` as the plan walked it (HE-146): the tiles its
+    /// snapshot holds and how many of them the plan walked and listed. The rest were culled.
+    package struct LayerCount: Sendable, Hashable {
+        package var tiles: Int
+        package var listed: Int
     }
 
     package struct Point: Sendable, Hashable {
@@ -122,6 +134,13 @@ package struct DrawList: Sendable, Hashable {
     package var drawables: [Drawable]
     package var draws: [Draw]
     package var batches: [Batch]
+    /// One entry per place in `FrameDescription.tileLayers`, and one per place in `overlayLayers`: the snapshot's
+    /// tile count and the drawables of that layer in `drawables`. No state of the plan beyond its walk.
+    package var tileLayers: [LayerCount]
+    package var overlayLayers: [LayerCount]
+    /// The plan's own pick queries (`FramePlan.picking`), so the frame a list describes answers them as the frame
+    /// that was drawn does.
+    package var picking: Picking
 
     /// The draw list of `frame` against what `textures` holds now, with no device: a plan against the pinned
     /// table, at the largest target any device takes. Describing a frame is not a use: the library's LRU order
@@ -210,7 +229,7 @@ package struct DrawList: Sendable, Hashable {
             let layer = Layer(fill: quad.fill, kind: .surface, intensity: 1, pose: .rest, outcome: outcome(traced))
             drawables.append(Drawable(
                 source: .quad(index), order: nil, rect: quad.rect, canvas: nil, mirrorAxis: nil, tint: .white, alpha: 1,
-                mode: .plain, layers: [layer], grid: nil))
+                mode: .plain, layers: [layer], grid: nil, hit: quad.hit))
         }
         for (span, outcomes) in zip(plan.sprites, trace.sprites) {
             let sprite = frame.sprites[span.sprite]
@@ -225,7 +244,7 @@ package struct DrawList: Sendable, Hashable {
             drawables.append(Drawable(
                 source: .sprite(span.sprite), order: sprite.order, rect: sprite.rect, canvas: sprite.canvas,
                 mirrorAxis: sprite.mirrorAxis, tint: sprite.tint, alpha: sprite.alpha, mode: sprite.mode, layers: layers,
-                grid: sprite.grid, box: sprite.box))
+                grid: sprite.grid, box: sprite.box, hit: sprite.hit, space: sprite.space))
         }
         // A bar is one surface layer of its fill colour: its rectangle as the description holds it, in points
         // from its anchor, and its grid point when it is anchored on one.
@@ -239,6 +258,18 @@ package struct DrawList: Sendable, Hashable {
                 source: .bar(index), order: nil, rect: bar.rect, canvas: nil, mirrorAxis: nil, tint: .white, alpha: 1,
                 mode: .plain, layers: [layer], grid: grid))
         }
+        // Each layer's tiles as its snapshot holds them and as the plan listed them: what the walk culled is the
+        // difference (HE-146).
+        func counts(_ snapshots: [TileLayer.Snapshot], _ listed: [Int]) -> [LayerCount] {
+            var per = [Int](repeating: 0, count: snapshots.count)
+            for layer in listed {
+                per[layer] += 1
+            }
+            return zip(snapshots, per).map { LayerCount(tiles: $0.tileCount, listed: $1) }
+        }
+        tileLayers = counts(frame.tileLayers, trace.layerTiles.map(\.layer))
+        overlayLayers = counts(frame.overlayLayers, trace.overlayTiles.map(\.layer))
+        picking = plan.picking
         self.drawables = drawables
         self.draws = draws
         batches = plan.batches.map { batch in

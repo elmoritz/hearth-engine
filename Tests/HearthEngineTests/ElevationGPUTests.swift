@@ -725,7 +725,7 @@ import Testing
         let catalogue = try HarnessScene.catalogue()
         let scenes = catalogue.filter { scene in scene.frame(.zero).tiles.allSatisfy { $0.level == 0 } }
         #expect(catalogue.filter { scene in !scenes.contains { $0.name == scene.name } }.map(\.name) == ["tiles-terrace"])
-        #expect(scenes.count == 9 && scenes.contains { $0.name == "tiles-flat" })
+        #expect(scenes.count == 10 && scenes.contains { $0.name == "tiles-flat" } && scenes.contains { $0.name == "tiles-flat-layered" })
         let corpus = try CorpusProjection.allCases.map { try $0.grid(origin: GridGPUTests.origin) }
         for (restrictions, passCount) in bothPassLayouts {
             for scene in scenes {

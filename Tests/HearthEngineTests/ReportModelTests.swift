@@ -58,7 +58,10 @@ import Testing
                 let report = try await ReportFixtures.catalogue(scene.name, time: time).report
                 #expect(report.observed == nil && report.scene.time == time && report.scene.name == scene.name)
                 let frame = scene.frame(EngineTime(seconds: time))
-                #expect(report.intended.drawables.count == frame.tiles.count + frame.quads.count + frame.sprites.count)
+                // Every loose drawable, and every tile of a layer the engine walked (HE-146).
+                let listed = (report.intended.tileLayers + report.intended.overlayLayers).reduce(0) { $0 + $1.listed }
+                #expect(report.intended.tileLayers.count == frame.tileLayers.count && report.intended.overlayLayers.count == frame.overlayLayers.count)
+                #expect(report.intended.drawables.count == frame.tiles.count + frame.quads.count + frame.sprites.count + frame.bars.count + listed)
                 try ReportSchema.validate(try report.encoded(), as: .report, schema: schema)
                 try ReportSchema.validate(try ReportFixtures.observed(report).encoded(), as: .report, schema: schema)
             }
@@ -106,7 +109,7 @@ import Testing
             return
         }
         #expect(id.hasSuffix("frame-report-\(FrameReport.version)"))
-        #expect(FrameReport.version == 3 && FrameReport.supportedVersions == 1...3 && FrameReport.format == "hearth.frame-report")
+        #expect(FrameReport.version == 4 && FrameReport.supportedVersions == 1...4 && FrameReport.format == "hearth.frame-report")
         // The published copy is the one in the target: the docs point at it and hold none.
         let page = try Repo.read("docs/schema/frame-report.md")
         for version in FrameReport.supportedVersions {
@@ -126,10 +129,11 @@ import Testing
             }
             #expect(properties["version"] == .object(["const": .int(version)]) && id.hasSuffix("frame-report-\(version)"))
         }
-        #expect(try ReportSchema.data() == (try ReportSchema.data(version: 3)))
+        #expect(try ReportSchema.data() == (try ReportSchema.data(version: 4)))
         #expect(try ReportSchema.data(version: 1) != (try ReportSchema.data(version: 2)))
         #expect(try ReportSchema.data(version: 2) != (try ReportSchema.data(version: 3)))
-        for version in [0, 4, -1, Int.max] {
+        #expect(try ReportSchema.data(version: 3) != (try ReportSchema.data(version: 4)))
+        for version in [0, 5, -1, Int.max] {
             #expect(throws: HarnessError.unsupportedReportVersion(version)) { try ReportSchema.data(version: version) }
         }
         let first = try ReportSchema.parse(try ReportSchema.data(version: 1)), second = try Self.schema()
@@ -153,12 +157,15 @@ import Testing
                 return "\(error)"
             }
         }
-        // The fixture holds nothing of version 2: under version 1's number it is a version 1 report.
+        // The fixture holds nothing of versions 2 to 4: without version 4's keys and under version 1's number it
+        // is a version 1 report.
         let report = try await Self.shared.value
         let bytes = try report.encoded()
-        let old = try ReportFixtures.edited(bytes, "version") { _ in .int(1) }
+        let old = try ReportFixtures.downgraded(bytes, to: 1)
         #expect(refusal(old, first) == nil && refusal(bytes, second) == nil)
-        #expect(refusal(old, second) == "version: not the value required" && refusal(bytes, first) == "version: not the value required")
+        // Each schema refuses the other's: version 4's keys are missing from the one, unknown to the other.
+        #expect(refusal(old, second) == "intended.drawables[0].hit: missing" && refusal(bytes, first) == "intended.overlayLayers: unknown key")
+        #expect(refusal(try ReportFixtures.edited(bytes, "version") { _ in .int(1) }, second) == "version: not the value required")
         // It reads as the same report, and is written back as the current version.
         #expect(try FrameReport(data: old) == report)
         #expect(try FrameReport(data: old).encoded() == bytes)
@@ -239,7 +246,7 @@ import Testing
 
     @Test func `E-RPT-1 a sort box in a version-2 report is refused`() async throws {
         let (report, _) = try await Self.boxedReport()
-        let older = try ReportFixtures.edited(try report.encoded(), "version") { _ in .int(2) }
+        let older = try ReportFixtures.downgraded(try report.encoded(), to: 2)
         #expect(throws: HarnessError.invalidReport(path: "intended.drawables[0].sortBox", reason: "expected null in version 2")) {
             try FrameReport(data: older)
         }
@@ -250,7 +257,7 @@ import Testing
 
     @Test func `E-RPT-1 a version-2 report still reads`() async throws {
         let report = try await Self.shared.value
-        let older = try ReportFixtures.edited(try report.encoded(), "version") { _ in .int(2) }
+        let older = try ReportFixtures.downgraded(try report.encoded(), to: 2)
         try ReportSchema.validate(older, as: .report, schema: try ReportSchema.parse(try ReportSchema.data(version: 2)))
         let read = try FrameReport(data: older)
         #expect(read == report && read.intended.drawables.allSatisfy { $0.sortBox == nil })
@@ -259,14 +266,14 @@ import Testing
 
     @Test func `E-RPT-1 an unknown version is rejected by the reader`() async throws {
         let bytes = try await Self.shared.value.encoded()
-        for version in [0, 4, -1, 1_000_000] {
+        for version in [0, 5, -1, 1_000_000] {
             let changed = try ReportFixtures.edited(bytes, "version") { _ in .int(version) }
             #expect(throws: HarnessError.unsupportedReportVersion(version)) { try FrameReport(data: changed) }
             // Whatever the body: a newer file is refused by its version, not by what this build cannot read of it.
             let garbage = Data("{\"format\": \"hearth.frame-report\", \"version\": \(version), \"anything\": [1, 2]}".utf8)
             #expect(throws: HarnessError.unsupportedReportVersion(version)) { try FrameReport(data: garbage) }
         }
-        #expect(try FrameReport(data: try ReportFixtures.edited(bytes, "version") { _ in .int(1) }).scene.name == "fixture")
+        #expect(try FrameReport(data: try ReportFixtures.downgraded(bytes, to: 1)).scene.name == "fixture")
     }
 
     @Test func `E-RPT-1 the reader refuses what the format does not define`() async throws {
@@ -667,8 +674,8 @@ import Testing
 
     @Test func `E-RPT-3 every field the catalogue names is present for every drawable`() async throws {
         let drawableKeys: Set<String> = [
-            "id", "mapId", "order", "rect", "canvas", "mirrorAxis", "tint", "alpha", "mode", "grid", "sortBox", "bounds", "culled",
-            "culledReason", "layers",
+            "id", "mapId", "order", "rect", "canvas", "mirrorAxis", "tint", "alpha", "mode", "grid", "sortBox", "hit", "space", "bounds",
+            "culled", "culledReason", "layers",
         ]
         var drawn = 0
         var onGrid = 0, inWorld = 0, raised = 0
@@ -690,6 +697,9 @@ import Testing
                 // `E-RPT-3 a boxed sprite's report names its sort box and round-trips`); a grid point is three
                 // numbers by key for a drawable of a grid scene and null for every other.
                 #expect(drawable["sortBox"] == .null)
+                // No catalogue scene carries a hit or a screen sprite (version 4's are asserted in the E-RPT-11
+                // and E-RPT-12 tests).
+                #expect(drawable["hit"] == .null && drawable["space"] == .string("world"), "\(scene.name)")
                 if standsOnGrid, case .object(let point)? = drawable["grid"] {
                     // On the ground everywhere but on the terrace, where a tile's height is its level, 1 to 3.
                     #expect(Set(point.keys) == ["h", "i", "j"] && point["j"] != .null, "\(scene.name)")
@@ -716,9 +726,9 @@ import Testing
         }
         #expect(drawn > 40)
         // Eight drawables on each of the three grid scenes, the 16 tiles of `tiles-flat` and the 36 of
-        // `tiles-terrace`, of which the 22 that are not on the ground say their level; and every drawable of the
-        // five flat scenes.
-        #expect(onGrid == 24 + 16 + 36 && raised == 22 && inWorld > 40)
+        // `tiles-terrace`, of which the 22 that are not on the ground say their level, and the 15 layer tiles, the
+        // loose tile and the 3 overlay tiles of `tiles-flat-layered`; and every drawable of the five flat scenes.
+        #expect(onGrid == 24 + 16 + 36 + 19 && raised == 22 && inWorld > 40)
     }
 
     @Test func `E-RPT-3 with a nil device a grid scene lists its boxes by the projection's depth`() async throws {

@@ -168,11 +168,15 @@ import Testing
         #expect(Layers.failure(FrameDescription(tileLayers: [layer], overlayLayers: [layer])) == .invalidLayerTile(layer: 0, at: first, .withoutProjection))
     }
 
-    @Test func `E-LAYER-8 a frame with overlay layers has a scene file and no report`() throws {
+    @Test func `E-LAYER-8 a frame with overlay layers has a scene file and a report`() throws {
         let projection = try CorpusProjection.orthogonal.grid()
         let overlaid = FrameDescription(projection: projection, overlayLayers: [try Layers.snapshot([Self.tile(0, 0, Self.valid)])])
         let list = DrawList(plan: try Layers.plan(overlaid, recording: true), frame: overlaid)
-        #expect(throws: EngineError.layersNotDescribed) { try IntendedReport(list, target: Layers.target) }
+        // The report lists the overlay tile by its overlay layer and lattice point (version 4, HE-146).
+        let report = IntendedReport(list, target: Layers.target)
+        #expect(report.drawables.map(\.id) == ["overlay:0:0,0"] && report.tileLayers.isEmpty)
+        #expect(report.overlayLayers == [IntendedReport.LayerCulling(tiles: 1, listed: 1)])
+        #expect(report.drawables[0].layers.map(\.fill) == [.color(Self.valid)] && report.drawables[0].grid == GridPoint(i: 0, j: 0, h: 0))
         // The scene file holds the layer (version 11, E-SER-5): the frame comes back with a new layer of the same
         // tile, as an overlay and not as ground, and plans the same draws.
         let scene = SceneFile(views: [SceneView(name: "main", target: Layers.target, frame: overlaid)])

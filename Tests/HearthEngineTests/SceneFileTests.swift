@@ -414,19 +414,51 @@ import Testing
 
     // MARK: E-SER-1, round trip
 
+    /// Whether two frames are the same frame: equal but for their layer lists, and each layer of the one the same
+    /// tiles as the layer at its place in the other. A decoded layer is a new `TileLayer`, and a snapshot is
+    /// equal only to itself (HE-146).
+    static func sameFrame(_ a: FrameDescription, _ b: FrameDescription) -> Bool {
+        var bare = (a, b)
+        bare.0.tileLayers = []
+        bare.0.overlayLayers = []
+        bare.1.tileLayers = []
+        bare.1.overlayLayers = []
+        return bare.0 == bare.1 && a.tileLayers.count == b.tileLayers.count && a.overlayLayers.count == b.overlayLayers.count
+            && zip(a.tileLayers + a.overlayLayers, b.tileLayers + b.overlayLayers).allSatisfy { SceneFileLayerTests.sameTiles($0, $1) }
+    }
+
     @Test func `E-SER-1 catalogue scenes round-trip byte-identically`() throws {
+        var layered = 0
         for scene in try HarnessScene.catalogue() {
             for seconds in Self.times {
-                let file = SceneFile(view: SceneView(name: scene.name, target: scene.target, frame: scene.frame(EngineTime(seconds: seconds))))
+                let frame = scene.frame(EngineTime(seconds: seconds))
+                let file = SceneFile(view: SceneView(name: scene.name, target: scene.target, frame: frame))
                 let bytes = try Self.encode(file)
                 let decoded = try Self.decode(bytes)
-                #expect(decoded == file)
                 #expect(Self.floatBits(decoded) == Self.floatBits(file))
                 #expect(try Self.encode(decoded) == bytes)
-                #expect(decoded.view(named: scene.name)?.frame == scene.frame(EngineTime(seconds: seconds)))
                 #expect(decoded.view(named: "no such view") == nil)
+                let read = try #require(decoded.view(named: scene.name)?.frame)
+                #expect(Self.sameFrame(read, frame), "\(scene.name)")
+                if frame.tileLayers.isEmpty && frame.overlayLayers.isEmpty {
+                    #expect(decoded == file && read == frame)
+                } else {
+                    // A frame with layers comes back with new layers of the same tiles (`tiles-flat-layered`).
+                    layered += 1
+                    #expect(decoded != file && decoded.layers.map(\.name) == file.layers.map(\.name))
+                    // The control: one tile of the ground layer changed is not the same frame.
+                    var changed = read
+                    let layer = try #require(read.tileLayers.first)
+                    let chunk = try #require(layer.chunks.first)
+                    let tile = try #require(layer.tiles(in: chunk).first)
+                    var moved = tile
+                    moved.dim = tile.dim == 0 ? 0.25 : 0
+                    changed.tileLayers[0] = try TileLayer(bounds: layer.bounds).edit(setting: layer.chunks.flatMap { layer.tiles(in: $0) }.map { $0.at == tile.at ? moved : $0 })
+                    #expect(!Self.sameFrame(changed, frame) && Self.sameFrame(changed, changed))
+                }
             }
         }
+        #expect(layered == Self.times.count)
     }
 
     @Test func `E-SER-1 1000 seeded scene files round-trip`() throws {

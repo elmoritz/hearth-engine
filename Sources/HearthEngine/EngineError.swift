@@ -144,10 +144,6 @@ public enum EngineError: Error, Sendable, Equatable, CustomStringConvertible {
     /// first drawn is named, and overlay layers on a frame without a usable projection name the first tile, row
     /// by row, of the first of them that holds one.
     case invalidOverlayTile(layer: Int, at: LatticePoint, TileFault)
-    /// A frame report names a drawable by its place in the description (`tile:<index>`), and a tile of a
-    /// retained layer has none: the report of a frame with a visible layer tile is refused until the report
-    /// says layer tiles (a later version).
-    case layersNotDescribed
     /// The bar at this index of `FrameDescription.bars` cannot be drawn: a value that is not finite, a grid
     /// anchor in a frame without a projection, or a rectangle the camera takes past a `Float` (E-SHAPE-1). Bars
     /// are checked as they are drawn, after every world sprite and before the screen sprites.
@@ -163,8 +159,6 @@ public enum EngineError: Error, Sendable, Equatable, CustomStringConvertible {
             "tile (\(at.i), \(at.j)) of layer \(layer): \(fault)"
         case .invalidOverlayTile(let layer, let at, let fault):
             "tile (\(at.i), \(at.j)) of overlay layer \(layer): \(fault)"
-        case .layersNotDescribed:
-            "the frame draws tiles of a retained layer, which this format does not describe"
         case .invalidCamera(let fault):
             "invalid camera: \(fault)"
         case .invalidTile(let index, let fault):

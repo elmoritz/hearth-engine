@@ -676,7 +676,7 @@ enum SceneFileCodec {
 
     /// A camera is read as it is written and then held to the engine's own rules: one the engine would refuse
     /// (a scale of 0) is refused here, at its path.
-    private static func decodeCamera(_ value: SceneValue) throws(EngineError) -> Camera {
+    static func decodeCamera(_ value: SceneValue) throws(EngineError) -> Camera {
         let members = try value.members(exactly: ["pixelsPerPoint", "scale", "translation"])
         let translationValue = try members.value("translation")
         let translation = try translationValue.elements()
@@ -988,12 +988,20 @@ enum SceneFileCodec {
 /// The spellings a frame report shares with a scene file (#27): a report of version 1 writes and reads fills,
 /// poses, modes, rectangles and colours as a scene file of `version` does. A later scene version that spells one
 /// of them differently leaves these as they are, or the report gets a version of its own. A hit's id and shape
-/// are scene version 11's (HE-145) and have had one spelling since.
+/// are scene version 11's (HE-145) and have had one spelling since; a camera and a sprite's space are version 8's
+/// (HE-8), which report version 4 writes too (HE-146).
 package enum SceneSpelling {
     package static let version = 5
 
     package static func hitID(_ id: PickID) -> SceneJSON { SceneFileCodec.encode(id) }
     package static func hitShape(_ shape: HitShape) -> SceneJSON { SceneFileCodec.encode(shape) }
+    package static func camera(_ camera: Camera) -> SceneJSON { SceneFileCodec.encode(camera) }
+    package static func space(_ space: Sprite.Space) -> String { space.sceneName }
+
+    /// A camera as a scene file reads it: one the engine refuses is refused at its path.
+    package static func camera(_ value: SceneValue) throws(EngineError) -> Camera {
+        try SceneFileCodec.decodeCamera(value)
+    }
 
     package static func hitID(_ value: SceneValue) throws(EngineError) -> PickID {
         try SceneFileCodec.decodeHitID(value)

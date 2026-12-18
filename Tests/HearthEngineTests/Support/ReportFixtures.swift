@@ -15,7 +15,7 @@ extension ReportFixtures {
         let list = try DrawList(frame: frame, target: target, options: options, textures: library)
         // A frame with a substitute or a NaN is still described; its scene hash is of what can be written.
         let scene = FrameReport.Scene(name: "fixture", view: "main", source: .catalogue, time: time, target: target, sha256: "0")
-        return FrameReport(scene: scene, intended: try IntendedReport(list, target: target))
+        return FrameReport(scene: scene, intended: IntendedReport(list, target: target))
     }
 
     /// The frame of a catalogue scene as the tool holds it: described with no device, drawn with one. `renderer`
@@ -91,6 +91,29 @@ extension ReportFixtures {
     static func edited(_ document: Data, _ path: String, _ change: (SceneJSON?) -> SceneJSON?) throws -> Data {
         let json = try SceneJSON.parse([UInt8](document))
         return Data(edit(json, ArraySlice(path.split(separator: "/").map(String.init)), change).written())
+    }
+
+    /// A report of version 4 written as one of `version`, 1 to 3: the keys version 4 added (`scene.camera`,
+    /// `intended.tileLayers` and `overlayLayers`, each drawable's `hit` and `space`) removed and the version
+    /// changed. What an earlier version cannot hold besides (a layer tile, a grid point in version 1) stays, for
+    /// the reader to refuse.
+    static func downgraded(_ document: Data, to version: Int) throws -> Data {
+        guard case .object(var root) = try SceneJSON.parse([UInt8](document)), case .object(var scene)? = root["scene"],
+            case .object(var intended)? = root["intended"], case .array(let drawables)? = intended["drawables"]
+        else { throw HarnessError.invalidReport(path: "file", reason: "not a report") }
+        scene["camera"] = nil
+        intended["tileLayers"] = nil
+        intended["overlayLayers"] = nil
+        intended["drawables"] = .array(drawables.map { drawable in
+            guard case .object(var members) = drawable else { return drawable }
+            members["hit"] = nil
+            members["space"] = nil
+            return .object(members)
+        })
+        root["scene"] = .object(scene)
+        root["intended"] = .object(intended)
+        root["version"] = .int(version)
+        return Data(SceneJSON.object(root).written())
     }
 
     /// A fresh directory for one test.

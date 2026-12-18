@@ -75,6 +75,9 @@ import Testing
         #expect(scenes.first { $0.name == "parts" }?.intent == [])
         // The tile scenes (HE-148): three regions, sixteen tiles and the draws; three steps, three tiles and the draw.
         #expect(scenes.first { $0.name == "tiles-flat" }?.intent.count == 20 && scenes.first { $0.name == "tiles-terrace" }?.intent.count == 7)
+        // Their layered twin (HE-146): the three regions, twelve uncovered ground tiles and the loose one, each
+        // overlay tile visible and in front of its ground tile, and the draws.
+        #expect(scenes.first { $0.name == "tiles-flat-layered" }?.intent.count == 3 + 12 + 1 + 6 + 1)
     }
 
     // MARK: unhappy
