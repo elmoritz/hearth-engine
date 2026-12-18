@@ -136,8 +136,8 @@ public final class DeviceRun: FrameSource {
 
     /// The seven phases of a frame (`CPUPhase`, in order) in milliseconds: the differences of consecutive readings
     /// from `start` (the end of `frame(for:)`) through one mark per `FramePhase` to `end` (`onPresented`). `nil`
-    /// unless there is one mark per phase and no reading is below the one before it; the phases then add up to
-    /// `end - start` in nanoseconds exactly.
+    /// unless there is one mark per phase and no reading is below the one before it. The differences in nanoseconds
+    /// add up to `end - start` exactly, and so the phases to the frame's CPU sample within rounding.
     static func breakdown(start: UInt64, marks: [UInt64], end: UInt64) -> [Double]? {
         guard marks.count == FramePhase.allCases.count else { return nil }
         var phases = [Double]()
