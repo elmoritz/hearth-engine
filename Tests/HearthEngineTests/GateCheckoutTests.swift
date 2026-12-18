@@ -70,7 +70,8 @@ import Testing
 
         #expect(rest.code == 0)
         #expect(!rest.output.contains("checkout"))
-        #expect(rest.output.contains("selftest   ok   1 script(s)"))
+        // The copy's gate and its proctree.py (HE-157).
+        #expect(rest.output.contains("selftest   ok   2 script(s)"))
         #expect(rest.lastLine.hasPrefix("gate: exit 0 tier=full head=\(main) tree=clean "))
         #expect(run.exitText == "0\n")
         let meta = try String(contentsOf: run.directory.appendingPathComponent("meta.txt"), encoding: .utf8)
@@ -251,7 +252,11 @@ struct GateRepo {
             .appendingPathComponent("hearth-gate-checkout-\(name)-\(ProcessInfo.processInfo.processIdentifier)")
         try? files.removeItem(at: url)
         try files.createDirectory(at: url.appendingPathComponent("scripts"), withIntermediateDirectories: true)
-        try files.copyItem(at: Repo.root.appendingPathComponent("scripts/gate"), to: url.appendingPathComponent("scripts/gate"))
+        // The gate runs every command through `proctree.py` beside it (HE-157).
+        for script in ["gate", "proctree.py"] {
+            try files.copyItem(
+                at: Repo.root.appendingPathComponent("scripts/\(script)"), to: url.appendingPathComponent("scripts/\(script)"))
+        }
         try files.createDirectory(at: url.appendingPathComponent(".build"), withIntermediateDirectories: true)
         hold = open(url.appendingPathComponent(".build/hold-lint").path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
         #expect(hold >= 0)

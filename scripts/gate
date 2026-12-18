@@ -61,8 +61,17 @@ foreground is the form that works. If the call that started it is cut off or sto
 limit; a stop terminates every process descending from the call), the run carries on and
 `scripts/gate --wait RUN_DIR` picks it up, as often as needed: stopping a waiter stops only the waiter.
 RUN_DIR is in the run's first line, and is the newest directory under .build/gate. Never start a second
-run for the same head; a second one exits 2, and so does a `--wait` on it. To end a run, kill the
-process group of the pid in RUN_DIR/pid.txt.
+run for the same head; a second one exits 2, and so does a `--wait` on it. To end a run, send SIGTERM to
+the pid in RUN_DIR/pid.txt: the run stops the step command in flight with its whole tree, then dies of it.
+A SIGKILL leaves that command to the next run's start, which stops it (below).
+
+Every command a run starts runs in a session of its own through scripts/proctree.py, with
+HEARTH_GATE_CHECKOUT=<this checkout> in its environment (HE-157, E-GATE-8). A command stopped at its time limit
+is stopped with its process group and everything that descends from it, SIGTERM and then SIGKILL after 5
+seconds, so a `swift test` takes its `swiftpm-testing-helper` with it. At its start and its end a fast or full
+run looks for what was left in this checkout: a process whose parent is launchd, whose working directory is the
+checkout, and which is a `swiftpm-testing-helper` or carries that mark. It stops each one with its tree, prints
+one `orphans warn` line naming them, and keeps them in summary.json (`orphans`); nothing found prints nothing.
 
 A run watches the checkout it runs in (E-GATE-4). It records the commit HEAD names, the branch HEAD is on and
 the end of HEAD's reflog (its last line and its length) before its first line, and compares after every step. A difference means
@@ -95,6 +104,10 @@ import time
 import xml.etree.ElementTree as ET
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# HE-157: every command runs through scripts/proctree.py, beside this script (a copy of the gate needs a copy of it).
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.dont_write_bytecode = True
+import proctree  # noqa: E402
 # GATE_HOME moves the runs and the lock, so a test's run (E-GATE-1) never meets the lock of the run it is part of.
 GATE = os.environ.get("GATE_HOME") or os.path.join(ROOT, ".build", "gate")
 DOCS_ONLY = re.compile(r"^(docs/(?!TestCatalogue\.md$|perf/)|\.claude/|[^/]+\.md$|\.gitignore$)")
@@ -106,14 +119,18 @@ STEPS_FULL = ["lint", "selftest", "build", "test", "trace", "receipt", "validati
 TRACE_SECONDS = 300
 
 
-def sh(cmd, log=None, env=None, timeout=None, cwd=ROOT):
+def sh(cmd, log=None, env=None, timeout=None, cwd=ROOT, grace=proctree.GRACE):
+    """(exit code, output) of `cmd`. It runs in a session of its own with this checkout's mark in its environment
+    (HE-157, E-GATE-8): at `timeout` it is stopped with its process group and everything that descends from it,
+    SIGTERM then SIGKILL `grace` seconds later, and the code is 124; and whatever of its tree outlives the run is
+    found by the mark."""
     e = dict(os.environ)
     e.update(env or {})
+    e[proctree.MARK] = ROOT
     try:
-        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env=e, timeout=timeout)
-        code, out = r.returncode, r.stdout + r.stderr
-    except subprocess.TimeoutExpired as x:
-        code, out = 124, (x.stdout or "") + "\ngate: timed out after %ss\n" % timeout if isinstance(x.stdout, str) else "gate: timed out"
+        code, out, timed_out = proctree.run(cmd, cwd=cwd, env=e, timeout=timeout, grace=grace)
+        if timed_out:
+            code, out = 124, out + "\ngate: timed out after %ss\n" % timeout
     except FileNotFoundError:
         code, out = 127, "gate: %s not found" % cmd[0]
     if log:
@@ -716,6 +733,30 @@ def step_perf(r):
     r.note("perf", status, head, [l[6:] for l in lines[:-1]] if code not in (0, 4) or len(lines) > 1 else (), time.time() - t)
 
 
+def sweep(r, when, find=None, stop=None):
+    """E-GATE-8 (HE-157): what an earlier run, or this one, left in the checkout, at the run's `when` (`start` or
+    `end`). Each process `proctree.orphans` finds is stopped with its tree and named in an `orphans` warn line;
+    `summary.json` keeps them under `orphans.<when>`. Nothing found prints nothing. -> what was found."""
+    found = (find or (lambda: proctree.orphans(ROOT)))()
+    r.summary.setdefault("orphans", {})[when] = [{"pid": pid, "exe": exe, "why": why} for pid, exe, why in found]
+    if not found:
+        return found
+    left = (stop or proctree.stop_all)(found)
+    r.note("orphans", "warn", "stopped %d process(es) left in this checkout, at the run's %s: %s" % (
+        len(found), when, proctree.describe(found)), ["still alive after SIGKILL: %s" % " ".join(map(str, left))] if left else ())
+    return found
+
+
+def stop_on_term(grace=proctree.GRACE):
+    """A SIGTERM to the run stops the step command in flight with its tree first, which is in a session of its own
+    and so not reached by a signal to the run's group (HE-157); then the run dies of the SIGTERM, as it did."""
+    def stopped(*_):
+        proctree.stop_live(grace)
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        os.kill(os.getpid(), signal.SIGTERM)
+    signal.signal(signal.SIGTERM, stopped)
+
+
 def gpu_name():
     code, out = sh(["xcrun", "swift", "-e", 'import Metal; print("GPU=" + (MTLCreateSystemDefaultDevice()?.name ?? "none"))'], timeout=120)
     m = re.search(r"GPU=(.*)", out)
@@ -961,10 +1002,19 @@ def run(tier, ticket, base, run_dir):
     sys.stdout.flush()
     what = None
     try:
-        code = exit_code(idle(r) if tier == "idle" else steps(r, tier, gpu), r.failed)
-    except CheckoutMoved as x:
-        # E-GATE-4: the steps that are left would test a tree nobody recorded. Infrastructure, not the code.
-        what, code = str(x), 3
+        try:
+            if tier != "idle":
+                # E-GATE-8: the idle tier is the gate's own test, run in parallel under GATE_HOME: it never sweeps.
+                stop_on_term()
+                sweep(r, "start")
+            code = exit_code(idle(r) if tier == "idle" else steps(r, tier, gpu), r.failed)
+        except CheckoutMoved as x:
+            # E-GATE-4: the steps that are left would test a tree nobody recorded. Infrastructure, not the code.
+            what, code = str(x), 3
+        # The steps are over: nothing after this line is a step the checkout could move under.
+        r.start = None
+        if tier != "idle":
+            sweep(r, "end")
     finally:
         os.remove(lk)
     if what:
@@ -1022,6 +1072,66 @@ def covers(run_dir, rev, ticket, changed=None):
     if code_paths:
         return False, "changed since: " + " ".join(code_paths[:6])
     return True, "covered: %d docs-only path(s) changed since %s" % (len(changed), m["head"][:9])
+
+
+def process_checks(tmp, Noted):
+    """E-GATE-8 (HE-157): a step command stopped at its limit takes its tree with it, every command carries the
+    checkout's mark, a SIGTERM to the run stops the command in flight, and a sweep stops what was left behind
+    and nothing else. `Noted` is the self-test's run that keeps its notes."""
+    checks = []
+    pids_file = os.path.join(tmp, "limit.pids")
+    code, out = sh(proctree.fixture_command(pids_file), timeout=2, cwd=tmp, grace=0.5)
+    pids = proctree.fixture_pids(pids_file, 0)
+    checks.append(("E-GATE-8 a step command cut off at its limit is stopped with its child through gate.sh",
+                   code == 124 and out.endswith("\ngate: timed out after 2s\n") and pids is not None and proctree.gone(pids)))
+    proctree.kill_quietly(pids or ())
+    marked = sh([sys.executable, "-I", "-c", "import os; print(os.environ[%r])" % proctree.MARK], env={proctree.MARK: "x"})
+    checks.append(("E-GATE-8 every command carries this checkout's mark, whatever the caller's environment says",
+                   marked == (0, ROOT + "\n")))
+
+    # The run's handler, in a process of its own that loads this script and is then sent SIGTERM.
+    signalled_file = os.path.join(tmp, "signalled.pids")
+    body = ("import importlib.machinery, importlib.util, sys\n"
+            "loader = importlib.machinery.SourceFileLoader('gate', sys.argv[1])\n"
+            "gate = importlib.util.module_from_spec(importlib.util.spec_from_loader('gate', loader))\n"
+            "loader.exec_module(gate)\n"
+            "gate.stop_on_term(0.5)\n"
+            "gate.sh(gate.proctree.fixture_command(sys.argv[2]), cwd=sys.argv[3])\n")
+    p = subprocess.Popen([sys.executable, "-I", "-c", body, os.path.abspath(__file__), signalled_file, tmp],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    signalled = proctree.fixture_pids(signalled_file)
+    p.send_signal(signal.SIGTERM)
+    p.wait(timeout=60)
+    checks.append(("E-GATE-8 a SIGTERM to the run stops the step command in flight with its tree, then ends the run by it",
+                   p.returncode == -signal.SIGTERM and signalled is not None and proctree.gone(signalled)))
+    proctree.kill_quietly(signalled or ())
+
+    # A sweep over a folder of its own: a marked process whose parent is gone, and beside it an unmarked one (the
+    # shape of a `scripts/gate` started through `loop-log --pid`), which is left alone.
+    folder = os.path.join(tmp, "swept")
+    os.makedirs(folder)
+    orphan, bystander = proctree.spawn_orphan(folder, mark=folder), proctree.spawn_orphan(folder)
+    run = Noted(os.path.join(tmp, "sweep-run"))
+    found = sweep(run, "start", find=lambda: proctree.orphans(folder))
+    exe = found[0][1] if found else ""
+    rows = proctree.table()
+    checks.append(("E-GATE-8 the start of a run stops and names a marked process left in its checkout, and leaves an unmarked one",
+                   found == [(orphan, exe, "marked")]
+                   and run.notes == [("orphans", "warn", "stopped 1 process(es) left in this checkout, at the run's start: "
+                                      "pid %d (%s, marked)" % (orphan, exe), ())]
+                   and run.summary["orphans"] == {"start": [{"pid": orphan, "exe": exe, "why": "marked"}]}
+                   and not proctree.alive(orphan, rows) and proctree.alive(bystander, rows) and not run.failed))
+    proctree.kill_quietly([orphan, bystander])
+    quiet = Noted(os.path.join(tmp, "quiet-run"))
+    checks.append(("E-GATE-8 a run with nothing left prints no orphans line",
+                   sweep(quiet, "end", find=lambda: []) == [] and quiet.notes == []
+                   and quiet.summary == {"orphans": {"end": []}}))
+    stubborn = Noted(os.path.join(tmp, "stubborn-run"))
+    sweep(stubborn, "end", find=lambda: [(7, "x", "helper")], stop=lambda found: [7])
+    checks.append(("E-GATE-8 a process still alive after SIGKILL is named under the line",
+                   stubborn.notes == [("orphans", "warn", "stopped 1 process(es) left in this checkout, at the run's end: "
+                                       "pid 7 (x, helper)", ["still alive after SIGKILL: 7"])]))
+    return checks
 
 
 def self_test():
@@ -1498,6 +1608,7 @@ def self_test():
              and said.getvalue().splitlines()[2:] == ["checkout   FAIL the one line that does not look again", "build      ok   "]
              and watched.failed),
         ]
+        checks += process_checks(tmp, Noted)
     tdir = os.path.join(tmp, "childtests")
     os.makedirs(os.path.join(tdir, "Tests", "T"))
     with open(os.path.join(tdir, "Tests", "T", "M.swift"), "w") as f:
