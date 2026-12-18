@@ -59,10 +59,13 @@ def parse_table(text):
     return rows
 
 
-def table():
+PS = ("ps", "-axo", "pid=,ppid=,pgid=,stat=,comm=")
+
+
+def table(ps=PS):
     """The process table, or {} when `ps` cannot be run."""
     try:
-        r = subprocess.run(["ps", "-axo", "pid=,ppid=,pgid=,stat=,comm="], capture_output=True, text=True,
+        r = subprocess.run(list(ps), capture_output=True, text=True,
                            timeout=60, env=dict(os.environ, LC_ALL="C"), stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired):
         return {}
@@ -138,10 +141,23 @@ def stop(pid, grace=GRACE, child=None, group=True, ps=table):
     return sorted(seen), sorted(left)
 
 
+def group_has_members(pgid):
+    """Whether any process is in the group `pgid` (a zombie member counts): killpg with signal 0 is ESRCH when
+    there is none, EPERM when there is one this user may not signal."""
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
 def run(cmd, cwd=None, env=None, timeout=None, grace=GRACE):
     """Runs `cmd` in a session of its own. -> (exit code, stdout + stderr, whether the limit stopped it). At the
-    limit the whole tree is stopped (`stop`) and the output it wrote until then is kept. A command that is not
-    there raises FileNotFoundError, as subprocess does."""
+    limit the whole tree is stopped (`stop`) and the output it wrote until then is kept, also when a process
+    outside the tree still holds the pipes (then `run` returns KILL_WAIT seconds after the stop with what was
+    read). A command that is not there raises FileNotFoundError, as subprocess does."""
     p = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE, text=True, errors="replace", start_new_session=True)
     LIVE.add(p)
@@ -154,15 +170,17 @@ def run(cmd, cwd=None, env=None, timeout=None, grace=GRACE):
             stop(p.pid, grace, child=p)
             try:
                 out, err = p.communicate(timeout=KILL_WAIT)
-            except subprocess.TimeoutExpired:
-                # Something outside the tree holds the pipes: what was read is all there is.
+            except subprocess.TimeoutExpired as x:
+                # Something outside the tree holds the pipes: what was read is all there is. The exception
+                # carries it all, as bytes (communicate keeps what it read across calls).
                 for f in (p.stdout, p.stderr):
                     f.close()
                 p.wait()
-                out, err = "", ""
+                out, err = (b.decode("utf-8", "replace") if b else "" for b in (x.output, x.stderr))
         else:
-            # Ended by itself; a member it left in its group (one that let go of the pipes) goes too.
-            if any(row.pgid == p.pid for row in table().values()):
+            # Ended by itself; a member it left in its group (one that let go of the pipes) goes too. An empty
+            # group (ESRCH) is the common case and needs no process table.
+            if group_has_members(p.pid) and any(row.pgid == p.pid for row in table().values()):
                 stop(p.pid, grace, child=p)
     finally:
         LIVE.discard(p)
@@ -290,8 +308,10 @@ def orphans(root, rows=None, cwd=cwd_of, env=env_of, spare=()):
 
 
 def stop_all(found, grace=GRACE, ps=table):
-    """Stops each process `orphans` found with its tree (and its group, when it leads one). -> the pids still
-    alive afterwards."""
+    """Stops each process `orphans` found with its tree (and its group, when it leads one). One that does not lead
+    its group (a helper whose `swift test` died is in that test's group) is stopped with what descends from it,
+    and the other members of that group are left alone: each is stopped only when it is found itself. -> the pids
+    still alive afterwards."""
     left = []
     for pid, _, _ in found:
         rows = ps()
@@ -354,26 +374,51 @@ def gone(pids):
     return not any(alive(p, rows) for p in pids)
 
 
-def spawn_orphan(folder, mark=None, seconds=120):
-    """Starts a sleeping process in `folder` whose parent is gone at once (its parent is launchd): the shape of a
-    helper whose run ended. With `mark` it carries the gate's mark for that folder. It is a Python that sleeps,
-    not /bin/sleep: the environment of a platform binary cannot be read (KERN_PROCARGS2 refuses it). -> its pid."""
+def spawn_orphans(folder, mark=None, seconds=120, cmd=None, count=1, lead=True):
+    """Starts `count` sleeping processes in `folder` whose parent is gone at once (their parent is launchd): the
+    shape of a helper whose run ended. With `mark` they carry the gate's mark for that folder. By default each is
+    a Python that sleeps, not /bin/sleep: the environment of a platform binary cannot be read (KERN_PROCARGS2
+    refuses it); `cmd` starts another command instead, `seconds` appended. With `lead` each leads a session and
+    group of its own; without, they share the group of the launcher, which has ended, so none leads it (the shape
+    of a helper whose `swift test` died). -> their pids."""
+    import json
     env = dict(os.environ)
     env.pop(MARK, None)
     if mark:
         env[MARK] = mark
-    launcher = ("import subprocess, sys\n"
-                "p = subprocess.Popen([sys.executable, '-I', '-c', 'import sys, time; time.sleep(float(sys.argv[1]))',\n"
-                "                      sys.argv[1]], start_new_session=True, stdin=subprocess.DEVNULL,\n"
-                "                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
-                "print(p.pid)\n")
-    r = subprocess.run([sys.executable, "-I", "-c", launcher, str(seconds)], cwd=folder, env=env,
-                       capture_output=True, text=True, timeout=60)
-    pid = int(r.stdout.strip())
+    cmd = list(cmd or [sys.executable, "-I", "-c", "import sys, time; time.sleep(float(sys.argv[1]))"]) + [str(seconds)]
+    launcher = ("import json, subprocess, sys\n"
+                "spec = json.loads(sys.argv[1])\n"
+                "ps = [subprocess.Popen(spec['cmd'], start_new_session=spec['lead'], stdin=subprocess.DEVNULL,\n"
+                "                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) for _ in range(spec['count'])]\n"
+                "print(' '.join(str(p.pid) for p in ps))\n")
+    spec = json.dumps({"cmd": cmd, "count": count, "lead": lead})
+    # The launcher leads a group of its own, so the ones that stay in its group are not in the caller's.
+    r = subprocess.run([sys.executable, "-I", "-c", launcher, spec], cwd=folder, env=env, capture_output=True,
+                       text=True, timeout=60, start_new_session=True)
+    pids = [int(p) for p in r.stdout.split()]
     deadline = time.monotonic() + 10
-    while time.monotonic() < deadline and table().get(pid, Row((0, 0, "", "")))[0] != 1:
+    while time.monotonic() < deadline and any(table().get(p, Row((0, 0, "", "")))[0] != 1 for p in pids):
         time.sleep(POLL)
-    return pid
+    return pids
+
+
+def spawn_orphan(folder, mark=None, seconds=120, cmd=None):
+    """One process of `spawn_orphans`, leading its own group. -> its pid."""
+    return spawn_orphans(folder, mark, seconds, cmd)[0]
+
+
+def spawn_helper(folder, bin_dir, seconds=120):
+    """Starts, as `spawn_orphan` does with no mark, a real process whose executable is named
+    swiftpm-testing-helper: a copy, in `bin_dir`, of the interpreter running this (the executable `ps` names for
+    it), that sleeps. `ps` names the file executed, not argv[0] nor a script's name, and a copy of a platform
+    binary such as /bin/sleep is killed at its start. -> its pid."""
+    import shutil
+    helper = os.path.join(bin_dir, HELPERS[0])
+    os.makedirs(bin_dir, exist_ok=True)
+    shutil.copy(table()[os.getpid()].exe, helper)
+    return spawn_orphan(folder, seconds=seconds,
+                        cmd=[helper, "-I", "-c", "import sys, time; time.sleep(float(sys.argv[1]))"])
 
 
 def kill_quietly(pids):
@@ -516,8 +561,58 @@ def self_test():
             globals()["KILL_WAIT"] = real_wait
         escaped = int(open(escaped_file).read())
         checks.append(("a process outside the tree that holds the pipes does not hold the runner: it returns, stopped, "
-                       "without the output", escaped_run == (-15, "", True) and took < 10 and not gone([escaped])))
+                       "with the output read until then", escaped_run == (-15, "before\n", True) and took < 10
+                       and not gone([escaped])))
         kill_quietly([escaped])
+        # A command that ends with nothing left in its group: no process table is read for it.
+        reads = []
+        real_table = globals()["table"]
+        globals()["table"] = lambda *a: reads.append(1) or real_table(*a)
+        try:
+            quick = run([sys.executable, "-I", "-c", "pass"])
+        finally:
+            globals()["table"] = real_table
+        ended = subprocess.Popen(["true"], start_new_session=True)
+        ended.wait()
+        checks += [
+            ("a command that ends with an empty group is not followed by a process table read",
+             quick == (0, "", False) and reads == []),
+            ("a group has members: this one; launchd's, which this user may not signal; not one whose leader ended alone",
+             group_has_members(os.getpgrp()) and group_has_members(1) and not group_has_members(ended.pid)),
+            ("a positive pid that is gone gives no folder and no environment",
+             cwd_of(ended.pid) is None and env_of(ended.pid) is None),
+            ("a ps that cannot be run gives no table", table(("no-such-command-hearth",)) == {}),
+        ]
+        # A process the table always shows alive: `stop` gives up KILL_WAIT seconds after SIGKILL and names it.
+        p = subprocess.Popen(["sleep", "60"], start_new_session=True)
+        globals()["KILL_WAIT"] = 0.3
+        try:
+            started = time.monotonic()
+            stubborn = stop(p.pid, 0.2, group=False, ps=lambda: {p.pid: Row((1, p.pid, "S", "sleep"))})
+            took = time.monotonic() - started
+        finally:
+            globals()["KILL_WAIT"] = real_wait
+        p.wait()
+        checks.append(("a process still alive after SIGKILL and KILL_WAIT is named as left, and stop returns",
+                       stubborn == ([p.pid], [p.pid]) and took < 5 and p.returncode == -15))
+        # Two marked orphans in the group of a launcher that ended: neither leads it (a helper whose `swift test`
+        # died). stop_all stops the one it is given and leaves the other member of the group alone.
+        member, other = spawn_orphans(tmp, mark=tmp, count=2, lead=False)
+        rows = table()
+        shape = (rows[member].ppid, rows[other].ppid) == (1, 1) and rows[member].pgid == rows[other].pgid \
+            and rows[member].pgid not in (member, other, os.getpgrp())
+        named = {f[0]: f[2] for f in orphans(tmp)}
+        left = stop_all([f for f in orphans(tmp) if f[0] == member], grace=1)
+        rows = table()
+        checks.append(("stop_all stops an orphan that does not lead its group, and not the other member of that group",
+                       shape and named.get(member) == named.get(other) == "marked" and left == []
+                       and not alive(member, rows) and alive(other, rows)))
+        kill_quietly([member, other])
+        # A real process whose executable is named swiftpm-testing-helper is found by that name, with no mark.
+        hpid = spawn_helper(tmp, os.path.join(tmp, "bin"))
+        checks.append(("a real swiftpm-testing-helper whose parent is gone is an orphan of its folder by its name",
+                       [f for f in orphans(tmp) if f[0] == hpid] == [(hpid, HELPERS[0], "helper")]))
+        kill_quietly([hpid])
         both = run([sys.executable, "-I", "-c", "import sys; print('o'); print('e', file=sys.stderr)"])
         try:
             run(["no-such-command-hearth"])
@@ -531,7 +626,7 @@ def self_test():
         real_tmp = os.path.realpath(tmp)
         checks += [
             ("the real cwd and environment of a fixture", cwd_of(pid) == real_tmp and (env_of(pid) or {}).get(MARK) == tmp),
-            ("pid 0 and a pid that is gone give no folder and no environment",
+            ("pid 0 and a negative pid give no folder and no environment",
              cwd_of(0) is None and env_of(0) is None and cwd_of(-3) is None and env_of(-3) is None),
             ("a marked sleep whose parent is gone is an orphan of its folder, and of no other",
              [f[2] for f in orphans(tmp) if f[0] == pid] == ["marked"]
