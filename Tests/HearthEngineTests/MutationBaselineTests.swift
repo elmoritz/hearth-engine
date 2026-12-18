@@ -343,6 +343,10 @@ struct MutationRepo {
         enum Answer: Equatable {
             case exit(Int)
             case hang
+            /// Never ends by itself, and has a child that ignores SIGTERM and allocates in a loop (proctree.py's
+            /// fixture, E-GATE-8): the shape of a `swift test` with its `swiftpm-testing-helper`. The two pids are
+            /// in `stand-in/hang.pids` once both run.
+            case hangWithChild
         }
 
         let command: String
@@ -363,8 +367,11 @@ struct MutationRepo {
         for folder in ["Sources/E", "scripts", "stand-in"] {
             try files.createDirectory(at: url.appendingPathComponent(folder), withIntermediateDirectories: true)
         }
-        try files.copyItem(
-            at: Repo.root.appendingPathComponent("scripts/mutate.py"), to: url.appendingPathComponent("scripts/mutate.py"))
+        // The script runs every command through `proctree.py` beside it (HE-157).
+        for script in ["mutate.py", "proctree.py"] {
+            try files.copyItem(
+                at: Repo.root.appendingPathComponent("scripts/\(script)"), to: url.appendingPathComponent("scripts/\(script)"))
+        }
         try write("// swift-tools-version: 6.0\n", to: "Package.swift")
         for change in changes {
             try write(change.base ?? "", to: change.path)
@@ -391,6 +398,9 @@ struct MutationRepo {
                 while IFS='|' read -r needle answer; do
                     if grep -rqF -- "$needle" Sources; then
                         if [ "$answer" = hang ]; then exec sleep 120; fi
+                        if [ "$answer" = hangWithChild ]; then
+                            exec python3 -I -B -c 'import os, sys; sys.path.insert(0, "scripts"); import proctree; c = proctree.fixture_command(sys.argv[1]); os.execv(c[0], c)' "$here/hang.pids"
+                        fi
                         echo "the stand-in met: $needle"
                         exit "$answer"
                     fi
@@ -412,6 +422,7 @@ struct MutationRepo {
                 switch rule.answer {
                 case .exit(let code): "\(rule.needle)|\(code)"
                 case .hang: "\(rule.needle)|hang"
+                case .hangWithChild: "\(rule.needle)|hangWithChild"
                 }
             }
             try write(lines.joined(separator: "\n") + "\n", to: "stand-in/\(command).rules")

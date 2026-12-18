@@ -29,6 +29,11 @@ whatever the budget buys lies over the whole diff, and a shorter plan is the sta
 It edits the working tree and restores every file, also on an interrupt. It refuses a tree with
 tracked changes, and nothing else may build in this checkout while it runs.
 
+Every build and test runs in a session of its own through scripts/proctree.py, beside this script (HE-157,
+E-GATE-8): a limit stops the command with its process group and everything that descends from it, SIGTERM then
+SIGKILL after 5 seconds, so a `swift test` takes its `swiftpm-testing-helper` with it. A SIGINT or SIGTERM to this
+script stops the command in flight the same way before it restores the tree and exits 130.
+
 Before the first mutant it builds and runs the tests unmutated. When that baseline is red (E-GATE-2)
 it prints one line per test that failed, with the test's first issue (the first eight tests, then a
 count of the rest), and writes every baseline command with its whole output to --baseline-out; a
@@ -52,6 +57,10 @@ import sys
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# HE-157: every command runs through scripts/proctree.py, beside this script, so a limit stops its whole tree.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.dont_write_bytecode = True
+import proctree  # noqa: E402
 
 # (name, pattern, replacement). Spaces around binary operators keep generics, arrows and ranges out.
 OPERATORS = [
@@ -83,11 +92,11 @@ TIMED_OUT = 124
 
 
 def sh(cmd, cwd=ROOT, timeout=None):
-    try:
-        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
-        return r.returncode, r.stdout + r.stderr
-    except subprocess.TimeoutExpired:
-        return TIMED_OUT, "timeout"
+    """(exit code, output) of `cmd`, run in a session of its own (HE-157, E-GATE-8): at `timeout` the command, its
+    process group and everything that descends from it are stopped, SIGTERM then SIGKILL, before this returns
+    `TIMED_OUT`. A `swift test` stopped here takes its `swiftpm-testing-helper` with it."""
+    code, out, timed_out = proctree.run(cmd, cwd=cwd, timeout=timeout)
+    return (TIMED_OUT, "timeout") if timed_out else (code, out)
 
 
 def outcome(code):
@@ -340,6 +349,25 @@ def summary(results, total, planned, elapsed, limit, factor, baseline):
     return lines + ([last] if last else [])
 
 
+def restore(originals, root=ROOT):
+    """Writes every file `originals` holds back as it was."""
+    for path, text in originals.items():
+        with open(os.path.join(root, path), "w", encoding="utf-8") as f:
+            f.write(text)
+
+
+def on_signal(originals, root=ROOT):
+    """From the first build on, SIGINT and SIGTERM stop the command in flight with its tree (it is in a session of
+    its own, which the signal did not reach; HE-157), put back the files of `originals` and exit 130."""
+    def interrupted(*_):
+        proctree.stop_live()
+        restore(originals, root)
+        print("mutate: interrupted; tree restored")
+        sys.exit(130)
+    signal.signal(signal.SIGINT, interrupted)
+    signal.signal(signal.SIGTERM, interrupted)
+
+
 def run(a):
     refused = limits_error(a.case_factor, a.case_floor, a.baseline_seconds)
     if refused:
@@ -358,6 +386,8 @@ def run(a):
         print("mutate: 0 mutants (no mutable changed line under Sources/)")
         return 0
     test = ["swift", "test", "--skip-build"] + (["--filter", a.filter] if a.filter else [])
+    originals = {}
+    on_signal(originals)
     runs, baseline, stage = [(BUILD,) + sh(BUILD)], 0.0, "build"
     if runs[-1][1] == 0:
         # E-GATE-7: the unmutated run of the command every mutant gets is timed; the case limit follows it.
@@ -373,22 +403,11 @@ def run(a):
         print("\n".join(baseline_report(stage, runs[-1][2], kept)))
         return 1
     limit = case_limit(baseline, a.case_factor, a.case_floor)
-    originals, results, started = {}, [], time.monotonic()
-
-    def restore(*_):
-        for path, text in originals.items():
-            with open(os.path.join(ROOT, path), "w", encoding="utf-8") as f:
-                f.write(text)
-        if _:
-            print("mutate: interrupted; tree restored")
-            sys.exit(130)
-
-    signal.signal(signal.SIGINT, restore)
-    signal.signal(signal.SIGTERM, restore)
+    results, started = [], time.monotonic()
     try:
         results = run_mutants(picked, originals, test, limit, a.seconds, a.baseline_seconds)
     finally:
-        restore()
+        restore(originals)
     sh(BUILD)
     code, out = sh(["git", "status", "--porcelain", "--untracked-files=no"])
     print("\n".join(summary(results, total, len(picked), time.monotonic() - started, limit, a.case_factor, baseline)))
@@ -635,6 +654,54 @@ def timeout_checks():
     return checks
 
 
+def process_checks():
+    """E-GATE-8 (HE-157): a command this script stops at its limit takes its whole tree with it. The fixture is
+    proctree's: a parent whose child ignores SIGTERM and allocates in a loop."""
+    import tempfile
+    checks = []
+    with tempfile.TemporaryDirectory() as tmp:
+        pids_file = os.path.join(tmp, "limit.pids")
+        said = sh(proctree.fixture_command(pids_file), cwd=tmp, timeout=2)
+        pids = proctree.fixture_pids(pids_file, 0)
+        checks.append(("E-GATE-8 a command whose child ignores SIGTERM and allocates is stopped at its limit through "
+                       "mutate.sh, both pids gone", said == (TIMED_OUT, "timeout") and pids is not None and proctree.gone(pids)))
+        proctree.kill_quietly(pids or ())
+
+        # What `sh` was until HE-157: the limit kills the direct child alone.
+        old_file = os.path.join(tmp, "old.pids")
+        try:
+            subprocess.run(proctree.fixture_command(old_file), cwd=tmp, capture_output=True, text=True, timeout=2)
+            old_stopped = False
+        except subprocess.TimeoutExpired:
+            old_stopped = True
+        old = proctree.fixture_pids(old_file, 0)
+        rows = proctree.table()
+        checks.append(("E-GATE-8 negative control: subprocess.run with a timeout leaves the child alive",
+                       old_stopped and old is not None and not proctree.alive(old[0], rows) and proctree.alive(old[1], rows)))
+        proctree.kill_quietly(old or ())
+
+        # A signal to the script stops the command in flight with its tree and puts the files back.
+        here = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(tmp, "a.txt"), "w") as f:
+            f.write("mutated")
+        signalled_file = os.path.join(tmp, "signalled.pids")
+        body = ("import sys\nsys.path.insert(0, sys.argv[1])\nsys.dont_write_bytecode = True\nimport mutate, proctree\n"
+                "mutate.on_signal({'a.txt': 'before'}, root=sys.argv[2])\n"
+                "mutate.sh(proctree.fixture_command(sys.argv[3]), cwd=sys.argv[2])\n")
+        p = subprocess.Popen([sys.executable, "-I", "-c", body, here, tmp, signalled_file], stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, text=True)
+        signalled = proctree.fixture_pids(signalled_file)
+        p.send_signal(signal.SIGTERM)
+        out = p.communicate(timeout=60)[0]
+        with open(os.path.join(tmp, "a.txt")) as f:
+            text = f.read()
+        checks.append(("E-GATE-8 a SIGTERM to the script stops the command in flight with its tree, restores and exits 130",
+                       p.returncode == 130 and out == "mutate: interrupted; tree restored\n" and text == "before"
+                       and signalled is not None and proctree.gone(signalled)))
+        proctree.kill_quietly(signalled or ())
+    return checks
+
+
 def self_test():
     names = lambda text: [n for n, _ in mutants_for_line(text)]
     one = lambda text, name: dict(mutants_for_line(text)).get(name)
@@ -659,6 +726,7 @@ def self_test():
     ]
     checks += baseline_checks()
     checks += timeout_checks()
+    checks += process_checks()
     failed = [n for n, ok in checks if not ok]
     for n in failed:
         print("FAIL " + n)
