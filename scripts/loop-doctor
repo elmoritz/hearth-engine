@@ -26,6 +26,10 @@ Checks, in order (all run; the report lists every failure):
   board         scripts/tickets check over the milestone's open tickets: no state left inconsistent by an earlier run
   allow-rules   every `scripts/tickets <verb>` the implementer runs has an allow rule in .claude/settings.json,
                 and the implementer's instructions never chain or prefix a ticket call (runs 3 and 4 halted on this)
+  orphans       no process an earlier gate run left in this checkout is alive (HE-157, E-GATE-8): a launchd child
+                working here that is a `swiftpm-testing-helper` or carries the gate's mark (scripts/proctree.py).
+                On 2026-12-11 fifteen such helpers, one at 61 GB, held the Mac's memory. The doctor only names
+                them; the next gate run stops them at its start. A live gate run (.build/gate/lock) is spared
 
 GitHub is only read. A write would post an event comment on every run.
 """
@@ -196,9 +200,35 @@ def lock_here(root=ROOT, pid=None):
     return os.path.join(root, LOCK), me, table
 
 
-def doctor(milestone, root=ROOT, runner=run, read=None, lock=None):
+def gate_pid(root):
+    """The pid in the gate's lock of the checkout `root`, or None."""
+    try:
+        with open(os.path.join(root, ".build", "gate", "lock")) as f:
+            return int(f.read().split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def orphans_here(root):
+    """What earlier gate runs left in the checkout `root` (scripts/proctree.py), sparing a live run's own pid."""
+    sys.path.insert(0, os.path.join(ROOT, "scripts"))
+    sys.dont_write_bytecode = True
+    import proctree
+    pid = gate_pid(root)
+    return proctree.orphans(root, spare=() if pid is None else (pid,))
+
+
+def orphans_check(found):
+    """The doctor's `orphans` check from what was found: (ok, detail)."""
+    if not found:
+        return True, "no process left behind in this checkout"
+    return False, "%d process(es) left behind in this checkout: %s; the next gate run stops them, or kill them now" % (
+        len(found), ", ".join("pid %d (%s, %s)" % f for f in found))
+
+
+def doctor(milestone, root=ROOT, runner=run, read=None, lock=None, orphans=None):
     """-> list of (check, ok, detail). `lock` gives the loop lock's (state, detail); by default this checkout's,
-    judged for the caller's session."""
+    judged for the caller's session. `orphans` gives what earlier gate runs left; by default in `root`."""
     read = read or (lambda p: open(os.path.join(root, p), encoding="utf-8").read())
     if lock is None:
         path, me, table = lock_here(root)
@@ -236,6 +266,8 @@ def doctor(milestone, root=ROOT, runner=run, read=None, lock=None):
     except OSError as x:
         probs = [str(x)]
     res.append(("allow-rules", not probs, "; ".join(probs) or "%s matches %s" % (IMPLEMENTER, SETTINGS)))
+    ok, detail = orphans_check((orphans or (lambda: orphans_here(root)))())
+    res.append(("orphans", ok, detail))
     return res
 
 
@@ -429,6 +461,42 @@ def lock_checks(go, healthy):
     return checks
 
 
+def orphan_checks(go, healthy):
+    """E-GATE-8 (HE-157): the doctor names what earlier gate runs left, over a stand-in list and over a real process
+    in a checkout of its own, and spares the pid of a live gate run."""
+    import tempfile
+    sys.path.insert(0, os.path.join(ROOT, "scripts"))
+    sys.dont_write_bytecode = True
+    import proctree
+    two = [(41, "swiftpm-testing-helper", "helper"), (42, "Python", "marked")]
+    checks = [
+        ("E-GATE-8 orphans fail the orphans check alone and are named",
+         go(healthy, orphans=two) == dict(go(healthy), orphans=False)
+         and go(healthy, orphans=two, details=True)["orphans"] == (False, "2 process(es) left behind in this checkout: "
+                                                                   "pid 41 (swiftpm-testing-helper, helper), pid 42 (Python, marked); "
+                                                                   "the next gate run stops them, or kill them now")),
+        ("E-GATE-8 none passes", go(healthy, details=True)["orphans"] == (True, "no process left behind in this checkout")),
+    ]
+    with tempfile.TemporaryDirectory() as tmp:
+        checkout = os.path.join(tmp, "checkout")
+        os.makedirs(os.path.join(checkout, ".build", "gate"))
+        pid = proctree.spawn_orphan(checkout, mark=checkout)
+        found = go(healthy, root=checkout, orphans=None, details=True)["orphans"]
+        with open(os.path.join(checkout, ".build", "gate", "lock"), "w") as f:
+            f.write("%d\n" % pid)
+        spared = go(healthy, root=checkout, orphans=None, details=True)["orphans"]
+        rows = proctree.table()
+        checks += [
+            ("E-GATE-8 the doctor fails its orphans check on a process left in a checkout and names it, and stops nothing",
+             found[0] is False and found[1].startswith("1 process(es) left behind in this checkout: pid %d (" % pid)
+             and found[1].endswith(", marked); the next gate run stops them, or kill them now") and proctree.alive(pid, rows)),
+            ("E-GATE-8 the pid of a live gate run is spared", spared == (True, "no process left behind in this checkout")
+             and gate_pid(checkout) == pid and gate_pid(tmp) is None),
+        ]
+        proctree.kill_quietly([pid])
+    return checks
+
+
 def self_test():
     good_impl ="1. Claim: `git switch main`, then `scripts/tickets claim N --auto`.\nrun `scripts/tickets section N --heading H`"
     good_set = json.dumps({"permissions": {"allow": ["Bash(scripts/tickets claim:*)", "Bash(scripts/tickets section:*)"]}})
@@ -449,9 +517,12 @@ def self_test():
 
     # The doctor of these cases never reads this checkout's lock: a loop may be live here while they run.
     # `lock=None` with a `root` is the doctor's own reading of the lock below that folder.
-    def go(answers, f=files, m="engine-01", lock=("absent", "no loop holds this checkout"), root=ROOT):
-        return {c: ok for c, ok, _ in doctor(m, root=root, runner=fake(answers), read=lambda p: f[p],
-                                             lock=(lambda: lock) if lock else None)}
+    # Nor does it look for this checkout's orphans unless a case says `orphans=None`: a gate may be running here.
+    def go(answers, f=files, m="engine-01", lock=("absent", "no loop holds this checkout"), root=ROOT, orphans=(),
+           details=False):
+        res = doctor(m, root=root, runner=fake(answers), read=lambda p: f[p], lock=(lambda: lock) if lock else None,
+                     orphans=None if orphans is None else (lambda: list(orphans)))
+        return {c: (ok, detail) if details else ok for c, ok, detail in res}
 
     def with_(**kw):
         d = dict(healthy)
@@ -459,7 +530,7 @@ def self_test():
         return d
 
     checks = [
-        ("a healthy setup passes every check", all(go(healthy).values()) and len(go(healthy)) == 7),
+        ("a healthy setup passes every check", all(go(healthy).values()) and len(go(healthy)) == 8),
         ("a tool that fails its self-test fails tickets-tool only",
          go(with_(**{"scripts/tickets --sync-tool": (2, "fails its self-test")})) == dict(go(healthy), **{"tickets-tool": False})),
         ("a missing toolchain fails toolchain only",
@@ -479,6 +550,7 @@ def self_test():
             open(os.path.join(ROOT, SETTINGS), encoding="utf-8").read())),
     ]
     checks += lock_checks(go, healthy)
+    checks += orphan_checks(go, healthy)
     failed = [n for n, ok in checks if not ok]
     for n in failed:
         print("FAIL " + n)
