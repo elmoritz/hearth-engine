@@ -19,8 +19,9 @@ It is evidence a test reads. It is not a second source of truth and nothing a pe
 
 ## `scene`
 
-`name`, `view`, `source` (`catalogue` or `file`; `live` is reserved in version 4 for a frame a running renderer
-presented, #89, and nothing writes it yet), `time` (seconds as a `Double`; `null` for a scene file, which holds one
+`name`, `view`, `source` (`catalogue` or `file`; since version 4 `live`, a frame a running host's frame loop
+presented, written by `FrameReport(presented:name:view:)` in debug builds only, #89: its `time` is the frame's
+engine time and it has no observed half), `time` (seconds as a `Double`; `null` for a scene file, which holds one
 frame and no time), `target`, `sha256`: the hash of the frame as a scene file of one view, canonically encoded,
 and since version 4 `camera`: the frame's camera as a scene file writes it (`pixelsPerPoint`, `scale`,
 `translation` `[x, y]`, `Double`s), `null` for a frame in target pixels.

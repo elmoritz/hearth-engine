@@ -694,6 +694,28 @@ import Testing
         #expect(unexplained == ["Tests/EngineTests/T.swift:1: [debug-report]"])
     }
 
+    @Test func `E-DBG-4 the gate's full tier runs the release step and its self-test passes`() throws {
+        let gate = try Repo.read("scripts/gate")
+        #expect(gate.contains("\"tsan\", \"ios\",\n              \"release\", \"diffcov\", \"mutation\", \"perf\"]"))
+        #expect(gate.contains("step_ios, step_release, step_diffcov"))
+        let start = try #require(gate.range(of: "def step_release(r):"))
+        let end = try #require(gate.range(of: "\ndef ", range: start.upperBound..<gate.endIndex))
+        let step = gate[start.upperBound..<end.lowerBound]
+        #expect(step.contains("[\"swift\", \"build\", \"-c\", \"release\", \"--target\", \"HearthHarness\"]"))
+        #expect(step.contains("harness_script().build_path(ROOT)") && step.contains("(\"release\", os.path.join(os.path.dirname(debug), \"release\")") && step.contains("[\"nm\", \"-j\"] + files"))
+        #expect(step.contains("release_note(objects, found)") && step.contains("r.note(\"release\", status, detail, lines"))
+        // What it looks for is what the lint reads and the debug build declares.
+        #expect(gate.contains("DEBUG_ONLY_SYMBOLS = (\"debug" + "Recording\", \"debug" + "Frame\", \"Debug" + "Frame\", \"capture"
+            + "NextFrame\", \"9presented4name4view\")"))
+        for row in ["a debug-only symbol in the release objects fails the step", "a scan that finds nothing in the debug objects fails the step",
+                    "a module without objects fails the step", "debug_symbols reads mangled names",
+                    "module_objects lists each library's objects, nested too, and nothing else"] {
+            #expect(gate.contains("\"E-DBG-4 \(row)\""), "\(row)")
+        }
+        let tested = try Repo.script("gate", ["--self-test"])
+        #expect(tested.code == 0 && !tested.output.contains("FAIL"), "\(tested.output)")
+    }
+
     // MARK: B-TOOL-1
 
     @Test func `B-TOOL-1 the check passes where the Metal Toolchain is installed`() throws {

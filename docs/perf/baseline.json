@@ -356,6 +356,11 @@
    "unit": "ratio",
    "value": 1.0009296548749242
   },
+  "loop.recording_plans.per_frame": {
+   "kind": "count",
+   "unit": "plans",
+   "value": 0.0
+  },
   "pick.plan_allocations_300_hit_sprites": {
    "kind": "count",
    "unit": "allocations",

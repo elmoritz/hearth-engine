@@ -41,7 +41,12 @@ full (once per review round, started by the loop) adds:
               runner's project, Apps/DeviceRunner (the app and its UI test target), whose listing must
               name its scheme (B-HOST-1). Nothing in the gate reaches the network; a run on a real
               device is started by hand, outside the gate (HE-158)
-  diffcov     changed lines under Sources/ that no test executed (needs --base; below GATE_DIFFCOV_MIN,
+  release     swift build -c release --target HearthHarness (the engine with it), then nm over the objects of
+              HearthEngine and HearthHarness in the release and the debug build: the release objects hold
+              none of the debug report's and capture's symbols (DEBUG_ONLY_SYMBOLS, HEARTH_DEBUG_REPORT is
+              defined for debug builds only), the debug objects every one, so a scan that sees nothing
+              fails; a library without objects fails (E-DBG-4, HE-89)
+  diffcov    changed lines under Sources/ that no test executed (needs --base; below GATE_DIFFCOV_MIN,
               default 90, the step fails; `// cov:allow - why` exempts a line)
   mutation    scripts/mutate.py over the changed lines (needs --base); survivors are evidence for the
               reviewer, never a failure by themselves. When the unmutated tests are red the step names
@@ -113,7 +118,7 @@ GATE = os.environ.get("GATE_HOME") or os.path.join(ROOT, ".build", "gate")
 DOCS_ONLY = re.compile(r"^(docs/(?!TestCatalogue\.md$|perf/)|\.claude/|[^/]+\.md$|\.gitignore$)")
 STEPS_FAST = ["lint", "build", "test", "trace", "receipt"]
 STEPS_FULL = ["lint", "selftest", "build", "test", "trace", "receipt", "validation", "repeat", "tsan", "ios",
-              "diffcov", "mutation", "perf"]
+              "release", "diffcov", "mutation", "perf"]
 # The trace step's limit. With --ticket it asks the tracker, which catalogue.py gives 120 seconds; the rest of a
 # trace is seconds. A trace cut off here is exit 124.
 TRACE_SECONDS = 300
@@ -607,6 +612,64 @@ def step_ios(r):
            error_lines(out) if code else (), time.time() - t)
 
 
+# E-DBG-4 (HE-89): what a debug build holds for a running host's frame report and capture and a release build must
+# not, as `nm` prints it: each a Swift identifier inside the mangled names, the last the labels of
+# `FrameReport.init(presented:name:view:)`. The libraries a game links, read in both builds.
+DEBUG_ONLY_SYMBOLS = ("debugRecording", "debugFrame", "DebugFrame", "captureNextFrame", "9presented4name4view")
+RELEASE_MODULES = ("HearthEngine", "HearthHarness")
+
+
+def debug_symbols(nm_output):
+    """Those of DEBUG_ONLY_SYMBOLS that occur in `nm` output, in that order."""
+    return [s for s in DEBUG_ONLY_SYMBOLS if s in nm_output]
+
+
+def module_objects(bin_path):
+    """{module: [its object files]} of RELEASE_MODULES under a build's products directory; none for no directory."""
+    return {m: sorted(glob.glob(os.path.join(bin_path, m + ".build", "**", "*.o"), recursive=True)) if bin_path else []
+            for m in RELEASE_MODULES}
+
+
+def release_note(objects, found):
+    """The release step's line from the object files of each build ({"debug"|"release": {module: [paths]}}) and the
+    debug-only symbols `nm` found in each ({build: [names]}). -> (status, detail, lines). A build that left a module
+    no object proves nothing; neither does a scan that does not find, in the debug build, the symbols it looks for."""
+    lines = ["no object of %s in the %s build" % (m, build) for build in ("debug", "release") for m in RELEASE_MODULES
+             if not objects.get(build, {}).get(m)]
+    if lines:
+        return "FAIL", "the objects to read are missing", lines
+    unseen = [s for s in DEBUG_ONLY_SYMBOLS if s not in found.get("debug", [])]
+    if unseen:
+        return "FAIL", "the scan cannot see what it looks for", ["not in the debug build's objects: " + ", ".join(unseen)]
+    if found.get("release"):
+        return "FAIL", "the release build holds debug-only symbols", ["in the release build's objects: " + ", ".join(found["release"])]
+    return "ok", "%s in release hold none of %d debug-only symbols (all %d in debug)" % (
+        " and ".join(RELEASE_MODULES), len(DEBUG_ONLY_SYMBOLS), len(DEBUG_ONLY_SYMBOLS)), []
+
+
+def step_release(r):
+    """E-DBG-4: a release build of the libraries holds none of what the debug report and capture are made of."""
+    t = time.time()
+    code, out = sh(["swift", "build", "-c", "release", "--target", "HearthHarness"], r.log("release"), timeout=3600)
+    if code != 0:
+        r.note("release", "FAIL", "swift build -c release --target HearthHarness", error_lines(out), time.time() - t)
+        return
+    objects, found = {}, {}
+    # The debug build's products folder by the wrapper's one lookup (E-GATE-5); the release build's beside it, as
+    # the package manager lays them out. A folder that is not there has no objects, and the step fails on that.
+    debug = harness_script().build_path(ROOT)[0] or ""
+    for build, path in (("debug", debug), ("release", os.path.join(os.path.dirname(debug), "release") if debug else "")):
+        objects[build] = module_objects(path)
+        files = [f for fs in objects[build].values() for f in fs]
+        # Not logged: every symbol of two modules. The log keeps what was found.
+        found[build] = debug_symbols(sh(["nm", "-j"] + files)[1]) if files else []
+        with open(r.log("release"), "a", encoding="utf-8") as f:
+            f.write("nm -j over %d %s object(s) under %s: %s\n" % (len(files), build, path or "no folder",
+                                                                  ", ".join(found[build]) or "none"))
+    status, detail, lines = release_note(objects, found)
+    r.note("release", status, detail, lines, time.time() - t)
+
+
 def lcov_lines():
     """{relative path: {line: count}} from the coverage run, or None."""
     code, out = sh(["swift", "test", "--show-codecov-path"])
@@ -974,7 +1037,8 @@ def steps(r, tier, gpu):
             if tier == "full":
                 why = skip_reason(green, infra)
                 if why is None:
-                    for fn in (step_validation, step_repeat, step_tsan, step_ios, step_diffcov, step_mutation, step_perf):
+                    for fn in (step_validation, step_repeat, step_tsan, step_ios, step_release, step_diffcov, step_mutation,
+                               step_perf):
                         fn(r)
                 else:
                     for s in after_red_tests(tier):
@@ -1209,7 +1273,7 @@ def self_test():
          STEPS_FAST[-2:] == ["trace", "receipt"] and STEPS_FULL[STEPS_FULL.index("trace") + 1] == "receipt"
          and STEPS_FULL.index("receipt") == 5),
         ("a red test step of a full run skips exactly validation to perf: trace and receipt still run",
-         after_red_tests("full") == ["validation", "repeat", "tsan", "ios", "diffcov", "mutation", "perf"]
+         after_red_tests("full") == ["validation", "repeat", "tsan", "ios", "release", "diffcov", "mutation", "perf"]
          and after_red_tests("full") == STEPS_FULL[STEPS_FULL.index("receipt") + 1:]
          and not {"test", "trace", "receipt"} & set(after_red_tests("full"))),
         ("a failed build skips test, trace, receipt and everything after; a fast run has nothing after its receipt",
@@ -1268,8 +1332,47 @@ def self_test():
             "failed assertion `bad'\nShader Validation Error: out of bounds\nx Metal API Validation Error: y\n")
          == (["-[MTLDebugRenderCommandEncoder setVertexBuffer:offset:atIndex:]:1 failed assertion `bad'",
               "Shader Validation Error: out of bounds", "x Metal API Validation Error: y"], {"API"})),
+        ("E-DBG-4 debug_symbols reads mangled names", debug_symbols(
+            "a.o:\n$s12HearthEngine9FrameLoopC14debugRecordingSbvg\n$s12HearthEngine10DebugFrameVMn\n")
+         == ["debugRecording", "DebugFrame"]
+         and debug_symbols("$s13HearthHarness11FrameReportV9presented4name4viewAC0A6Engine10DebugFrameV_S2StKcfC")
+         == ["DebugFrame", "9presented4name4view"]
+         and debug_symbols("$s12HearthEngine9FrameLoopC9presentedAA14PresentedFrameVSgvg\n") == [] and debug_symbols("") == []),
+        ("E-DBG-4 a release build that holds none of the symbols, read where the debug build holds them all, is ok",
+         release_note({b: {m: ["x.o"] for m in RELEASE_MODULES} for b in ("debug", "release")},
+                      {"debug": list(DEBUG_ONLY_SYMBOLS), "release": []})
+         == ("ok", "HearthEngine and HearthHarness in release hold none of 5 debug-only symbols (all 5 in debug)", [])),
+        ("E-DBG-4 a debug-only symbol in the release objects fails the step",
+         release_note({b: {m: ["x.o"] for m in RELEASE_MODULES} for b in ("debug", "release")},
+                      {"debug": list(DEBUG_ONLY_SYMBOLS), "release": ["debugRecording", "DebugFrame"]})
+         == ("FAIL", "the release build holds debug-only symbols", ["in the release build's objects: debugRecording, DebugFrame"])),
+        ("E-DBG-4 a scan that finds nothing in the debug objects fails the step",
+         release_note({b: {m: ["x.o"] for m in RELEASE_MODULES} for b in ("debug", "release")},
+                      {"debug": list(DEBUG_ONLY_SYMBOLS[:-1]), "release": []})
+         == ("FAIL", "the scan cannot see what it looks for", ["not in the debug build's objects: 9presented4name4view"])
+         and release_note({b: {m: ["x.o"] for m in RELEASE_MODULES} for b in ("debug", "release")}, {})[1]
+         == "the scan cannot see what it looks for"),
+        ("E-DBG-4 a module without objects fails the step",
+         release_note({"debug": {m: ["x.o"] for m in RELEASE_MODULES}, "release": {"HearthEngine": ["x.o"], "HearthHarness": []}},
+                      {"debug": list(DEBUG_ONLY_SYMBOLS), "release": []})
+         == ("FAIL", "the objects to read are missing", ["no object of HearthHarness in the release build"])
+         and release_note({}, {})[2] == ["no object of HearthEngine in the debug build", "no object of HearthHarness in the debug build",
+                                         "no object of HearthEngine in the release build", "no object of HearthHarness in the release build"]),
+        ("E-DBG-4 the release step is the full tier's, after ios, and builds the libraries in release",
+         STEPS_FULL.index("release") == STEPS_FULL.index("ios") + 1 and "release" not in STEPS_FAST
+         and RELEASE_MODULES == ("HearthEngine", "HearthHarness") and module_objects("") == {"HearthEngine": [], "HearthHarness": []}),
     ]
     with tempfile.TemporaryDirectory() as tmp:
+        products = os.path.join(tmp, "products")
+        for rel in ("HearthEngine.build/A.swift.o", "HearthEngine.build/sub/B.o", "HearthEngine.build/A.swiftmodule",
+                    "HearthHarness.build/C.o", "HearthGrid.build/D.o"):
+            os.makedirs(os.path.dirname(os.path.join(products, rel)), exist_ok=True)
+            open(os.path.join(products, rel), "w").close()
+        checks.append(("E-DBG-4 module_objects lists each library's objects, nested too, and nothing else",
+                       module_objects(products) == {
+                           "HearthEngine": [os.path.join(products, "HearthEngine.build", "A.swift.o"),
+                                            os.path.join(products, "HearthEngine.build", "sub", "B.o")],
+                           "HearthHarness": [os.path.join(products, "HearthHarness.build", "C.o")]}))
         x = os.path.join(tmp, "t.xml")
         with open(x, "w") as f:
             f.write('<testsuites><testsuite><testcase classname="A" name="p()"/>'
