@@ -337,7 +337,7 @@ import Testing
         let second = MetalBackend.renderPass(passes[1], target: nil, scene: nil, clear: Self.clear)
         #expect(first.colorAttachments[0].loadAction == .clear && first.colorAttachments[0].storeAction == .store)
         #expect(second.colorAttachments[0].loadAction == .dontCare && second.colorAttachments[0].storeAction == .store)
-        #expect(second.colorAttachments[1].texture == nil)
+        #expect(second.colorAttachments[1].texture == nil && second.depthAttachment.texture == nil)
         // The scene pass carries the depth attachment, the final pass none.
         #expect(first.depthAttachment.loadAction == .clear && first.depthAttachment.storeAction == .dontCare)
         #expect(passes[0].depth == Self.depth && passes[1].depth == nil)
@@ -388,7 +388,18 @@ import Testing
             _ = try Self.render(backend, FrameDescription(clearColor: Self.clear), width: 5, height: 3)
             #expect(backend.depthTexture === depth)
             _ = try Self.render(backend, FrameDescription(clearColor: Self.clear), width: 5, height: 4)
-            #expect(backend.depthTexture !== depth && backend.depthTexture?.height == 4)
+            let taller = try #require(backend.depthTexture)
+            #expect(taller !== depth && taller.width == 5 && taller.height == 4)
+            // The width alone changed is a new texture too.
+            _ = try Self.render(backend, FrameDescription(clearColor: Self.clear), width: 6, height: 4)
+            let wider = try #require(backend.depthTexture)
+            #expect(wider !== taller && wider.width == 6 && wider.height == 4)
+            // Only the pass that draws the scene gets it: the two-pass fallback's final pass has no depth texture.
+            let passes = backend.passLayout.passes
+            #expect(MetalBackend.renderPass(passes[0], target: nil, scene: nil, depth: wider, clear: Self.clear).depthAttachment.texture === wider)
+            #expect(passes.count == passCount && passes.dropFirst().allSatisfy {
+                MetalBackend.renderPass($0, target: nil, scene: nil, depth: wider, clear: Self.clear).depthAttachment.texture == nil
+            })
         }
     }
 
