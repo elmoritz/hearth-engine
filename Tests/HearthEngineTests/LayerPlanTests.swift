@@ -460,12 +460,14 @@ import Testing
     // MARK: E-LAYER-4
 
     /// The terraced map of E-LAYER-4, 256x256 unless asked: E-ELEV-2's terraces, levels 0 to 3, every tile with a
-    /// cliff.
-    static func terraced(side: Int = 256) throws -> TileLayer.Snapshot {
-        try TileLayer(bounds: GridBounds(i: 0...(side - 1), j: 0...(side - 1))).edit(setting: (0..<(side * side)).map { n in
-            Tile(
-                at: LatticePoint(i: n % side, j: n / side), fill: .color(TilePlanTests.color(n % 251)),
-                level: ElevationGPUTests.terrace(n % side, n / side), cliff: .color(cliffColor))
+    /// cliff. `blended` gives every other tile a crossfade at 0.5 and two tiles of three an overlay (E-ELEV-4).
+    static func terraced(side: Int = 256, blended: Bool = false) throws -> TileLayer.Snapshot {
+        try TileLayer(bounds: GridBounds(i: 0...(side - 1), j: 0...(side - 1))).edit(setting: (0..<(side * side)).map { (n: Int) -> Tile in
+            let (i, j) = (n % side, n / side)
+            let look: (crossfade: Tile.Crossfade?, overlay: Quad.Fill?) = blended ? ElevationLayerGPUTests.dress(i, j) : (nil, nil)
+            return Tile(
+                at: LatticePoint(i: i, j: j), fill: .color(TilePlanTests.color(n % 251)), crossfade: look.crossfade, overlay: look.overlay,
+                level: ElevationGPUTests.terrace(i, j), cliff: .color(cliffColor))
         })
     }
 

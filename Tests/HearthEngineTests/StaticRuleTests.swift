@@ -561,6 +561,9 @@ import Testing
     /// The files that carry a `pass-count` marker, once per marker: the definition of the list, and each loop that
     /// renders no frame and so has no pass count.
     static let passMarkers = [
+        // E-ELEV-4's renderers and E-RPT-8's capturing ones (HE-147): made in the loop, each frame they render
+        // asserts its layout's pass count where it is rendered.
+        "Tests/HearthEngineTests/ElevationLayerGPUTests.swift", "Tests/HearthEngineTests/ElevationLayerGPUTests.swift",
         // The on-screen warm-up probe: no frame is submitted.
         "Tests/HearthEngineTests/LoopGPUTests.swift",
         // E-PSO-2's warmed set and its probe, E-PSO-3's failing init and its build count: no frame is rendered.

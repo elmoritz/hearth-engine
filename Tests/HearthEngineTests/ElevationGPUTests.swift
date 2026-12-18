@@ -268,12 +268,18 @@ import Testing
         /// prism (its cell, from the ground up to its level) the ray passes through, the one it is in at the
         /// greatest height, and its top where that height is the tile's level. Nil where the ray meets none.
         func surface(at world: WorldPoint) -> Surface? {
+            hit(at: world).surface
+        }
+
+        /// What `surface(at:)` finds and the height along the ray at which it meets it: of two things on one ray
+        /// the one met at the greater height is the nearer (HE-147, an overlay tile's plane against the map).
+        func hit(at world: WorldPoint) -> (surface: Surface?, height: Double) {
             let ground = projection.gridPoint(at: world)
             // The ray's point at height t is over the grid position ground - t * (a, b).
             let endI = ground.i - highest * a, endJ = ground.j - highest * b
             let firstI = max(Int(min(ground.i, endI).rounded(.down)), 0), lastI = min(Int(max(ground.i, endI).rounded(.down)), width - 1)
             let firstJ = max(Int(min(ground.j, endJ).rounded(.down)), 0), lastJ = min(Int(max(ground.j, endJ).rounded(.down)), height - 1)
-            guard firstI <= lastI, firstJ <= lastJ else { return nil }
+            guard firstI <= lastI, firstJ <= lastJ else { return (nil, -1) }
             var best: Surface?
             var greatest = -1.0
             for j in firstJ...lastJ {
@@ -288,7 +294,7 @@ import Testing
                     }
                 }
             }
-            return best
+            return (best, greatest)
         }
 
         /// Whether the map covers `world`: some prism holds the view ray through it.
