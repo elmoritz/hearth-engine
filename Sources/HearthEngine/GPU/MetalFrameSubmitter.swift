@@ -7,7 +7,9 @@ import QuartzCore
 /// a frame holds its buffer until its completion is reported (`FrameSlots`), and a submit that finds none free is
 /// refused, whatever the loop counted (E-API-4). Nothing waits for the GPU
 /// (`research/performance-and-power.md` 2). Each frame pins the texture table of
-/// `textures` when its plan is built and holds it until its command buffer completes (E-TEX-10).
+/// `textures` when its plan is built and holds it until its command buffer completes (E-TEX-10). In debug builds
+/// it also plans recording and keeps the frame's draw list while the loop asks (`recording`, E-RPT-13), and reads
+/// back an armed frame in its own command buffer before the present (`captureNext`, E-DBG-5).
 @MainActor
 final class MetalFrameSubmitter: FrameSubmitter {
     /// The drawable's format (`LayerConfiguration.engine`), the only target format the loop warms.
@@ -26,6 +28,24 @@ final class MetalFrameSubmitter: FrameSubmitter {
     /// What the box sort keeps from one frame on screen to the next (E-SORT-9): a box that stands is not tested
     /// again. A frame's order does not depend on it.
     let sortCache = BoxSort.Cache()
+    /// The plans it built with a trace, in every build (E-RPT-13): what the PERF probe reads, so that "no plan
+    /// records while recording is off" is measured from the plans, not from the switch.
+    private(set) var recordedPlans = 0
+
+    #if HEARTH_DEBUG_REPORT
+    /// Whether frames are planned recording (HE-89); turned off, `recorded` is nil.
+    var recording = false {
+        didSet {
+            if !recording { recorded = nil }
+        }
+    }
+    /// The frame last submitted while recording, with the draw list of its plan.
+    private(set) var recorded: RecordedFrame?
+    /// Captures armed for the next frame submitted (E-DBG-5).
+    private var armed: [FrameCaptureHandler] = []
+    /// Captures a frame in flight took, by its id: the frame's readback and who waits for it.
+    private var captures: [SubmissionID: (readback: MTLBuffer, target: RenderTarget, done: [FrameCaptureHandler])] = [:]
+    #endif
 
     /// Test hook for the negative control of E-API-4: the ring without its rule, each frame taking the next slot
     /// in turn whether or not a frame in flight holds it.
@@ -59,7 +79,14 @@ final class MetalFrameSubmitter: FrameSubmitter {
             throw .gpuFailure("drawable: not a CAMetalDrawable")
         }
         let shown = metal.drawable
-        return try submit(frame, into: shown.texture) { commands, id in
+        #if HEARTH_DEBUG_REPORT
+        var refused: (done: [FrameCaptureHandler], reason: String)?
+        #endif
+        let id = try submit(frame, into: shown.texture) { commands, id in
+            #if HEARTH_DEBUG_REPORT
+            // The readback goes before the present, into the frame's own command buffer (E-DBG-5).
+            refused = readBackArmed(from: shown.texture, commands: commands, id: id)
+            #endif
             // Before the present, so the display cannot be done with the drawable before it is asked (HE-162).
             metal.addPresentedHandler(presentationHandler(for: id))
             if let presentAfter {
@@ -68,6 +95,15 @@ final class MetalFrameSubmitter: FrameSubmitter {
                 commands.present(shown)
             }
         }
+        #if HEARTH_DEBUG_REPORT
+        // Told once the frame is committed, not while it is being encoded: a callback may turn recording off.
+        if let refused {
+            for done in refused.done {
+                done(.failure(.gpuFailure(refused.reason)))
+            }
+        }
+        #endif
+        return id
     }
 
     /// The drawable's presented handler for the frame `id`: hands its `presentedTime` to `onPresentation` on the
@@ -97,9 +133,14 @@ final class MetalFrameSubmitter: FrameSubmitter {
         let slot = try reusesSlotsInFlight ? next % ring.count : slots.free()
         let target = RenderTarget(width: texture.width, height: texture.height, format: MetalFrameSubmitter.drawableFormat)
         let table = textures.pin()
+        #if HEARTH_DEBUG_REPORT
+        let records = recording
+        #else
+        let records = false
+        #endif
         let plan = try FramePlan(
             frame: frame, target: target, options: options, maxTextureSide: maxTextureSide, table: table,
-            sortCache: sortCache)
+            sortCache: sortCache, recording: records)
         textures.recordUse(plan.used, of: table)
         let instances = try instanceBuffer(for: plan, slot: slot)
         let queue = self.queue
@@ -117,6 +158,12 @@ final class MetalFrameSubmitter: FrameSubmitter {
         commands.commit()
         sortCycles = plan.sortCycles
         picking = plan.picking
+        if plan.trace != nil {
+            recordedPlans += 1
+        }
+        #if HEARTH_DEBUG_REPORT
+        recorded = records ? RecordedFrame(frame: frame, target: target, drawList: DrawList(plan: plan, frame: frame)) : nil
+        #endif
         return id
     }
 
@@ -127,8 +174,60 @@ final class MetalFrameSubmitter: FrameSubmitter {
     private func finished(_ id: SubmissionID, _ outcome: CommandBufferOutcome) {
         buffers[id] = nil
         slots.release(id)
+        #if HEARTH_DEBUG_REPORT
+        deliverCapture(of: id, outcome)
+        #endif
         onCompletion?(id, outcome)
     }
+
+    #if HEARTH_DEBUG_REPORT
+    func captureNext(_ done: @escaping FrameCaptureHandler) {
+        armed.append(done)
+    }
+
+    func cancelCaptures(_ reason: String) {
+        let waiting = armed
+        armed = []
+        for done in waiting {
+            done(.failure(.gpuFailure(reason)))
+        }
+    }
+
+    /// Takes the armed captures for frame `id`, drawn into `texture`: adds the readback blit to the frame's command
+    /// buffer and keeps the readback until the frame completes. -> the captures it cannot serve and why: none armed
+    /// is nil, a framebuffer-only texture cannot be read back.
+    private func readBackArmed(
+        from texture: MTLTexture, commands: MTLCommandBuffer, id: SubmissionID
+    ) -> (done: [FrameCaptureHandler], reason: String)? {
+        guard !armed.isEmpty else { return nil }
+        let waiting = armed
+        armed = []
+        guard !texture.isFramebufferOnly else { return (waiting, "capture: the drawable is framebufferOnly") }
+        let target = RenderTarget(width: texture.width, height: texture.height, format: MetalFrameSubmitter.drawableFormat)
+        do {
+            let readback = try backend.readback(of: texture, target: target, commands: commands)
+            captures[id] = (readback, target, waiting)
+            return nil
+        } catch {
+            return (waiting, "capture: \(error)")  // cov:allow - the device refused a readback buffer or a blit encoder
+        }
+    }
+
+    /// Hands the capture frame `id` took, if it took one, to who armed it: the frame's pixels when its command
+    /// buffer completed, `gpuFailure` when it failed.
+    func deliverCapture(of id: SubmissionID, _ outcome: CommandBufferOutcome) {
+        guard let capture = captures.removeValue(forKey: id) else { return }
+        let result: Result<PixelImage, EngineError>
+        if outcome == .completed {
+            result = Result { () throws(EngineError) in try MetalBackend.image(from: capture.readback, target: capture.target) }
+        } else {
+            result = .failure(.gpuFailure("capture: the frame's command buffer failed"))
+        }
+        for done in capture.done {
+            done(result)
+        }
+    }
+    #endif
 
     /// The ring slot's buffer, grown when the plan needs more, with the plan's instances written into it.
     private func instanceBuffer(for plan: FramePlan, slot: Int) throws(EngineError) -> MTLBuffer? {

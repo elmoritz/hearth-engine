@@ -72,6 +72,11 @@ final class FakeLayer: DrawableLayer {
         vended.append(drawable)
         return drawable
     }
+
+    #if HEARTH_DEBUG_REPORT
+    /// What the loop set: framebuffer-only, as the engine configures a layer, until it records (HE-89).
+    var framebufferOnly = true
+    #endif
 }
 
 /// A GPU that records what it was asked and completes when the test says so.
@@ -117,15 +122,34 @@ final class FakeSubmitter: FrameSubmitter {
         // plan exists, so a warning on a fake loop keeps what the real one would (E-MEM-3, E-MEM-6).
         let target = RenderTarget(width: max(drawable.pixelWidth, 1), height: max(drawable.pixelHeight, 1))
         let table = textures.pin()
-        if let plan = try? FramePlan(frame: frame, target: target, options: RenderOptions(), table: table) {
+        #if HEARTH_DEBUG_REPORT
+        let records = recording
+        #else
+        let records = false
+        #endif
+        if let plan = try? FramePlan(frame: frame, target: target, options: RenderOptions(), table: table, recording: records) {
             textures.recordUse(plan.used, of: table)
             picking = plan.picking
+            #if HEARTH_DEBUG_REPORT
+            // As the real submitter keeps it (HE-89).
+            recorded = records ? RecordedFrame(frame: frame, target: target, drawList: DrawList(plan: plan, frame: frame)) : nil
+            #endif
         } else {
             picking = Picking()
+            #if HEARTH_DEBUG_REPORT
+            recorded = nil
+            #endif
         }
         let id = SubmissionID(value: next)
         next += 1
         pending.append(id)
+        #if HEARTH_DEBUG_REPORT
+        // The frame takes the armed captures, delivered when the test completes it.
+        if !armed.isEmpty {
+            taken[id] = armed
+            armed = []
+        }
+        #endif
         // As the real submitter does: the drawable's presented handler reports to the loop with the id. The fake
         // drawable runs it on the main thread, when the test presents it.
         drawable.addPresentedHandler { [weak self] presentedTime in
@@ -140,8 +164,41 @@ final class FakeSubmitter: FrameSubmitter {
 
     func complete(_ id: SubmissionID, _ outcome: CommandBufferOutcome = .completed) {
         pending.removeAll { $0 == id }
+        #if HEARTH_DEBUG_REPORT
+        for done in taken.removeValue(forKey: id) ?? [] {
+            done(Self.capturedImage.map { .success($0) } ?? .failure(.gpuFailure("fake")))
+        }
+        #endif
         onCompletion?(id, outcome)
     }
+
+    #if HEARTH_DEBUG_REPORT
+    /// What the fake reads back of every frame that took a capture: one red pixel.
+    static let capturedImage = try? PixelImage(width: 1, height: 1, filledWith: .red)
+    var recording = false {
+        didSet {
+            if !recording { recorded = nil }
+        }
+    }
+    private(set) var recorded: RecordedFrame?
+    /// Captures armed and not yet taken by a frame, and those a frame took, by its id.
+    private(set) var armed: [FrameCaptureHandler] = []
+    private(set) var taken: [SubmissionID: [FrameCaptureHandler]] = [:]
+    private(set) var cancellations: [String] = []
+
+    func captureNext(_ done: @escaping FrameCaptureHandler) {
+        armed.append(done)
+    }
+
+    func cancelCaptures(_ reason: String) {
+        cancellations.append(reason)
+        let waiting = armed
+        armed = []
+        for done in waiting {
+            done(.failure(.gpuFailure(reason)))
+        }
+    }
+    #endif
 
     func completeAll(_ outcome: CommandBufferOutcome = .completed) {
         for id in pending {

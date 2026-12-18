@@ -41,7 +41,9 @@ space. Since HE-138 the package has a second library a simulation imports withou
 (D26): the grid's positions, which moved there and which the engine re-exports, the level model as a value,
 exact line of sight over terraces and a sight table with a stable digest. Since HE-68 the frame loop tells the
 host which textures a load evicted for the budget (`EngineEvent.texturesEvicted`). Since HE-148 the scene
-catalogue holds tiles: a flat tile scene and a terraced one, each held to a stored reference of its own.
+catalogue holds tiles: a flat tile scene and a terraced one, each held to a stored reference of its own. Since
+HE-89 a debug build of a running host can ask its frame loop for the frame report of the frame it presented and
+for a capture of that frame; a release build holds neither.
 
 ## Invariants
 
@@ -84,6 +86,13 @@ Numbered so a review can cite them. Each names where it comes from; an invariant
 
 One package (`Package.swift`: Swift 6 language mode and warnings as errors on every target, no dependencies; iOS
 26.4 and macOS 14 as the development host, D19).
+
+**Build switch** (HE-89, E-DBG-4). `HEARTH_DEBUG_REPORT` is defined `.when(configuration: .debug)` on
+`HearthEngine`, `HearthHarness` and the test target (`debugReport`), and on nothing else. What a running host's
+debug report and capture are made of sits inside `#if HEARTH_DEBUG_REPORT`, so a release build holds none of it:
+the gate's full step `release` builds HearthEngine and HearthHarness with `-c release` and reads their objects
+with `nm`, and the lint `debug-report` fails a use of those names in `Sources/` or `Tests/` outside the guard (the
+perf step builds the tests in release too). A game imports HearthHarness only in its own debug builds.
 
 | Target | Path | Owns | May import |
 |---|---|---|---|
@@ -868,6 +877,14 @@ The engine imports nothing of the harness or the host view, and `HearthGrid` not
   `onPresentation` on the main actor, as a completion goes to `onCompletion`. The second takes any texture of the drawable's format (another is a `gpuFailure`), which
   is how E-API-4 reads frames back from this path, holding the queue with an enqueued, uncommitted command
   buffer so that "in flight" is exact. `reusesSlotsInFlight` is that test's negative control and nothing else.
+  `recordedPlans` counts, in every build, the plans built with a trace (0 per frame while nothing records: the
+  PERF probe of E-RPT-13). In debug builds (HE-89) `recording` plans each frame with a trace and keeps it as
+  `recorded`; a capture armed through `captureNext` is taken by the next submit to a drawable, whose `finish`
+  adds `MetalBackend.readback` of the drawable's texture before the present, and `deliverCapture(of:_:)`, called
+  from the completion before `onCompletion`, hands the pixels (`MetalBackend.image(from:target:)`) to every
+  callback that frame took, or `gpuFailure("capture: the frame's command buffer failed")`. A texture that is
+  still framebuffer-only is not read back: its captures fail once the frame is committed, and the frame is
+  presented as ever.
 - **`Loop/`**: the frame loop. Pure parts: `FramePolicy` (D3's table, E-RATE-1), `FrameClock` (time from link
   targets, absolute, `dt` clamped to 0.1 s, `discontinuity` on a jump; E-TIME-2..4), `RateEstimator` (the delivered
   rate snapped to the display's cadences, E-RATE-4), `LifecycleGate` (E-LIFE-1), `PixelSize` (drawable size from
@@ -933,7 +950,17 @@ The engine imports nothing of the harness or the host view, and `HearthGrid` not
   frame and writes no drawable size. Picking (HE-26, E-PICK-5) answers for the same snapshot:
   `PresentedFrame.picking` is `FrameSubmitter.picking`, the plan's `Picking` of the frame last submitted, written
   with the rest of `presented` and at no other time; a query reads that value, waits for no frame in flight and
-  requests none. A released loop invalidates its link and
+  requests none. **The debug report and capture** (HE-89, E-RPT-13, E-DBG-5) exist in debug builds only: every
+  symbol and branch of them is inside `#if HEARTH_DEBUG_REPORT` (*Build switch*, below). `FrameLoop.debugRecording`
+  (off by default) sets `FrameSubmitter.recording`, so the frames are planned with a trace and the submitter keeps
+  the frame, its target and `DrawList(plan:frame:)` (`RecordedFrame`), and sets the layer's `framebufferOnly`
+  (`DrawableLayer.framebufferOnly`) to false, back to `LayerConfiguration.engine`'s when it goes off. A setting
+  that changes nothing does nothing, and neither requests a frame. `FrameLoop.debugFrame` (`DebugFrame`: that
+  with the frame's engine time) is written with `presented`, after a submit succeeds and before `onPresented`;
+  a refused frame leaves it, and turning recording off makes it nil. `captureNextFrame(_:)` arms a capture
+  (`FrameSubmitter.captureNext`) with recording on and fails at once without it; the next frame submitted takes
+  every armed capture, a refused one none. `invalidate()` and turning recording off fail the armed captures
+  (`cancelCaptures`); one a frame took is delivered when that frame completes. A released loop invalidates its link and
   observers (`isolated deinit`): the run loop would keep a
   link firing for an owner that is gone. Command-buffer failures carry the activation they were submitted in; one
   from before the latest return to `.active` is logged and does not pause the loop.
@@ -1347,7 +1374,12 @@ Inside `HearthHarness`:
   and the source `live`; versions 1 to 3 still read and are written back as 4), described in
   `docs/schema/frame-report.md`. `FrameReport` is a `scene` (name, view, source, time as a `Double`, target, the
   hash of the frame as a scene file, its `camera` or `null`), an `IntendedReport` and an optional `ObservedReport`.
-  The source `live` is reserved for a report of a running host's frame (HE-89); nothing here writes it. The
+  The source `live` is the report of a running host's frame (HE-89, E-RPT-13), written only in debug builds by
+  `LiveReport.swift`: `FrameReport(presented:name:view:)` takes the loop's `DebugFrame` and gives the intended half
+  `IntendedReport(_:target:)` makes of its draw list, which is the plan that drew the frame on screen, so it is
+  byte for byte the intended half `report` gives for the same frame and target; `time` is the frame's engine time,
+  `sha256` the frame as a scene file of the view named, and there is no observed half (no id map on screen). A
+  view name the scene file refuses (empty) throws `HarnessError.engine`. The
   intended half is the engine's `DrawList` with each drawable named (`ReportID`: `tile:0`, `quad:3`, `sprite:5`,
   `bar:0`, and for a visible tile of a retained layer `layer:<n>:<i>,<j>`, of an overlay layer
   `overlay:<n>:<i>,<j>`, by the layer's place in the frame's list and the tile's lattice point, so one point in a
@@ -1529,6 +1561,9 @@ Inside `HearthHarness`:
   `EngineWarning`
   (`highRateWithoutPlistKey`, `sortCycle`), `CommandBufferFailure`,
   `FrameLoopStats` (since HE-162 with `framesDisplayed`, `presentsDropped`, `lastPresentedTime`).
+  In debug builds only (`HEARTH_DEBUG_REPORT`, HE-89, E-DBG-4): `FrameLoop.debugRecording`, `debugFrame`
+  (`DebugFrame?`, a public struct with package fields, for `FrameReport(presented:name:view:)`) and
+  `captureNextFrame(_:)`.
 - `SceneFile` (`layers`, `views`, `init(data:)`, `encoded()`, `view(named:)`, `format`, `version`,
   `supportedVersions`), `SceneView`, `SceneTileLayer` (`name`, `snapshot`).
 - `PixelImage`: RGBA8, row-major, top row first; sides in `1...16384`. As a texture it is a page: 8192 at most
@@ -1577,8 +1612,8 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   `PixelImage.isOpaque`, the view of a stored reference for its review.
 - The frame report: `FrameReport` (`scene`, `intended`, `observed`; `encoded()`, `init(data:)`, `intendedBytes()`,
   `disagreements()`, `entry(id:)`, `entries(atX:y:)`, `entries(in:)`, `observation(id:)`; `Scene.camera` and
-  `Source.live` since HE-146), `IntendedReport` (with `Hit`, `LayerCulling`, `tileLayers`, `overlayLayers` and a
-  drawable's `hit` and `space` since HE-146),
+  `Source.live` since HE-146; in debug builds `init(presented:name:view:)`, HE-89), `IntendedReport` (with `Hit`,
+  `LayerCulling`, `tileLayers`, `overlayLayers` and a drawable's `hit` and `space` since HE-146),
   `ObservedReport` (`measure`, `files`, `probe`, `region`), `IDMap`, `PixelBox`, `QuadGeometry`, `ImageDifference`
   with `DifferenceTier`, `ReportSummary`, `ReportSchema` (`data()`, `validate(_:as:)`), `HarnessError`.
 - The harness tool: `HarnessTool.run(_:gpu:)` and `HarnessResult`; `HarnessGPU.makeCapturingRenderer`.

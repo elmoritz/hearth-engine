@@ -27,6 +27,14 @@ final class MetalLayerSurface: DrawableLayer {
     func nextDrawable() -> (any FrameDrawable)? {
         layer.nextDrawable().map(MetalDrawable.init)
     }
+
+    #if HEARTH_DEBUG_REPORT
+    /// The layer's own flag, which the loop clears while it records (HE-89).
+    var framebufferOnly: Bool {
+        get { layer.framebufferOnly }
+        set { layer.framebufferOnly = newValue }
+    }
+    #endif
 }
 
 /// A drawable backed by a `CAMetalDrawable`: what `MetalFrameSubmitter` renders into and presents. The submitter

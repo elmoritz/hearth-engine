@@ -170,6 +170,11 @@ protocol FrameDrawable: AnyObject {
 protocol DrawableLayer: AnyObject {
     var drawableSize: CGSize { get set }
     func nextDrawable() -> (any FrameDrawable)?
+    #if HEARTH_DEBUG_REPORT
+    /// Whether its drawables are only rendered to: false while the loop records, so that a capture can read one
+    /// back (HE-89, E-DBG-5).
+    var framebufferOnly: Bool { get set }
+    #endif
 }
 
 /// A display link, from the loop's side.
@@ -210,6 +215,17 @@ protocol FrameSubmitter: AnyObject {
     /// The pick queries of the frame last submitted (`FramePlan.picking`, E-PICK-5).
     var picking: Picking { get }
     func waitUntilScheduled(_ id: SubmissionID)
+    #if HEARTH_DEBUG_REPORT
+    /// Whether frames are planned recording and the frame last submitted is kept (HE-89, E-RPT-13).
+    var recording: Bool { get set }
+    /// The frame last submitted, with its draw list, when it was planned recording; nil when it was not, and once
+    /// `recording` is turned off.
+    var recorded: RecordedFrame? { get }
+    /// Arms a readback of the next frame submitted, handed to `done` when its command buffer completes (E-DBG-5).
+    func captureNext(_ done: @escaping FrameCaptureHandler)
+    /// Fails every capture armed and not yet taken by a frame with `gpuFailure(reason)`.
+    func cancelCaptures(_ reason: String)
+    #endif
 }
 
 /// The on-screen engine: a display link, the frame-rate policy, the lifecycle gate and the GPU, around a
@@ -266,6 +282,32 @@ public final class FrameLoop {
     /// a refused frame or a tick that drew nothing (E-HOST-4). On the main actor, inside the link's callback, after
     /// the loop's own bookkeeping; a host view (`HearthHost.HostView`) forwards it.
     public var onPresented: ((PresentedFrame) -> Void)?
+
+    #if HEARTH_DEBUG_REPORT
+    /// Debug builds only (HE-89, E-DBG-4): whether the loop keeps what the frame report of the presented frame needs
+    /// (`debugFrame`) and lets that frame be captured (`captureNextFrame`). Off by default, so a debug build plans
+    /// as a release build does until a host's control interface asks. On, every frame is planned recording and the
+    /// layer's drawables are no longer framebuffer-only (a drawable that is cannot be read back); off, `debugFrame`
+    /// is nil, the layer is `LayerConfiguration.engine`'s again and a capture still armed fails. Setting it
+    /// requests no frame (E-RATE-2).
+    public var debugRecording = false {
+        didSet {
+            guard debugRecording != oldValue else { return }
+            submitter.recording = debugRecording
+            layer.framebufferOnly = debugRecording ? false : LayerConfiguration.engine.framebufferOnly
+            if !debugRecording {
+                debugFrame = nil
+                submitter.cancelCaptures("capture: debugRecording was turned off")
+            }
+        }
+    }
+
+    /// Debug builds only: the frame last submitted for presentation while `debugRecording` was on, as its frame
+    /// report needs it (`FrameReport(presented:name:view:)` in HearthHarness, E-RPT-13). Written with `presented`,
+    /// when a submit succeeds and at no other time, before `onPresented` is called; a refused frame leaves it. Nil
+    /// while recording is off.
+    public private(set) var debugFrame: DebugFrame?
+    #endif
 
     /// Called once per submitted frame the display reports on, on the main actor, after `stats` counted it: the
     /// frame's engine time and its `presentedTime` (HE-162). Reports come in the order the display gives them.
@@ -376,6 +418,23 @@ public final class FrameLoop {
         applyRate()
     }
 
+    #if HEARTH_DEBUG_REPORT
+    /// Debug builds only (HE-89, E-DBG-5): reads back the next frame the loop submits, as it was drawn into its
+    /// drawable, and hands it to `done` on the main actor when that frame's command buffer completes. Requests no
+    /// frame: the capture waits for the next one the loop draws anyway (E-RATE-2), and adds none. Captures armed
+    /// before one frame all get that frame; a refused frame leaves them armed. `done` is called once, with
+    /// `gpuFailure` and a `capture:` reason when there is no image: at once when `debugRecording` is off; when
+    /// recording is turned off or the loop invalidated before a frame took the capture; when the drawable is
+    /// still framebuffer-only (the host set the layer back); when the frame's command buffer failed.
+    public func captureNextFrame(_ done: @escaping @MainActor (Result<PixelImage, EngineError>) -> Void) {
+        guard debugRecording else {
+            done(.failure(.gpuFailure("capture: debugRecording is off")))
+            return
+        }
+        submitter.captureNext(done)
+    }
+    #endif
+
     /// The host's view changed size or display scale. The only place the drawable size is written (E-LIFE-4),
     /// and where the display scale is stated: the frames that follow carry it as `FrameContext.pixelsPerPoint`
     /// (E-HOST-2). A scale that changes at an unchanged pixel size asks for a frame and writes no drawable size.
@@ -415,6 +474,10 @@ public final class FrameLoop {
         textures.leaveUploads(forGood: true)
         // Frames still in flight are not waited for: a report that comes after this is ignored.
         awaitingPresentation.removeAll()
+        #if HEARTH_DEBUG_REPORT
+        // No frame will take a capture still armed.
+        submitter.cancelCaptures("capture: the loop was invalidated")
+        #endif
     }
 
     /// The number of submitted frames whose presentation report is still awaited (HE-162): at most
@@ -516,6 +579,11 @@ public final class FrameLoop {
             lastSubmission = id
             let shown = PresentedFrame(time: clock.time, camera: frame.camera, picking: submitter.picking)
             presented = shown
+            #if HEARTH_DEBUG_REPORT
+            debugFrame = submitter.recorded.map {
+                DebugFrame(time: clock.time, frame: $0.frame, target: $0.target, drawList: $0.drawList)
+            }
+            #endif
             submittedIn[id] = gate.activation
             awaitingPresentation[id] = clock.time
             inFlight += 1

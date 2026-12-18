@@ -662,6 +662,20 @@ import Testing
         ])
     }
 
+    @Test func `E-DBG-4 the debug-report lint passes the tree`() throws {
+        #expect(try Repo.lintTree().filter { $0.contains("[debug-report]") } == [])
+        // The rule has something to read: each name is declared under Sources/.
+        let sources = Repo.sourceFiles().filter { $0.hasPrefix("Sources/") && $0.hasSuffix(".swift") }
+        let declarations = [
+            "public var debug" + "Recording = false", "public private(set) var debug" + "Frame: Debug" + "Frame?",
+            "public func capture" + "NextFrame(", "public struct Debug" + "Frame: Sendable, Hashable",
+            "public init(" + "presented: Debug" + "Frame, name: String, view: String)",
+        ]
+        for declaration in declarations {
+            #expect(sources.filter { ((try? Repo.read($0)) ?? "").contains(declaration) }.count == 1, "\(declaration)")
+        }
+    }
+
     @Test func `E-DBG-4 the debug-report lint passes guarded nested and commented uses`() throws {
         let names = Self.debugNames
         let hits = try Repo.lint(fixture: "debug-report-edge", [
