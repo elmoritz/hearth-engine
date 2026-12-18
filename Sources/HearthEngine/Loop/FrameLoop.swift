@@ -307,6 +307,9 @@ public final class FrameLoop {
     /// when a submit succeeds and at no other time, before `onPresented` is called; a refused frame leaves it. Nil
     /// while recording is off.
     public private(set) var debugFrame: DebugFrame?
+
+    /// Set by `invalidate()`: no frame comes after it, so a capture armed later would never be called back.
+    private var invalidated = false
     #endif
 
     /// Called once per submitted frame the display reports on, on the main actor, after `stats` counted it: the
@@ -423,10 +426,15 @@ public final class FrameLoop {
     /// drawable, and hands it to `done` on the main actor when that frame's command buffer completes. Requests no
     /// frame: the capture waits for the next one the loop draws anyway (E-RATE-2), and adds none. Captures armed
     /// before one frame all get that frame; a refused frame leaves them armed. `done` is called once, with
-    /// `gpuFailure` and a `capture:` reason when there is no image: at once when `debugRecording` is off; when
-    /// recording is turned off or the loop invalidated before a frame took the capture; when the drawable is
-    /// still framebuffer-only (the host set the layer back); when the frame's command buffer failed.
+    /// `gpuFailure` and a `capture:` reason when there is no image: at once when the loop was invalidated or
+    /// `debugRecording` is off; when recording is turned off or the loop invalidated before a frame took the
+    /// capture; when the drawable is still framebuffer-only (the host set the layer back); when the frame's command
+    /// buffer failed.
     public func captureNextFrame(_ done: @escaping @MainActor (Result<PixelImage, EngineError>) -> Void) {
+        guard !invalidated else {
+            done(.failure(.gpuFailure("capture: the loop was invalidated")))
+            return
+        }
         guard debugRecording else {
             done(.failure(.gpuFailure("capture: debugRecording is off")))
             return
@@ -475,7 +483,8 @@ public final class FrameLoop {
         // Frames still in flight are not waited for: a report that comes after this is ignored.
         awaitingPresentation.removeAll()
         #if HEARTH_DEBUG_REPORT
-        // No frame will take a capture still armed.
+        // No frame will take a capture still armed, nor one armed from here on.
+        invalidated = true
         submitter.cancelCaptures("capture: the loop was invalidated")
         #endif
     }

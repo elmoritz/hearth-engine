@@ -87,13 +87,14 @@ final class LiveRig {
 @Suite struct LiveReportPerfTests {
     @Test(.requiresGPU) func `Perf E-RPT-13 recording plans per frame with debug recording off`() async throws {
         let rig = try await LiveRig()
-        let frames = 3
+        let frames = 10
         for index in 0..<frames {
             #expect(await rig.present(LiveRig.frame(index)) == .completed)
         }
         #expect(rig.loop.stats.framesEncoded == frames)
         #expect(rig.submitter.recordedPlans == 0)
-        print("PERF loop.recording_plans.per_frame \(rig.submitter.recordedPlans / frames) plans count")
+        let perFrame = Double(rig.submitter.recordedPlans) / Double(frames)
+        print("PERF loop.recording_plans.per_frame \(perFrame) plans count")
     }
 }
 
@@ -393,6 +394,23 @@ final class LiveRig {
         rig.loop.invalidate()
         #expect(invalidated.failures == [.gpuFailure("capture: the loop was invalidated")])
         #expect(off.results.count == 1)
+    }
+
+    @Test func `E-DBG-5 a capture armed after invalidate fails at once`() {
+        let rig = LoopRig()
+        rig.loop.debugRecording = true
+        rig.loop.invalidate()
+        #expect(rig.loop.debugRecording)
+        let late = Captures()
+        rig.loop.captureNextFrame { late.take($0) }
+        #expect(late.failures == [.gpuFailure("capture: the loop was invalidated")])
+        #expect(rig.submitter.armed.isEmpty)
+        // With recording off as well, the invalidation is the reason given.
+        rig.loop.debugRecording = false
+        let off = Captures()
+        rig.loop.captureNextFrame { off.take($0) }
+        #expect(off.failures == [.gpuFailure("capture: the loop was invalidated")] && rig.submitter.armed.isEmpty)
+        #expect(late.results.count == 1)
     }
 
     @Test(.requiresGPU) func `E-DBG-5 a capture already encoded is delivered when recording is turned off`() async throws {
