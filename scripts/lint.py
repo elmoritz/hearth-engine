@@ -115,6 +115,16 @@ TIME_PROBE_PATHS = re.compile(r"^Tests/.*\.swift$")
 TIME_PROBE_HOME = re.compile(r"^Tests/.*/Support/TimeProbe\.swift$")
 TIME_PROBE_MESSAGE = ("a clock read in a test outside Support/TimeProbe.swift; a time probe prints the least of N "
                       "passes through TimeProbe.milliseconds")
+# debug-report (E-DBG-4, HE-89): the debug report and capture of a running host exist in debug builds only
+# (`HEARTH_DEBUG_REPORT`, defined `.when(configuration: .debug)`). A use of their names outside an `#if` whose condition
+# holds the define is a hit: the release build would not compile, and the perf step builds the tests in release, so
+# `Tests/` is read as well as `Sources/`. A condition holds the define when the name is one of its `&&` terms, not
+# negated, and it has no `||`; an `#elseif` is read by its own condition and an `#else` holds nothing. Comments are
+# not read, string literals are: a test's fixture text assembles the names from pieces.
+DEBUG_REPORT = re.compile(r"\b(?:debugRecording|debugFrame|DebugFrame|captureNextFrame)\b|\b(?:init|FrameReport)\(\s*presented\s*:")
+DEBUG_REPORT_PATHS = re.compile(r"^(Sources|Tests)/.*\.swift$")
+DEBUG_REPORT_MESSAGE = "a debug-only name outside #if HEARTH_DEBUG_REPORT; a release build does not have it"
+DIRECTIVE = re.compile(r"^\s*#(if|elseif|else|endif)\b(.*)$")
 EMOJI = re.compile("[%s-%s%s-%s%s%s%s]" % tuple(chr(c) for c in (0x1F000, 0x1FAFF, 0x2600, 0x27BF, 0x2B50, 0x2B55, 0xFE0F)))
 EMOJI_PATHS = re.compile(r"\.(swift|metal|h|md|py|sh|json|yml|yaml|txt)$|^scripts/[^/.]+$|^Package\.swift$")
 ALLOW = re.compile(r"lint:allow\s+([a-z0-9-]+)\s*(?:-\s*(\S.*))?")
@@ -176,6 +186,31 @@ def iterates_unheld(lines, n, code):
     return bool(PASS_ARGUMENTS.search(code)) and not test_names(lines, n, "renderPasses")
 
 
+def guards(condition):
+    """Whether an `#if` or `#elseif` condition holds HEARTH_DEBUG_REPORT whenever it is true (debug-report)."""
+    if "||" in condition:
+        return False
+    return any(term.strip().strip("()").strip() == "HEARTH_DEBUG_REPORT" for term in condition.split("&&"))
+
+
+def directive(stack, code):
+    """Applies a compilation directive on `code` to `stack`, one entry per open `#if`: whether the branch being read
+    holds the define. -> whether `code` was a directive."""
+    d = DIRECTIVE.match(code)
+    if not d:
+        return False
+    kind, condition = d.group(1), d.group(2)
+    if kind == "if":
+        stack.append(guards(condition))
+    elif stack and kind == "elseif":
+        stack[-1] = guards(condition)
+    elif stack and kind == "else":
+        stack[-1] = False
+    elif stack and kind == "endif":
+        stack.pop()
+    return True
+
+
 def lint(root, paths=None):
     hits = []
     for rel in sorted(paths if paths is not None else tracked(root)):
@@ -183,6 +218,8 @@ def lint(root, paths=None):
         rules = [r for r in RULES if re.search(r[2], rel) and not (r[3] and re.search(r[3], rel))]
         loops = bool(PASS_LOOP_PATHS.search(rel))
         probes = bool(TIME_PROBE_PATHS.search(rel)) and not TIME_PROBE_HOME.search(rel)
+        debug = bool(DEBUG_REPORT_PATHS.search(rel))
+        guarded = []
         emoji = bool(EMOJI_PATHS.search(rel)) or bool(EMOJI.search(rel))
         if not rules and not emoji:
             continue
@@ -231,6 +268,11 @@ def lint(root, paths=None):
                     hits.append((rel, n, "pass-count", PASS_LOOP_MESSAGE))
                 elif not allowed["pass-count"]:
                     hits.append((rel, n, "pass-count", "lint:allow without a reason"))
+            if debug and not directive(guarded, code) and not any(guarded) and DEBUG_REPORT.search(code):
+                if "debug-report" not in allowed:
+                    hits.append((rel, n, "debug-report", DEBUG_REPORT_MESSAGE))
+                elif not allowed["debug-report"]:
+                    hits.append((rel, n, "debug-report", "lint:allow without a reason"))
     return hits
 
 
@@ -418,6 +460,45 @@ def self_test():
             ("@Test(arguments: bothPassLayouts)", ["pass-count"]),
         ],
         "Sources/Engine/P.swift": [("for restrictions in [GPURestrictions.none, .floor] {}", [])],
+        "Sources/HearthEngine/D.swift": [
+            ("public var debugRecording = false", ["debug-report"]),
+            ("#if HEARTH_DEBUG_REPORT", []),
+            ("public var debugRecording = false", []),
+            ("#if os(iOS)", []),
+            ("let f: DebugFrame? = nil", []),
+            ("#endif", []),
+            ("#else", []),
+            ("func captureNextFrame() {}", ["debug-report"]),
+            ("#endif", []),
+            ("// debugFrame in a comment", []),
+            ("let d = loop.debugFrame /// the frame", ["debug-report"]),
+            ("#if !HEARTH_DEBUG_REPORT", []),
+            ("let d = loop.debugFrame", ["debug-report"]),
+            ("#elseif HEARTH_DEBUG_REPORT", []),
+            ("let d = loop.debugFrame", []),
+            ("#endif", []),
+            ("#if HEARTH_DEBUG_REPORT && os(macOS)", []),
+            ("let r = try FrameReport(presented: f, name: n, view: v)", []),
+            ("#endif", []),
+            ("#if HEARTH_DEBUG_REPORT || DEBUG", []),
+            ("public init(presented: DebugFrame, name: String, view: String) {}", ["debug-report"]),
+            ("#endif", []),
+            ("#if DEBUG", []),
+            ("loop.debugRecording = true", ["debug-report"]),
+            ("#endif", []),
+            ("let debugRecordings = 1", []),
+            ("let shown = PresentedFrame(time: t, camera: nil, picking: p)", []),
+            ("loop.debugRecording = true // lint:allow debug-report - a fixture", []),
+            ("let z = 1", []),
+            ("loop.debugRecording = true // lint:allow debug-report", ["debug-report"]),
+            ("#endif", []),
+            ("loop.captureNextFrame { _ in }", ["debug-report"]),
+        ],
+        "Tests/EngineTests/D.swift": [("loop.captureNextFrame { _ in }", ["debug-report"]),
+                                      ("#if (HEARTH_DEBUG_REPORT)", []),
+                                      ("loop.captureNextFrame { _ in }", []),
+                                      ("#endif", [])],
+        "scripts/d.py": [("loop.debugRecording = True", [])],
         "Tests/EngineTests/R.swift": [
             ("let a = ContinuousClock()", ["clock"]),
             ("let b = ContinuousClock() // lint:allow clock", ["clock"]),
@@ -473,6 +554,7 @@ def main():
             print("%-14s %-12s %s%s: %s" % (rule, enforces, paths, " except " + exempt if exempt else "", message))
         print("%-14s %-12s %s except %s: %s" % ("time-probe", "E-GATE-6", TIME_PROBE_PATHS.pattern,
                                                 TIME_PROBE_HOME.pattern, TIME_PROBE_MESSAGE))
+        print("%-14s %-12s %s: %s" % ("debug-report", "E-DBG-4", DEBUG_REPORT_PATHS.pattern, DEBUG_REPORT_MESSAGE))
         print("%-14s %-12s %s" % ("emoji", "CLAUDE.md", "no emojis in code, docs or filenames"))
         return
     root = args[args.index("--root") + 1] if "--root" in args else ROOT

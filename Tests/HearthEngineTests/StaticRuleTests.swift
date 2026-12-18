@@ -23,7 +23,9 @@ import Testing
         let targets = manifest.components(separatedBy: ".target(").count - 1
             + manifest.components(separatedBy: ".testTarget(").count - 1
             + manifest.components(separatedBy: ".executableTarget(").count - 1
+        // The shared settings alone, or after the debug report's switch (HE-89, E-DBG-4), which adds a define only.
         let settings = manifest.components(separatedBy: "swiftSettings: strict)").count - 1
+            + manifest.components(separatedBy: "swiftSettings: debugReport + strict)").count - 1
         #expect(targets == 6)
         #expect(settings == targets)
     }
@@ -587,6 +589,95 @@ import Testing
         let tested = try Repo.script("gate", ["--self-test"])
         #expect(tested.code == 0, "\(tested.output)")
         #expect(!tested.output.contains("FAIL"))
+    }
+
+    // MARK: E-DBG-4, the debug report and capture of a running host are compiled out of release builds (HE-89)
+
+    /// The setting `Package.swift` defines the switch with: for debug builds only.
+    static let debugReportSetting =
+        "let debugReport: [SwiftSetting] = [.define(\"HEARTH_DEBUG_REPORT\", .when(configuration: .debug))]"
+
+    /// The targets of `manifest` whose declaration names the `debugReport` setting, in declaration order.
+    static func targetsWithDebugReport(_ manifest: String) -> [String] {
+        let starts = manifest.ranges(of: /\.(?:target|testTarget|executableTarget)\(/).map(\.lowerBound)
+        return starts.enumerated().compactMap { index, start in
+            let end = index + 1 < starts.count ? starts[index + 1] : manifest.endIndex
+            let declaration = manifest[start..<end]
+            guard declaration.contains("debugReport"), let name = declaration.firstMatch(of: /name: "([^"]+)"/) else { return nil }
+            return String(name.1)
+        }
+    }
+
+    /// Whether `manifest` defines `HEARTH_DEBUG_REPORT` once, in the setting that holds it to debug builds, and hands
+    /// that setting to the engine, the harness and the test target and nothing else.
+    static func definesDebugReportForDebugOnly(_ manifest: String) -> Bool {
+        manifest.contains(debugReportSetting) && manifest.components(separatedBy: "HEARTH_DEBUG_REPORT").count == 2
+            && targetsWithDebugReport(manifest) == ["HearthEngine", "HearthHarness", "HearthEngineTests"]
+    }
+
+    @Test func `E-DBG-4 Package.swift defines the debug report switch for debug builds only`() throws {
+        let manifest = try Repo.read("Package.swift")
+        #expect(Self.definesDebugReportForDebugOnly(manifest))
+        // Each of the three takes it with the shared settings, which E-API-1 counts.
+        #expect(manifest.components(separatedBy: "swiftSettings: debugReport + strict)").count - 1 == 3)
+    }
+
+    @Test func `E-DBG-4 control a define without its debug condition fails the manifest check`() throws {
+        let manifest = try Repo.read("Package.swift")
+        let unconditioned = manifest.replacingOccurrences(of: ", .when(configuration: .debug))]", with: ")]")
+        #expect(unconditioned != manifest && !Self.definesDebugReportForDebugOnly(unconditioned))
+        let release = manifest.replacingOccurrences(of: ".when(configuration: .debug)", with: ".when(configuration: .release)")
+        #expect(release != manifest && !Self.definesDebugReportForDebugOnly(release))
+        // A second define of the name, unconditioned, beside the right one.
+        let twice = manifest.replacingOccurrences(of: "let strict: [SwiftSetting] = [", with: "let strict: [SwiftSetting] = [.define(\"HEARTH_DEBUG_REPORT\"), ")
+        #expect(twice != manifest && !Self.definesDebugReportForDebugOnly(twice))
+        // The host and the command get none of it, and every one of the three needs it.
+        let host = manifest.replacingOccurrences(of: "dependencies: [\"HearthEngine\"], swiftSettings: strict)", with: "dependencies: [\"HearthEngine\"], swiftSettings: debugReport + strict)")
+        #expect(host != manifest && !Self.definesDebugReportForDebugOnly(host))
+        let tests = manifest.replacingOccurrences(of: "resources: [.copy(\"Fixtures\"), .copy(\"Oracle\")], swiftSettings: debugReport + strict)", with: "resources: [.copy(\"Fixtures\"), .copy(\"Oracle\")], swiftSettings: strict)")
+        #expect(tests != manifest && !Self.definesDebugReportForDebugOnly(tests))
+        #expect(Self.targetsWithDebugReport("") == [] && !Self.definesDebugReportForDebugOnly(""))
+    }
+
+    /// The names a release build does not have, as fixture text: assembled, so this file passes the lint itself.
+    static let debugNames = (recording: "loop.debug" + "Recording = true", frame: "let f: Debug" + "Frame? = loop.debug" + "Frame",
+                             capture: "loop.capture" + "NextFrame { _ in }", report: "let r = try FrameReport(" + "presented: f, name: n, view: v)")
+
+    @Test func `E-DBG-4 the debug-report lint fails a use outside the guard`() throws {
+        let names = Self.debugNames
+        let hits = try Repo.lint(fixture: "debug-report", [
+            "Sources/HearthEngine/A.swift": [
+                names.recording, "#if HEARTH_DEBUG_REPORT", "#else", names.capture, "#endif", "#if !HEARTH_DEBUG_REPORT", names.frame,
+                "#endif", "#if DEBUG", names.report, "#endif", "#if HEARTH_DEBUG_REPORT || os(macOS)", names.recording, "#endif",
+                "#if HEARTH_DEBUG_REPORT", "#endif", names.frame,
+            ],
+            "Tests/EngineTests/T.swift": [names.recording, names.frame, names.capture, names.report],
+        ])
+        #expect(hits == [
+            "Sources/HearthEngine/A.swift:1: [debug-report]", "Sources/HearthEngine/A.swift:4: [debug-report]",
+            "Sources/HearthEngine/A.swift:7: [debug-report]", "Sources/HearthEngine/A.swift:10: [debug-report]",
+            "Sources/HearthEngine/A.swift:13: [debug-report]", "Sources/HearthEngine/A.swift:17: [debug-report]",
+            "Tests/EngineTests/T.swift:1: [debug-report]", "Tests/EngineTests/T.swift:2: [debug-report]",
+            "Tests/EngineTests/T.swift:3: [debug-report]", "Tests/EngineTests/T.swift:4: [debug-report]",
+        ])
+    }
+
+    @Test func `E-DBG-4 the debug-report lint passes guarded nested and commented uses`() throws {
+        let names = Self.debugNames
+        let hits = try Repo.lint(fixture: "debug-report-edge", [
+            "Sources/HearthEngine/A.swift": [
+                "#if HEARTH_DEBUG_REPORT", names.recording, "#if os(iOS)", names.frame, "#else", names.capture, "#endif", names.report,
+                "#endif", "#if HEARTH_DEBUG_REPORT && os(macOS)", names.recording, "#endif", "#if (HEARTH_DEBUG_REPORT)", names.frame,
+                "#endif", "#if os(iOS)", "#elseif HEARTH_DEBUG_REPORT", names.capture, "#endif",
+                "// " + names.recording, "/// " + names.frame, "/*", names.capture, "*/", "let debug" + "Recordings = 1",
+                names.recording + " // lint:allow debug-report - a fixture",
+            ],
+            // Another language, and a document, are not read.
+            "scripts/x.py": [names.recording], "docs/x.md": [names.capture],
+        ])
+        #expect(hits == [])
+        let unexplained = try Repo.lint(fixture: "debug-report-marker", ["Tests/EngineTests/T.swift": [names.capture + " // lint:allow debug-report"]])
+        #expect(unexplained == ["Tests/EngineTests/T.swift:1: [debug-report]"])
     }
 
     // MARK: B-TOOL-1

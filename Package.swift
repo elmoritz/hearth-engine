@@ -3,6 +3,9 @@ import PackageDescription
 
 // E-API-1: Swift 6 language mode and warnings as errors on every target; no dependencies.
 let strict: [SwiftSetting] = [.swiftLanguageMode(.v6), .treatAllWarnings(as: .error)]
+// E-DBG-4: the debug report and capture of a running host (HE-89) exist in debug builds only. The test target has it
+// too: the perf step builds the tests in release, where what names the debug API must be compiled out with it.
+let debugReport: [SwiftSetting] = [.define("HEARTH_DEBUG_REPORT", .when(configuration: .debug))]
 
 let package = Package(
     name: "HearthEngine",
@@ -18,7 +21,8 @@ let package = Package(
         // D26, E-API-5: grid logic a simulation imports without the renderer. No dependency and no import.
         .target(name: "HearthGrid", swiftSettings: strict),
         .target(
-            name: "HearthEngine", dependencies: ["HearthGrid"], resources: [.process("Shaders")], swiftSettings: strict),
+            name: "HearthEngine", dependencies: ["HearthGrid"], resources: [.process("Shaders")],
+            swiftSettings: debugReport + strict),
         // D19 amendment, E-HOST-1: the AppKit host view of a macOS shell, beside the engine. macOS only: on iOS the
         // module is empty.
         .target(name: "HearthHost", dependencies: ["HearthEngine"], swiftSettings: strict),
@@ -29,7 +33,7 @@ let package = Package(
                 .copy("Report/frame-report-1.schema.json"), .copy("Report/frame-report-2.schema.json"),
                 .copy("Report/frame-report-3.schema.json"), .copy("Report/frame-report-4.schema.json"),
             ],
-            swiftSettings: strict),
+            swiftSettings: debugReport + strict),
         // D22: the headless harness as a command; `HarnessTool.run` in HearthHarness holds everything it does.
         .executableTarget(name: "hearth-harness", dependencies: ["HearthHarness"], swiftSettings: strict),
         .testTarget(
@@ -41,6 +45,6 @@ let package = Package(
             // checkout too.
             exclude: ["References", "Traces"],
             // E-SER-2: a scene file of every version this build reads. E-CORPUS-3: the vendored oracle tier.
-            resources: [.copy("Fixtures"), .copy("Oracle")], swiftSettings: strict),
+            resources: [.copy("Fixtures"), .copy("Oracle")], swiftSettings: debugReport + strict),
     ]
 )
