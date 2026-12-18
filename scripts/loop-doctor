@@ -213,16 +213,16 @@ def gate_pid(root):
 
 def gate_live(root):
     """The pid in the gate's lock of the checkout `root` when that process is alive, else None (no lock, a lock
-    that names no pid above 0, or one whose holder is gone)."""
+    that names no pid above 0, one whose holder is gone, or one whose pid belongs to a process this user may not
+    signal). The last follows the gate's own `lock()`, which takes such a lock over: a gate is run by this user, so
+    a pid it cannot signal is a reused pid, not a gate run."""
     pid = gate_pid(root)
     if pid is None or pid <= 0:
         return None
     try:
         os.kill(pid, 0)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
         return None
-    except PermissionError:
-        pass
     return pid
 
 
@@ -493,6 +493,17 @@ def orphan_checks(go, healthy):
     sys.path.insert(0, os.path.join(ROOT, "scripts"))
     sys.dont_write_bytecode = True
     import proctree
+    def refused(target):
+        """True when signalling `target` is refused with PermissionError: the precondition of the pid-1 case (a run
+        as root would signal it and prove nothing)."""
+        try:
+            os.kill(target, 0)
+        except PermissionError:
+            return True
+        except OSError:
+            return False
+        return False
+
     two = [(41, "swiftpm-testing-helper", "helper"), (42, "Python", "marked")]
     live_words = "; a gate run is live (pid 77), its marked processes left to it"
     checks = [
@@ -518,7 +529,7 @@ def orphan_checks(go, healthy):
         ended.wait()
         said = {}
         for name, text in (("live", "%d\n" % me), ("gone", "%d\n" % ended.pid), ("zero", "0\n"), ("negative", "-1\n"),
-                           ("garbage", "x\n")):
+                           ("garbage", "x\n"), ("empty", ""), ("other user", "1\n")):
             with open(lock, "w") as f:
                 f.write(text)
             said[name] = (gate_live(checkout), go(healthy, root=checkout, orphans=None, details=True)["orphans"])
@@ -535,9 +546,13 @@ def orphan_checks(go, healthy):
              said["live"] == (me, (True, "1 process(es) left behind in this checkout: pid %d (swiftpm-testing-helper, helper); "
                                          "the next gate run stops them; a gate run is live (pid %d), its marked processes "
                                          "left to it" % (helper, me)))),
-            ("E-GATE-8 a lock whose holder is gone, or that names no pid above 0, spares nothing",
-             all(said[k][0] is None and said[k][1] == found for k in ("gone", "zero", "negative", "garbage"))
+            ("E-GATE-8 a lock whose holder is gone, that names no pid above 0, or that is empty, spares nothing",
+             all(said[k][0] is None and said[k][1] == found for k in ("gone", "zero", "negative", "garbage", "empty"))
              and gate_live(tmp) is None),
+            ("E-GATE-8 a lock naming a process this user may not signal (pid 1) is no live run, as the gate's lock() "
+             "reads it, and the marked orphan is named",
+             refused(1) and said["other user"][0] is None and said["other user"][1] == found
+             and "pid %d (" % pid in said["other user"][1][1] and ", marked)" in said["other user"][1][1]),
         ]
         proctree.kill_quietly([pid, helper])
     return checks
