@@ -46,6 +46,11 @@
    "unit": "draws",
    "value": 1.0
   },
+  "draws.terraced32_blended": {
+   "kind": "count",
+   "unit": "draws",
+   "value": 2.0
+  },
   "draws.tiles32": {
    "kind": "count",
    "unit": "draws",
