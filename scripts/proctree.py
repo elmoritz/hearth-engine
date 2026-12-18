@@ -97,34 +97,41 @@ def _signal(pid, sig, group):
 def stop(pid, grace=GRACE, child=None, group=True, ps=table):
     """Stops `pid`, its process group (when `group`; `pid` must lead it) and everything that descends from it:
     SIGTERM, then SIGKILL to what is left after `grace` seconds. `child` is the Popen of `pid` when it is ours,
-    so it is reaped. -> (every pid stopped, the ones still alive KILL_WAIT seconds after SIGKILL), each sorted."""
+    so it is reaped, and counted alive until it is even when `ps` gives no table. -> (every pid stopped, the ones
+    still alive KILL_WAIT seconds after SIGKILL), each sorted."""
     seen = set()
 
     def targets():
-        if child is not None:
-            child.poll()
         rows = ps()
         found = {pid} | seen | descendants(pid, rows)
         for p in list(seen):
             found |= descendants(p, rows)
         if group:
             found |= {p for p, row in rows.items() if row.pgid == pid}
-        return {p for p in found if alive(p, rows)}
+        living = {p for p in found if alive(p, rows)}
+        if child is not None:
+            living.discard(pid)
+            if child.poll() is None:
+                living.add(pid)
+        return living
 
+    # The tree as it is before any signal: once the leader ends, what it started is launchd's and no longer below it.
+    seen |= targets()
     left = set()
     for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, KILL_WAIT)):
         deadline = time.monotonic() + wait
-        sent = set()
+        # The leader (or the group it leads) at once, before the table is asked: a table that cannot be had
+        # still leaves the command stopped.
+        _signal(pid, sig, group)
+        sent = {pid}
         while True:
             left = targets()
             seen |= left
             if not left:
                 return sorted(seen), []
-            if group and pid not in sent:
-                _signal(pid, sig, True)
             for p in left - sent:
                 _signal(p, sig, False)
-            sent |= left | {pid}
+            sent |= left
             if time.monotonic() >= deadline:
                 break
             time.sleep(POLL)
@@ -487,6 +494,30 @@ def self_test():
         stopped, still = stop(p.pid, 3, child=p)
         checks.append(("a command that ends on SIGTERM is not held for the grace",
                        stopped == [p.pid] and still == [] and time.monotonic() - started < 2.5 and p.returncode == -15))
+        p = subprocess.Popen(["sleep", "60"], start_new_session=True)
+        checks.append(("a table that cannot be had still leaves the command stopped",
+                       stop(p.pid, 1, child=p, ps=lambda: {}) == ([p.pid], []) and p.returncode == -15))
+        # A process that left the tree before the limit (its parent ended, it leads a session of its own) and holds
+        # the pipes: `run` gives up on the output KILL_WAIT seconds after the stop and returns. What is left is the
+        # sweep's to find, by the mark it inherited (a platform binary like this `sleep` only by its name).
+        escaped_file = os.path.join(tmp, "escaped.pid")
+        escape = ("import os, subprocess, sys, time\n"
+                  "p = subprocess.Popen([sys.executable, '-I', '-c', 'import os, subprocess, sys\\n"
+                  "q = subprocess.Popen([\"sleep\", \"60\"], start_new_session=True)\\n"
+                  "open(sys.argv[1], \"w\").write(str(q.pid))', sys.argv[1]])\n"
+                  "p.wait()\nprint('before', flush=True)\ntime.sleep(60)\n")
+        real_wait = globals()["KILL_WAIT"]
+        globals()["KILL_WAIT"] = 0.5
+        try:
+            started = time.monotonic()
+            escaped_run = run([sys.executable, "-I", "-c", escape, escaped_file], cwd=tmp, timeout=2, grace=0.5)
+            took = time.monotonic() - started
+        finally:
+            globals()["KILL_WAIT"] = real_wait
+        escaped = int(open(escaped_file).read())
+        checks.append(("a process outside the tree that holds the pipes does not hold the runner: it returns, stopped, "
+                       "without the output", escaped_run == (-15, "", True) and took < 10 and not gone([escaped])))
+        kill_quietly([escaped])
         both = run([sys.executable, "-I", "-c", "import sys; print('o'); print('e', file=sys.stderr)"])
         try:
             run(["no-such-command-hearth"])
