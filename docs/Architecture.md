@@ -276,22 +276,45 @@ The engine imports nothing of the harness or the host view, and `HearthGrid` not
   frame whose tiles are all at level 0 takes no step of this: the order given and the plan it always had
   (E-ELEV-3). A level outside the range is refused (`TileFault.levelOutOfRange`): below the ground a pit's
   walls would be its neighbours' to draw, and the upper end bounds the draws of one tile. Sprites needed
-  nothing: `GridPoint.h` was placed along `k` since HE-22. **Not built:** the crossfade target and the
-  overlay lie on the lifted top and are still blended after every ground (E-PASS-3), so on a tile that a
-  nearer raised tile hides they show through it; every face of every cliff is drawn, hidden or not, since
-  a loose tile does not know its neighbours (a retained layer could and does not: leaving a face out in the
-  chunk would make an edit at a chunk's edge rebuild its neighbour too, against E-LAYER-2, so it would be done
-  per frame from the snapshot); the groups of a frame's ground (each retained layer, then the loose tiles,
-  HE-25) are each far to near in itself and drawn one after the other, so a raised tile of one group is not
-  hidden by a nearer tile of an earlier group; and **raised tiles occlude tiles
-  only.** Every quad and every sprite is planned after every tile (`FramePlan.init`: the grounds, the quads,
-  what the tiles blend, then "Sprites after every quad"), so a quad or a sprite that stands behind a nearer
-  raised tile is drawn over that tile's cliff and top. `GridPoint.h` places a sprite on a terrace; nothing
-  hides it behind one. The sprite order (`SpriteOrder`, and the box sort, `BoxSort`) is an order among sprites
-  and knows no tile, so no id of either proves this picture, and none of E-ELEV-1..3 draws a sprite behind
-  a raised tile. The fix is the one the blended tile layers need: tiles, quads and sprites interleaved by
-  depth, which changes E-PASS-3's order and the batch count, or a depth attachment the ground writes. A
-  terraced map costs what its draws cost: `tileOrder` and the faces are reserved per frame, never per tile
+  nothing: `GridPoint.h` was placed along `k` since HE-22. **What a tile blends behind a raised tile**
+  (HE-147, E-ELEV-4). Once a ground tile of a frame is raised (and `RenderOptions.Controls.tileDepth` is on,
+  the default), the plan carries one `DepthRange` (`FramePlan+Depth.swift`): the nearest and farthest
+  `depth(of:)` of any vertex of any top or face of the ground the frame walked (the layers' visible tiles and
+  the loose tiles, not the overlay layers, so an overlay layer changes nothing of the ground's draws,
+  E-LAYER-10). Every vertex of a top, a face, a crossfade target, an overlay and an overlay layer's tile
+  carries `z = (nearest - depth) / (nearest - farthest)` in its instance (`Instance.flat`, flag
+  `Instance.depth` 128; the instance stays 128 bytes), not clamped on the CPU; the back end sets
+  `setDepthClipMode(.clamp)` on such a frame, so an overlay tile outside the ground's range is held at its end
+  and not clipped. D1: the ground's tops and faces write depth with compare `always`
+  (`MetalBackend.groundDepth`), so the far-to-near order and not the depth test decides between ground
+  surfaces, and the ground's bytes are the ones it had without depth. Everything blended after it is tested
+  `lessEqual` and writes none (`testedDepth`): a layer on its own top passes on the same `z`, computed from the
+  same corner sum, and a layer behind a nearer raised top or face fails. That a layer's `z` equals its
+  ground's bit for bit through every scene pipeline is held on the gate host's GPU until the device run of
+  D-GPU-1 (HE-133), which owes E-ELEV-4's "a layer passes on its own ground through every scene pipeline".
+  Batches split where the depth write changes, so a raised frame gains one batch at most
+  (`draws.terraced32_blended`: the 32x32 terraced map with a crossfade and an overlay on every tile is two
+  draws). D2: once any ground tile is raised, `FramePlan.tileOrder(layers:ends:raised:loose:across:on:)`
+  orders every ground place of the frame (each layer's visible tiles, then the loose ones) in one far-to-near
+  order, depth then place, so a nearer tile of an earlier group covers a raised tile of a later one
+  (`Controls.groundOrderAcrossGroups` is E-ELEV-4's control). Overlay layers keep their per-layer list order
+  (E-LAYER-9). Of two groups with a tile on one lattice point at different levels the later one paints over
+  the raised one, as loose tiles always did; what the covered one blends still shows where its own top lies
+  nearer than the later ground. The one sort of a flat layer with one raised loose tile sorts what a raised
+  layer's visible tiles already cost (`layer.plan_time_256_terraced_min_zoom`). The tile query reads the same
+  order (E-PICK-3) and so does the id map (E-RPT-8). A flat frame plans no depth, writes none and batches as
+  it did (E-ELEV-3). Where two surfaces meet at an edge or a corner the rasteriser decides which owns a pixel
+  centre exactly on it; the tests judge such pixels by "one of the colours that meet there". **Not built:**
+  every face of every cliff is drawn, hidden or not, since a loose tile does not know its neighbours (a
+  retained layer could and does not: leaving a face out in the chunk would make an edit at a chunk's edge
+  rebuild its neighbour too, against E-LAYER-2, so it would be done per frame from the snapshot); and
+  **raised tiles occlude tiles and what tiles blend only.** Every quad, sprite and bar is at `z` 0 and is
+  planned after every tile (`FramePlan.init`: the grounds, the quads, what the tiles blend, then "Sprites
+  after every quad"), so one that stands behind a nearer raised tile is drawn over that tile's cliff and top,
+  as before HE-147. `GridPoint.h` places a sprite on a terrace; nothing hides it behind one. The sprite order
+  (`SpriteOrder`, and the box sort, `BoxSort`) is an order among sprites and knows no tile, so no id of
+  either proves this picture. Quads and sprites tested against the ground's depth are #155's. A terraced map
+  costs what its draws cost: `tileOrder` and the faces are reserved per frame, never per tile
   (`plan.allocations_per_1000_terraced_tiles` is 0), and the 32x32 terraced map of the seam tests, 1024 tops
   and 3120 faces, is one draw (`draws.terraced32`).
 - **`TileLayer.swift`** (HE-25, D16, E-LAYER-2, -3, -5, -6): `TileLayer`, a retained tile layer as a resource:
@@ -579,7 +602,9 @@ The engine imports nothing of the harness or the host view, and `HearthGrid` not
   `FramePlan.Instance` is a draw as the shader reads it, 128 bytes: corners, uv, clamp, multiplier, flat colour,
   source colour, level, desaturation and the bytes `slot`, `layer`, `flags`, `mask`, then four reserved bytes.
   `layer` (D15's array layer), `mask` and `reserved` (D24's mask slot and per-instance colour) are written 0 and
-  read by nothing. Instances are not kept: `write(to:)` packs them straight into the instance buffer. Four
+  read by nothing. With `flags` bit `Instance.depth` (128, HE-147) `flat` holds the four corners' depths
+  (top-left, top-right, bottom-left, bottom-right) and the vertex stage writes them as `position.z`; only a
+  tile's draw on a frame that plans depth sets it, so no silhouette or bar shares `flat` with it. Instances are not kept: `write(to:)` packs them straight into the instance buffer. Four
   corners and not an affine: they are the `Float`s `SpriteTransform` produced, so batching moved no pixel.
   Tiles (HE-7) are planned first: every tile's ground as one opaque draw on `FramePlan.corners(of:on:)`, the four
   vertices of its outline narrowed once, in the order given. What the tiles blend (per tile the crossfade target,
@@ -857,7 +882,12 @@ The engine imports nothing of the harness or the host view, and `HearthGrid` not
   feature off and the Simulator's 8192 limit), `GPUCapabilities` and the two pass layouts as data. Single pass: the
   target (don't-care, store) is attachment 0, the scene a memoryless `rgba16Float` attachment 1 (clear,
   don't-care) that the final stage reads through `[[color(1)]]`. Two passes (D18): the scene is a stored private
-  texture the final stage samples. The final stage clamps the scene to `0...1` and encodes it (sRGB) through one
+  texture the final stage samples. The pass the scene is drawn in, on both layouts, has a memoryless
+  `depth32Float` depth attachment (clear to 1, don't-care; `TexturePurpose.depth`, `TexturePolicy.depth`, private
+  in the iOS Simulator and still not stored), which only a frame with a raised ground tile writes and tests
+  (E-ELEV-4, E-PASS-1); the two-pass fallback's final pass has none. Every pipeline of a pass with the
+  attachment names its format (`PipelineKey.hasDepth`: every key but the two-pass final stage, E-PSO-2), and
+  the key set is unchanged. The final stage clamps the scene to `0...1` and encodes it (sRGB) through one
   shader function, `final_color`, shared by both layouts and driven by a small uniform block (`FinalStage`: the
   transfer, from `FramePlan.output`); grade and dither join that function and that block (#11).
 - **`GPU/PipelineKey`**: stage (solid, textured, final), blend, layout and target format; each key's attachments
@@ -1717,11 +1747,11 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   (HE-42), its colour the tile's fill; a colour that multiplies a textured overlay would be a field of `Tile`,
   of `TileLook` and of the scene file, and a factor of `shading(of:)`. Picking (HE-26, E-PICK-3, D17) reads the plan's own tile walk
   (`layerTiles`, `tileOrder`) and answers with the last tile drawn whose top or faces hold the point; its test
-  holds it to the draw list's own quads, which lists a frame's visible layer tiles as `.layerTile(layer:at:)`. A
-  blended tile layer drawn under a nearer raised tile (above) would show where the query answers the nearer one. Blended tile layers under a nearer raised tile are the open end (*Not built*, above):
-  drawing them right means interleaving them with nearer grounds, which is a change of E-PASS-3's order and
-  of the batch count, or a depth attachment. Quads and sprites are the same open end, wider: they are drawn
-  after every tile and no raised tile hides one that stands behind it. Whatever puts something on a terraced
+  holds it to the draw list's own quads, which lists a frame's visible layer tiles as `.layerTile(layer:at:)`.
+  Since HE-147 the walk is one far-to-near order across the layers and the loose tiles once one is raised (D2,
+  *Elevation*), so the query answers the nearer tile of an earlier group, and what a tile blends is hidden
+  where the query answers a nearer one (the depth attachment, D1). Quads and sprites are the open end (#155):
+  they are drawn after every tile and no raised tile hides one that stands behind it. Whatever puts something on a terraced
   map (the box sort of HE-24, a retained layer of #25) inherits that: its own ids compare sprites with sprites
   and layers with loose tiles, and pass with a sprite painted over the cliff in front of it. It needs a row
   of its own (a sprite behind a cliff, judged by the scan of `ElevationGPUTests.Terrace`) before a consumer
@@ -1742,7 +1772,7 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   the `k` vector, `cliffEdges` and `GridPadding.maxHeight`; the box sort (HE-24) reads `Sprite.grid` and the
   projection's three vectors (`BoxSort.View`: the view direction of `depth(of:)` and the screen functionals) inside
   `SpriteOrder.sorted`, and orders boxes among boxes: a box stands on a raised tile through `GridPoint.h`, and is
-  not hidden by a nearer raised tile (*Elevation*, Not built). Screen-space bucketing (D14, deferred) partitions
+  not hidden by a nearer raised tile (*Elevation*, Not built, #155). Screen-space bucketing (D14, deferred) partitions
   the boxes by their `BoxSort.Rect` before the pair loop and changes nothing else; retained tile layers (HE-25)
   walk `eachVisibleRow` of a camera's `WorldRect` and a host's minimum zoom is `minimumScale`; picking (HE-26) is
   `gridPoint(at:height:)` on two height planes and the outline. A tile that is not a
