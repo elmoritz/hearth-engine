@@ -90,13 +90,7 @@ public struct DeviceRunReport: Sendable, Hashable {
 
     /// The report as its file: canonical JSON in the scene file's spelling, so one run is one sequence of bytes.
     public func encoded() -> Data {
-        func summary(_ samples: [Double]) -> SceneJSON {
-            guard let summary = SampleSummary(samples) else { return .null }
-            return .object([
-                "count": .int(summary.count), "max": .double(summary.maximum), "p50": .double(summary.p50),
-                "p99": .double(summary.p99),
-            ])
-        }
+        func summary(_ samples: [Double]) -> SceneJSON { Self.json(SampleSummary(samples)) }
         let json = SceneJSON.object([
             "format": .string(Self.format),
             "version": .int(Self.version),
@@ -111,6 +105,7 @@ public struct DeviceRunReport: Sendable, Hashable {
             ]),
             "display": .object([
                 "cpuMs": summary(measurements.cpu),
+                "cpuPhases": Self.phases(CPUBreakdown(measurements.cpuPhases)),
                 "finished": .bool(measurements.finished),
                 "frames": .int(measurements.frames),
                 "framesRefused": .int(measurements.refusedFrames),
@@ -134,6 +129,32 @@ public struct DeviceRunReport: Sendable, Hashable {
             }),
         ])
         return Data(json.written())
+    }
+
+    /// A summary as the file writes it: `count`, `max`, `p50`, `p99`, or `null` for none.
+    static func json(_ summary: SampleSummary?) -> SceneJSON {
+        guard let summary else { return .null }
+        return .object([
+            "count": .int(summary.count), "max": .double(summary.maximum), "p50": .double(summary.p50),
+            "p99": .double(summary.p99),
+        ])
+    }
+
+    /// `display.cpuPhases` (HE-182): `null` without a breakdown; else `frames`, `ms` (a summary per phase, by its
+    /// name) and `slowest` (`frames` and `meanMs` per phase, or `null` when a total is not finite).
+    static func phases(_ breakdown: CPUBreakdown?) -> SceneJSON {
+        guard let breakdown else { return .null }
+        var ms = [String: SceneJSON]()
+        var means = [String: SceneJSON]()
+        for phase in CPUPhase.allCases {
+            ms[phase.rawValue] = json(breakdown.summaries[phase])
+            means[phase.rawValue] = breakdown.slowestMeans[phase].map { .double($0) } ?? .null
+        }
+        return .object([
+            "frames": .int(breakdown.frames),
+            "ms": .object(ms),
+            "slowest": breakdown.slowestFrames.map { .object(["frames": .int($0), "meanMs": .object(means)]) } ?? .null,
+        ])
     }
 
     /// The line before a report on the console (E-BENCH-5, HE-158).
@@ -174,6 +195,17 @@ public struct DeviceRunReport: Sendable, Hashable {
             let value = check.value.map { Self.text($0) } ?? "-"
             lines.append(
                 "\(check.id) \(check.measure): \(value) \(check.unit), limit \(Self.text(check.limit)) (\(check.source)): \(check.verdict.rawValue)")
+        }
+        // The breakdown, when the run has one (HE-182): a line per phase, in order.
+        if let breakdown = CPUBreakdown(measurements.cpuPhases) {
+            func text(_ value: Double?) -> String { value.map { Self.text($0) } ?? "-" }
+            for phase in CPUPhase.allCases {
+                let summary = breakdown.summaries[phase]
+                lines.append(
+                    "CPU \(phase.rawValue), \(breakdown.frames) frames: p50 \(text(summary?.p50)), p99 \(text(summary?.p99)), "
+                        + "max \(text(summary?.maximum)) ms; mean \(text(breakdown.slowestMeans[phase])) ms in the "
+                        + "\(breakdown.slowestFrames.map { String($0) } ?? "-") slowest")
+            }
         }
         return lines
     }

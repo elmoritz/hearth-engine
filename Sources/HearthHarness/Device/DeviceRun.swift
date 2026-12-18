@@ -53,6 +53,10 @@ public final class DeviceRun: FrameSource {
     private var previous: Double?
     /// The stopwatch at the end of a measured frame's description, until that frame is presented.
     private var described: UInt64?
+    /// The stopwatch at each `FramePhase` the described frame passed, in order; `marksInOrder` false once a mark
+    /// came that was not the next one (HE-182).
+    private var marks: [UInt64] = []
+    private var marksInOrder = true
     /// The `presentedTime` of the frame last reported on the glass.
     private var lastPresented: Double?
 
@@ -60,6 +64,7 @@ public final class DeviceRun: FrameSource {
         self.playback = playback
         self.configuration = configuration
         self.stopwatch = stopwatch
+        marks.reserveCapacity(FramePhase.allCases.count)
     }
 
     /// Nothing is ambient: the run states `interacting` while it measures (`attach`), which is how D3's policy
@@ -90,13 +95,17 @@ public final class DeviceRun: FrameSource {
             if let previous {
                 measurements.intervals.append((now - previous) * 1000)
             }
+            // A refused frame's marks go with it: this frame's are its own.
+            marks.removeAll(keepingCapacity: true)
+            marksInOrder = true
             described = stopwatch()
         }
         previous = now
         return frame
     }
 
-    /// The loop handed a frame to the display: the CPU time of a measured frame ends here.
+    /// The loop handed a frame to the display: the CPU time of a measured frame ends here, and with every phase
+    /// marked in order the frame is broken down (`breakdown`).
     func presented() {
         guard let start = described else { return }
         described = nil
@@ -104,9 +113,42 @@ public final class DeviceRun: FrameSource {
         if end >= start {
             measurements.cpu.append(Double(end - start) / 1_000_000)
         }
+        if marksInOrder, let phases = Self.breakdown(start: start, marks: marks, end: end) {
+            for (phase, milliseconds) in zip(CPUPhase.allCases, phases) {
+                measurements.cpuPhases[phase, default: []].append(milliseconds)
+            }
+        }
         if let loop, Self.preferred(loop.contentRate) < Float(DeviceBudgets.framesPerSecond) {
             measurements.framesUnderRate += 1
         }
+    }
+
+    /// The frame path passed `phase` (HE-182): the stopwatch is read when a measured frame is described and this
+    /// is the next phase, and not otherwise. A mark out of order leaves the frame without a breakdown.
+    func passed(_ phase: FramePhase) {
+        guard described != nil, marksInOrder else { return }
+        guard phase.rawValue == marks.count else {
+            marksInOrder = false
+            return
+        }
+        marks.append(stopwatch())
+    }
+
+    /// The seven phases of a frame (`CPUPhase`, in order) in milliseconds: the differences of consecutive readings
+    /// from `start` (the end of `frame(for:)`) through one mark per `FramePhase` to `end` (`onPresented`). `nil`
+    /// unless there is one mark per phase and no reading is below the one before it; the phases then add up to
+    /// `end - start` in nanoseconds exactly.
+    static func breakdown(start: UInt64, marks: [UInt64], end: UInt64) -> [Double]? {
+        guard marks.count == FramePhase.allCases.count else { return nil }
+        var phases = [Double]()
+        phases.reserveCapacity(CPUPhase.allCases.count)
+        var last = start
+        for reading in marks + [end] {
+            guard reading >= last else { return nil }
+            phases.append(Double(reading - last) / 1_000_000)
+            last = reading
+        }
+        return phases
     }
 
     /// The display reported a frame (HE-162, D-PACE-1). A frame built after the warm-up, by its engine time, is
@@ -174,12 +216,14 @@ public final class DeviceRun: FrameSource {
         measurements.sortPairTests = pairTests
     }
 
-    /// Makes the run the one `loop` reports its presented frames to and states `interacting` until the run
-    /// has finished, so the policy runs the display at its interaction rate without a touch (D3).
+    /// Makes the run the one `loop` reports its presented frames and its frame path's phases to, and states
+    /// `interacting` until the run has finished, so the policy runs the display at its interaction rate without a
+    /// touch (D3).
     public func attach(to loop: FrameLoop) {
         self.loop = loop
         loop.onPresented = { [weak self] _ in self?.presented() }
         loop.onDisplayed = { [weak self] frame in self?.displayed(frame) }
+        loop.onPhase = { [weak self] phase in self?.passed(phase) }
         loop.interacting = !measurements.finished
     }
 
@@ -194,6 +238,7 @@ public final class DeviceRun: FrameSource {
         loop?.interacting = false
         loop?.onPresented = nil
         loop?.onDisplayed = nil
+        loop?.onPhase = nil
         loop?.invalidate()
         loop = nil
     }

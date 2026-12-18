@@ -233,7 +233,7 @@ import Testing
         ])
     }
 
-    @Test func `E-GATE-6 the tree's tests read the clock in the helper, but for the two that say why`() throws {
+    @Test func `E-GATE-6 the tree's tests read the clock in the helper, but for the three that say why`() throws {
         #expect(try Repo.lintTree().filter { $0.contains("[time-probe]") } == [])
         var reads = [String]()
         var marked = [String]()
@@ -242,8 +242,12 @@ import Testing
             reads += lines.filter { $0.contains(Self.clockMarker) }.map { _ in path }
             marked += lines.filter { $0.contains(Self.probeMarker) }.map { _ in path }
         }
-        // Not one number each: a least per frame of the pinned trace, and a ratio of two leasts.
-        let others = ["Tests/HearthEngineTests/BoxSortTraceTests.swift", "Tests/HearthEngineTests/LoopTests.swift"]
+        // Not one number each: a least per frame of the pinned trace's sort, a least per frame and phase of its frame
+        // path (HE-182), and a ratio of two leasts.
+        let others = [
+            "Tests/HearthEngineTests/BoxSortTraceTests.swift", "Tests/HearthEngineTests/FramePhaseGPUTests.swift",
+            "Tests/HearthEngineTests/LoopTests.swift",
+        ]
         #expect(marked == others)
         // Every clock read a test makes: those two, and the helper's one.
         #expect(reads == others + ["Tests/HearthEngineTests/Support/TimeProbe.swift"])

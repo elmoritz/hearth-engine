@@ -54,6 +54,8 @@ import Testing
             ]),
             "display": .object([
                 "cpuMs": Self.summary(count: 4, max: "1.5", p50: "0.75", p99: "1.5"),
+                // A run without a breakdown (HE-182): the key is there and null.
+                "cpuPhases": .null,
                 "finished": .bool(true),
                 "frames": .int(4),
                 "framesRefused": .int(0),

@@ -40,7 +40,7 @@ milliseconds.
 | `evidence` | boolean | Derived: `device.floor` and `display.finished`. Only a report with `true` is a measurement of the device rows; any other is a rehearsal, whatever its numbers |
 | `device` | object | `model` (the model identifier, `hw.machine`), `gpu` (the Metal device's name), `system` (the system's version as it words it), `floor` (the model is `iPad12,1` or `iPad12,2`, the iPad (9th gen) of D2) |
 | `scene` | object | `name`, `frames` (frames of the trace), `ticksPerSecond`, `fullestSortables` (the most movers one frame holds) |
-| `display` | object | The run on the display. `finished` (it reached its duration), `frames` (frames described after the warm-up), `framesRefused`, `framesUnderRate` (frames presented while the loop's content rate preferred under 60), `presentsDropped` (frames built after the warm-up that the display reported never presented), `targetIntervalMs` (1000 / 60), `presentedIntervalMs`, `tickIntervalMs` and `cpuMs`: a summary or `null` |
+| `display` | object | The run on the display. `finished` (it reached its duration), `frames` (frames described after the warm-up), `framesRefused`, `framesUnderRate` (frames presented while the loop's content rate preferred under 60), `presentsDropped` (frames built after the warm-up that the display reported never presented), `targetIntervalMs` (1000 / 60), `presentedIntervalMs`, `tickIntervalMs` and `cpuMs`: a summary or `null`; `cpuPhases`: the CPU samples broken down by phase (HE-182), or `null` |
 | `sort` | object | The sort pass. `timeMs`: a summary or `null`; `pairTestsMax`: the most box pairs one frame's sort tested |
 | `memory` | object | `textureBytes` (resident bytes of the loop's texture library at the end, or `null`), `footprintBytes` (`phys_footprint` at the end, or `null`) |
 | `checks` | array | One per budget, in a fixed order: `id` (the device row), `measure`, `value` (or `null`), `limit` (the most the value may be), `unit`, `source` (the catalogue row or decision the limit is quoted from), `verdict` |
@@ -53,8 +53,23 @@ reports each reached the glass: one per frame built after the warm-up and report
 measured, from the frame last on the glass before it (a warm-up frame's time starts the first). A dropped present
 is counted in `presentsDropped` and the next interval spans it. Presents reported after the run finished (the last
 frames in flight) are not waited for. `tickIntervalMs` summarises the differences of consecutive frames' engine
-times (the display link's targets); `cpuMs` the time from the end of a frame's description to its commit, on the
-stopwatch the host injects.
+times (the display link's targets); `cpuMs` the time from the end of a frame's description to `onPresented`, which
+the loop calls once the frame is committed, on the stopwatch the host injects.
+
+`cpuPhases` (HE-182, E-BENCH-10) breaks `cpuMs` down. The frame path tells the run each point it passes, and the
+run reads its stopwatch there; the engine reads no clock. The seven phases, in order: `prepare` (from the end of
+the description to the sprite sort: the submit's checks, the pinned texture table, the ground and the quads
+planned), `sort` (the sprite sort, the box sort and its cache), `sprites` (the rest of the plan: the sprites'
+layers, the bars, the batches, the texture use recorded), `instances` (the instances written into the frame's
+buffer), `encode` (the command buffer made and the plan encoded), `commit` (the present added and the command
+buffer committed) and `loop` (from the commit to `onPresented`: the submitter's tail and the loop's bookkeeping).
+A frame is broken down only when it passed every point in order and no reading is below the one before; its
+seven phases then add up to its `cpuMs` sample, and a frame that is not keeps its sample and has no phase. The
+object holds `frames` (the frames broken down), `ms` (per phase by its name, a summary of its samples or `null`)
+and `slowest`: the frames whose total is at or above the totals' p99 by nearest rank, `frames` (at least one) and
+`meanMs` (per phase, its mean over them), or `null` when a total is not finite. The p99 of a phase alone does not
+say what the frames at the p99 are made of; `slowest` does. `cpuPhases` is `null` when no frame was broken down.
+It changes no check, so the version stays 3: a version 3 report without the key is from a runner before HE-182.
 
 A `verdict` is `within` (the value is at most the limit), `over`, or `notMeasured` (no value; never read as
 within). The checks:

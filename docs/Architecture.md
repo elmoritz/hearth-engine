@@ -43,7 +43,8 @@ exact line of sight over terraces and a sight table with a stable digest. Since 
 host which textures a load evicted for the budget (`EngineEvent.texturesEvicted`). Since HE-148 the scene
 catalogue holds tiles: a flat tile scene and a terraced one, each held to a stored reference of its own. Since
 HE-89 a debug build of a running host can ask its frame loop for the frame report of the frame it presented and
-for a capture of that frame; a release build holds neither.
+for a capture of that frame; a release build holds neither. Since HE-182 the on-screen frame path tells a hook
+each phase it passes, and the device run's report breaks the frame's CPU time down by those phases.
 
 ## Invariants
 
@@ -897,7 +898,13 @@ The engine imports nothing of the harness or the host view, and `HearthGrid` not
   table (held with the command buffer until it completes), encodes it into the drawable with the shared encoder,
   presents (after the measured interval on the `CADisplayLink` path) and commits; completions mapped to
   `CommandBufferOutcome` and handed to the loop on the main actor. It holds the box sort's cache (`sortCache`,
-  HE-132, E-SORT-9) and hands it to every plan it builds. Instances go through a ring of
+  HE-132, E-SORT-9) and hands it to every plan it builds. Its `onPhase` (HE-182, E-BENCH-10; `FrameLoop.onPhase`
+  is the same hook) is told each `FramePhase` (`Loop/FramePhase.swift`) a submit passes, once each and in order:
+  `sortBegins` and `sorted` by the plan (`FramePlan.init(phases:)`, around the sprite sort), then `planned` (texture
+  use recorded), `written` (instances in the ring), `encoded` and `committed` here; a refused frame has passed
+  those before its refusal only. The hook sees no value of the frame and the engine reads no clock for it: the
+  device run's injected stopwatch reads at each mark. Without a hook (every plan but the on-screen one's, unless a
+  host sets it) the frame path checks an optional six times and does nothing else. Instances go through a ring of
   `FrameLoop.maximumInFlight` (three) shared buffers. A buffer is its frame's from the commit until the completion
   is reported, since the command buffer reads it when it runs: **`GPU/FrameSlots`** (HE-72, pure) is that rule,
   who holds which slot, and a frame takes the lowest slot nobody holds, so nothing depends on the order
@@ -964,7 +971,8 @@ The engine imports nothing of the harness or the host view, and `HearthGrid` not
   with the submission id, and the loop, which kept each submitted frame's engine time until then, counts it in
   `FrameLoopStats` (`framesDisplayed`; `presentsDropped` for a `presentedTime` of 0, a drawable never on the glass;
   `lastPresentedTime`) and calls `onDisplayed` (package, for the device run) with a `DisplayedFrame`, the frame's
-  engine time and its `presentedTime`. An id reported twice or never submitted is ignored; a refused frame
+  engine time and its `presentedTime`; `onPhase` (package, HE-182, the submitter's hook, above) is called at each
+  point of the frame path between the host's `frame(for:)` and `onPresented`. An id reported twice or never submitted is ignored; a refused frame
   registers no handler. The frames awaited are bounded, so a drawable that never reports (a layer on no
   display) leaks nothing: when a frame completes, every frame more than `maximumInFlight` submissions older is
   no longer awaited (its drawable has long been replaced on the glass), nor is a frame whose command buffer
@@ -1313,11 +1321,21 @@ Inside `HearthHarness`:
   `FrameSource`, which answers each frame with the playback at the time since its first frame, fitted to the
   view the host laid out, and after the warm-up records the interval to the frame before (differences of
   `FrameContext.time`, the link's targets), the stopwatch from the end of `frame(for:)` to `onPresented` (the
-  engine's CPU time of a presented frame), a described frame that was never presented (refused), and a frame
+  engine's CPU time of a presented frame, broken down below), a described frame that was never presented (refused), and a frame
   presented while `contentRate` prefers under 60. From the loop's `onDisplayed` it records, for each frame built
   after the warm-up (by its engine time) that reached the glass, the interval of its `presentedTime` to the frame
   on the glass before it, and counts a dropped present; a report out of order, not after the latest
-  `presentedTime`, gives no interval, so none is negative; reports after the end are not waited for. The first frame at or past warm-up plus duration ends it:
+  `presentedTime`, gives no interval, so none is negative; reports after the end are not waited for. The CPU
+  sample is broken down (HE-182, E-BENCH-10): `attach(to:)` sets the loop's `onPhase` (`stop()` clears it), the
+  run reads its stopwatch at each mark of a measured frame, the next phase only and none outside such a frame,
+  and a presented frame whose six marks came in order with no reading below the one before gives
+  `DeviceRun.breakdown(start:marks:end:)`, its seven `CPUPhase`s (`prepare`, `sort`, `sprites`, `instances`,
+  `encode`, `commit`, `loop`, the last from the commit to `onPresented`), which add up to its CPU sample. Into
+  `RunMeasurements.cpuPhases` they go as parallel lists, one entry per frame broken down; a frame without a full
+  breakdown keeps its CPU sample, and a refused frame's marks are dropped. `CPUBreakdown` is what the report
+  writes of them (`display.cpuPhases`): the frames, a summary per phase and `slowest`, the frames whose total is
+  at or above the totals' p99 with each phase's mean over them; no check reads it, so the report stays version 3.
+  The first frame at or past warm-up plus duration ends it:
   texture bytes from `FrameLoop.textures.usage`, the footprint, `interacting` taken back, `onFinished` once.
   **The run reads no clock** (invariant 1): `DeviceRun.Stopwatch` is injected by the host and only measures; a
   reading below the one before gives no sample. `sortPass()` times `SpriteOrder.sortCost` once per playback
@@ -1337,7 +1355,8 @@ Inside `HearthHarness`:
   `consoleEnd`, which the UI test's carrier test fails with and the script decodes from a JUnit report or a log.
   `DeviceIdentity` is `hw.machine`, the GPU's name and the system's version; `isFloor` is true for `iPad12,1` and
   `iPad12,2` only, and `evidence` only for a finished run on the floor, so a report from a Mac, the Simulator or
-  another iPad is never the measurement. **Not built:** GPU time per frame (the loop hands out
+  another iPad is never the measurement. The Mac's profile of the same phases on the pinned trace is E-BENCH-10's
+  PERF probe (`frame.peak_trace_cpu_p50`, `_p99`; the phases printed for the log). **Not built:** GPU time per frame (the loop hands out
   no command-buffer times; #13), a reader of the report in the package (`scripts/device-run` reads one only to
   print its device, `evidence` and checks), any scene but a mover trace, and a run on the Mac.
 - **`Footprint`**: the process's `phys_footprint` (`current()`), and `reading()`, a `FootprintReading` of it with
@@ -1619,7 +1638,8 @@ Inside `HearthHarness`:
 At `package` access, for the harness and not for a consumer (HE-27): `DrawList`, `IDColor`, `FrameCapture` and
 `OffscreenRenderer.capture(_:target:options:)` with `OffscreenRenderer.init(device:restrictions:textureBudget:idMap:)`,
 `TextureLibrary.described(budget:)` and `install(_:image:)`, `SceneJSON`, `SceneValue`, `SceneMembers`,
-`SceneSpelling`, and `FrameLoop.onDisplayed` with `DisplayedFrame` (HE-162, for the device run).
+`SceneSpelling`, and `FrameLoop.onDisplayed` with `DisplayedFrame` (HE-162, for the device run), and
+`FrameLoop.onPhase` with `FramePhase` and `FramePhaseMark` (HE-182, for the device run).
 
 `HearthHost` (macOS):
 
@@ -1667,8 +1687,9 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   `Stopwatch`, `playback`, `measurements`, `onFinished`, `loop`, `sortPass()`, `attach(to:)`,
   `layoutChanged(size:scale:)`, `stop()`, `report(name:device:)`), `PeakWavePlayback` with `Position` and
   `PlaybackView`, `MoverLooks` and `MoverSheet`, `SampleSummary`, `BudgetCheck`, `DeviceBudgets`,
-  `RunMeasurements`, `DeviceRunReport` with `Scene` (and since HE-158 `consoleLines`, `consoleBegin`,
-  `consoleTag`, `consoleEnd`; since HE-176 `carrierMessage`), `DeviceIdentity`, `DeviceRunFault`.
+  `RunMeasurements` (since HE-182 `cpuPhases`) with `CPUPhase` and `CPUBreakdown` (HE-182), `DeviceRunReport`
+  with `Scene` (and since HE-158 `consoleLines`, `consoleBegin`, `consoleTag`, `consoleEnd`; since HE-176
+  `carrierMessage`), `DeviceIdentity`, `DeviceRunFault`.
 - The oracle tier (HE-35): `OracleTier` (`vendor(export:tier:views:)`, `container(_:)`, `reference(_:pages:)`,
   `stampFile`, `listingFile`, `indexFile`) with `Vendored`; `OracleSources` (`init(data:)`) with `Container`,
   `Part` and `Reference`; `OracleFault`, carried by `HarnessError.oracle`; `ForeignPNG.decode`.

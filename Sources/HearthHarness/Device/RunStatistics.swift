@@ -143,6 +143,68 @@ public enum DeviceBudgets {
     }
 }
 
+/// A phase of a frame's CPU time on the device (HE-182, E-BENCH-10): the interval that ends where the frame path
+/// tells its `FramePhase`, and `loop`, from the last of them to `onPresented`.
+public enum CPUPhase: String, CaseIterable, Sendable, Hashable {
+    /// From the end of `frame(for:)` to the sprite sort: the submit's checks, the pinned table, the ground, quads.
+    case prepare
+    /// The sprite sort, box sort and cache included.
+    case sort
+    /// The rest of the plan: the sprites' layers, bars and batches, and the texture use recorded.
+    case sprites
+    /// The instances written into the frame's buffer.
+    case instances
+    /// The command buffer made and the plan encoded.
+    case encode
+    /// The present added and the command buffer committed.
+    case commit
+    /// From the commit to `onPresented`: the submitter's tail and the loop's bookkeeping.
+    case loop
+}
+
+/// A run's CPU samples broken down by phase, as its report writes them (HE-182, E-BENCH-10): how many frames, a
+/// summary per phase, and the slowest frames, those whose total (the seven phases added) is at or above the
+/// totals' p99 by nearest rank, with each phase's mean over them. The p99 of each phase alone does not say what a
+/// frame at the p99 is made of; the slowest frames do.
+public struct CPUBreakdown: Sendable, Hashable {
+    /// The frames broken down.
+    public let frames: Int
+    /// Per phase the summary of its samples; a phase with a sample that is not finite has none (`SampleSummary`).
+    public let summaries: [CPUPhase: SampleSummary]
+    /// The frames at or above the totals' p99, at least one; `nil` when a total is not finite.
+    public let slowestFrames: Int?
+    /// Per phase its mean over the slowest frames; empty when there are none.
+    public let slowestMeans: [CPUPhase: Double]
+
+    /// `nil` unless every phase has the same number of samples and that number is not 0: lists of other lengths are
+    /// not one entry per frame, which is what `RunMeasurements.cpuPhases` holds.
+    public init?(_ phases: [CPUPhase: [Double]]) {
+        let lists = CPUPhase.allCases.map { phases[$0] ?? [] }
+        let count = lists[0].count
+        guard count > 0, lists.allSatisfy({ $0.count == count }) else { return nil }
+        frames = count
+        var summaries = [CPUPhase: SampleSummary]()
+        for (phase, list) in zip(CPUPhase.allCases, lists) {
+            summaries[phase] = SampleSummary(list)
+        }
+        self.summaries = summaries
+        let totals = (0..<count).map { frame in lists.reduce(0) { $0 + $1[frame] } }
+        guard let p99 = SampleSummary(totals)?.p99 else {
+            slowestFrames = nil
+            slowestMeans = [:]
+            return
+        }
+        let slowest = totals.indices.filter { totals[$0] >= p99 }
+        var means = [CPUPhase: Double]()
+        for (phase, list) in zip(CPUPhase.allCases, lists) {
+            // Each sample divided first: a mean of finite samples is finite, however large they are.
+            means[phase] = slowest.reduce(0) { $0 + list[$1] / Double(slowest.count) }
+        }
+        slowestFrames = slowest.count
+        slowestMeans = means
+    }
+}
+
 /// What a run measured, as plain numbers: the input of its report.
 public struct RunMeasurements: Sendable, Hashable {
     /// The run reached its duration.
@@ -157,8 +219,13 @@ public struct RunMeasurements: Sendable, Hashable {
     public var presentedIntervals: [Double] = []
     /// Frames built after the warm-up that the display reported never presented (`presentedTime` 0).
     public var presentsDropped = 0
-    /// Milliseconds from the end of the frame's description to its commit, per presented frame.
+    /// Milliseconds from the end of the frame's description to `onPresented`, per presented frame.
     public var cpu: [Double] = []
+    /// The CPU samples broken down (HE-182, E-BENCH-10): per phase its milliseconds, one entry per frame broken
+    /// down, in the order they were presented, so entry n of every phase is one frame and the seven add up to that
+    /// frame's CPU sample. A frame without a full breakdown has its CPU sample and no entry here. Empty, or every
+    /// phase with the same count.
+    public var cpuPhases: [CPUPhase: [Double]] = [:]
     public var refusedFrames = 0
     /// Frames presented while the loop's content rate preferred less than `DeviceBudgets.framesPerSecond`.
     public var framesUnderRate = 0
