@@ -624,9 +624,24 @@ def debug_symbols(nm_output):
     return [s for s in DEBUG_ONLY_SYMBOLS if s in nm_output]
 
 
+def release_products(debug):
+    """The release build's products folder beside the debug build's, in the case the build system names them:
+    `Products/Debug` and `Products/Release` (swift-build), `debug` and `release` (the native build)."""
+    if not debug:
+        return ""
+    return os.path.join(os.path.dirname(debug), "Release" if os.path.basename(debug) == "Debug" else "release")
+
+
 def module_objects(bin_path):
-    """{module: [its object files]} of RELEASE_MODULES under a build's products directory; none for no directory."""
-    return {m: sorted(glob.glob(os.path.join(bin_path, m + ".build", "**", "*.o"), recursive=True)) if bin_path else []
+    """{module: [its object files]} of RELEASE_MODULES for a build's products folder; none for no folder. The native
+    build keeps them in `<products>/<module>.build`; swift-build in
+    `<out>/Intermediates.noindex/<project>.build/<configuration>/<module>-t.build` beside `<out>/Products/<configuration>`."""
+    if not bin_path:
+        return {m: [] for m in RELEASE_MODULES}
+    config = os.path.basename(bin_path)
+    intermediates = os.path.join(os.path.dirname(os.path.dirname(bin_path)), "Intermediates.noindex", "*.build", config)
+    return {m: sorted(glob.glob(os.path.join(bin_path, m + ".build", "**", "*.o"), recursive=True)
+                      + glob.glob(os.path.join(intermediates, m + "-t.build", "**", "*.o"), recursive=True))
             for m in RELEASE_MODULES}
 
 
@@ -658,7 +673,7 @@ def step_release(r):
     # The debug build's products folder by the wrapper's one lookup (E-GATE-5); the release build's beside it, as
     # the package manager lays them out. A folder that is not there has no objects, and the step fails on that.
     debug = harness_script().build_path(ROOT)[0] or ""
-    for build, path in (("debug", debug), ("release", os.path.join(os.path.dirname(debug), "release") if debug else "")):
+    for build, path in (("debug", debug), ("release", release_products(debug))):
         objects[build] = module_objects(path)
         files = [f for fs in objects[build].values() for f in fs]
         # Not logged: every symbol of two modules. The log keeps what was found.
@@ -1373,6 +1388,23 @@ def self_test():
                            "HearthEngine": [os.path.join(products, "HearthEngine.build", "A.swift.o"),
                                             os.path.join(products, "HearthEngine.build", "sub", "B.o")],
                            "HearthHarness": [os.path.join(products, "HearthHarness.build", "C.o")]}))
+        out = os.path.join(tmp, "out")
+        for rel in ("Intermediates.noindex/P.build/Release/HearthEngine-t.build/Objects-normal/arm64/A.o",
+                    "Intermediates.noindex/P.build/Release/HearthHarness-t.build/Objects-normal/arm64/C.o",
+                    "Intermediates.noindex/P.build/Release/HearthEngineTests-t.build/Objects-normal/arm64/T.o",
+                    "Intermediates.noindex/P.build/Debug/HearthEngine-t.build/Objects-normal/arm64/D.o",
+                    "Products/Release/x", "Products/Debug/x"):
+            os.makedirs(os.path.dirname(os.path.join(out, rel)), exist_ok=True)
+            open(os.path.join(out, rel), "w").close()
+        built = os.path.join(out, "Intermediates.noindex", "P.build", "Release")
+        checks.append(("E-DBG-4 module_objects reads swift-build's intermediates of the configuration, the module's only",
+                       module_objects(os.path.join(out, "Products", "Release")) == {
+                           "HearthEngine": [os.path.join(built, "HearthEngine-t.build", "Objects-normal", "arm64", "A.o")],
+                           "HearthHarness": [os.path.join(built, "HearthHarness-t.build", "Objects-normal", "arm64", "C.o")]}))
+        checks.append(("E-DBG-4 the release products sit beside the debug ones, in the build system's case",
+                       release_products(os.path.join(out, "Products", "Debug")) == os.path.join(out, "Products", "Release")
+                       and release_products("/b/.build/arm64-apple-macosx/debug") == "/b/.build/arm64-apple-macosx/release"
+                       and release_products("") == ""))
         x = os.path.join(tmp, "t.xml")
         with open(x, "w") as f:
             f.write('<testsuites><testsuite><testcase classname="A" name="p()"/>'

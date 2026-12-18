@@ -702,7 +702,7 @@ import Testing
         let end = try #require(gate.range(of: "\ndef ", range: start.upperBound..<gate.endIndex))
         let step = gate[start.upperBound..<end.lowerBound]
         #expect(step.contains("[\"swift\", \"build\", \"-c\", \"release\", \"--target\", \"HearthHarness\"]"))
-        #expect(step.contains("harness_script().build_path(ROOT)") && step.contains("(\"release\", os.path.join(os.path.dirname(debug), \"release\")") && step.contains("[\"nm\", \"-j\"] + files"))
+        #expect(step.contains("harness_script().build_path(ROOT)") && step.contains("(\"release\", release_products(debug))") && step.contains("[\"nm\", \"-j\"] + files"))
         #expect(step.contains("release_note(objects, found)") && step.contains("r.note(\"release\", status, detail, lines"))
         // What it looks for is what the lint reads and the debug build declares.
         #expect(gate.contains("DEBUG_ONLY_SYMBOLS = (\"debug" + "Recording\", \"debug" + "Frame\", \"Debug" + "Frame\", \"capture"
