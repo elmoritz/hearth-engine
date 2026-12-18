@@ -226,6 +226,16 @@
    "unit": "passes",
    "value": 1.0
   },
+  "frame.peak_trace_cpu_p50": {
+   "kind": "time",
+   "unit": "ms",
+   "value": 0.26370800000000005
+  },
+  "frame.peak_trace_cpu_p99": {
+   "kind": "time",
+   "unit": "ms",
+   "value": 0.303833
+  },
   "frame.table_publishes": {
    "kind": "count",
    "unit": "n",
