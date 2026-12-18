@@ -440,6 +440,106 @@ import Testing
         }
     }
 
+    /// Two overlay tiles outside the ground's depth range on the 6x6 terrace, whose depth runs from 0 to 8 on the
+    /// diamonds (`h + (i + j) / 2`) and to 6 on the orthogonal grid (`h + j / 2`): five levels up over (4, 4),
+    /// nearer than every ground vertex (z below 0), and on the ground at (-1, -2), off the map behind its
+    /// farthest corner (z above 1).
+    static let outOfRange = [
+        Floating(i: -1, j: -2, level: 0, color: RGBA8(0, 90, 0, 140)), Floating(i: 4, j: 4, level: 5, color: RGBA8(90, 0, 90, 140)),
+    ]
+
+    static func outOfRangeFrame(_ projection: GridProjection) throws -> FrameDescription {
+        let overlay = try LayerPlanTests.snapshot(outOfRange.map { Tile(at: LatticePoint(i: $0.i, j: $0.j), fill: .color($0.color), level: $0.level) })
+        return frame(projection, ElevationGPUTests.stepTiles(), overlays: [overlay])
+    }
+
+    /// Of the pixels the scan is sure show overlay tile `index`, how many `image` shows in its key's colour.
+    static func shows(_ index: Int, _ image: PixelImage, _ keys: Keys, _ look: Look) throws -> (sure: Int, shown: Int) {
+        var sure = 0, shown = 0
+        for y in 0..<image.height {
+            for x in 0..<image.width {
+                let at = y * image.width + x
+                guard keys.near[at] == nil, keys.here[at].floating.contains(index) else { continue }
+                sure += 1
+                let pixel = try #require(image[x, y]), expected = look.color(of: keys.here[at]).color
+                if abs(Int(pixel.r) - Int(expected.r)) <= 1 && abs(Int(pixel.g) - Int(expected.g)) <= 1 && abs(Int(pixel.b) - Int(expected.b)) <= 1 && pixel.a == expected.a {
+                    shown += 1
+                }
+            }
+        }
+        return (sure, shown)
+    }
+
+    @Test func `E-ELEV-4 the overlay tiles past the ground's range plan depths below 0 and above 1`() throws {
+        for kind in CorpusProjection.allCases {
+            var below = 0, above = 0
+            for (p, place) in ElevationGPUTests.stepCases.enumerated() {
+                let projection = try ElevationGPUTests.stepProjection(kind, place)
+                let plan = try FramePlan(frame: try Self.outOfRangeFrame(projection), target: Self.target, options: RenderOptions(), table: .empty)
+                // The range is the ground's alone: 8 levels deep on the diamonds, 6 on the orthogonal grid.
+                let range = try #require(plan.depthRange)
+                #expect(range == FramePlan.depthRange(ground: [], loose: ElevationGPUTests.stepTiles(), on: projection))
+                #expect(range.nearest - range.farthest == (kind == .orthogonal ? 6 : 8), "\(kind)")
+                // The only draws tested and not written are the overlay layer's: every corner of each past one end.
+                let tested = plan.draws.indices.filter { !plan.draws[$0].writesDepth }.compactMap { plan.places[$0].depth }
+                #expect(tested.allSatisfy { $0.max() < 0 || $0.min() > 1 }, "\(kind) \(place): \(tested)")
+                if p == 0 { #expect(tested.count == 2, "\(kind)") }
+                below += tested.filter { $0.max() < 0 }.count
+                above += tested.filter { $0.min() > 1 }.count
+            }
+            #expect(below >= 5 && above >= 5, "\(kind): \(below) below, \(above) above")
+        }
+    }
+
+    @Test(.requiresGPU) func `E-ELEV-4 an overlay tile past the ground's depth range is clamped, not clipped`() async throws {
+        let look = Look(blends: { _, _ in [] }, floating: Self.outOfRange)
+        let renderers = try await Self.renderers()
+        for kind in CorpusProjection.allCases {
+            var sure = [0, 0]
+            for place in ElevationGPUTests.stepCases {
+                let projection = try ElevationGPUTests.stepProjection(kind, place)
+                let keys = Keys(Self.terrace(projection), floating: Self.outOfRange)
+                let frame = try Self.outOfRangeFrame(projection)
+                for on in renderers {
+                    let image = try Self.render(frame, on)
+                    let result = try Self.judge(image, keys, look)
+                    #expect(result.wrong == 0 && result.strayed == 0, "\(kind) \(place) in \(on.passes): \(result)")
+                    for index in Self.outOfRange.indices {
+                        let seen = try Self.shows(index, image, keys, look)
+                        #expect(seen.shown == seen.sure, "\(kind) \(place) in \(on.passes) tile \(index): \(seen)")
+                        sure[index] += seen.sure
+                    }
+                }
+            }
+            // Both tiles judged: the far one over the clear colour, the high one over the terrace.
+            #expect(sure.allSatisfy { $0 > 2 * 800 }, "\(kind): \(sure)")
+        }
+    }
+
+    @Test(.requiresGPU) func `E-ELEV-4 control with the depth clipped the overlay tiles past the range are lost`() async throws {
+        let look = Look(blends: { _, _ in [] }, floating: Self.outOfRange)
+        for on in try await Self.renderers() {
+            for kind in CorpusProjection.allCases {
+                for p in [0, 3] {
+                    let projection = try ElevationGPUTests.stepProjection(kind, ElevationGPUTests.stepCases[p])
+                    let keys = Keys(Self.terrace(projection), floating: Self.outOfRange)
+                    let frame = try Self.outOfRangeFrame(projection)
+                    // Metal's default clip mode drops every fragment of both: the tiles are nowhere.
+                    on.renderer.backend.clampsDepth = false
+                    let clipped = try Self.render(frame, on)
+                    on.renderer.backend.clampsDepth = true
+                    for index in Self.outOfRange.indices {
+                        let lost = try Self.shows(index, clipped, keys, look)
+                        #expect(lost.sure > 100 && lost.shown == 0, "\(kind) \(p) in \(on.passes) tile \(index): \(lost)")
+                    }
+                    // The control differs from the happy case in that alone.
+                    let held = try Self.judge(try Self.render(frame, on), keys, look)
+                    #expect(held.wrong == 0 && held.strayed == 0, "\(kind) \(p) in \(on.passes): \(held)")
+                }
+            }
+        }
+    }
+
     @Test(.requiresGPU) func `E-ELEV-4 a map far from the origin keeps its depths apart`() async throws {
         let base = 4088
         let tiles = Self.dressed().map { tile -> Tile in
@@ -565,6 +665,44 @@ import Testing
                 #expect(held.wrong == 0 && held.judged > 10_000, "\(kind) layout \(n): \(held)")
                 // Without the depth the hidden layers own pixels the image gives to the nearer tile.
                 #expect(try mismatches(ElevationLayerGPUTests.noDepth).wrong > 200, "\(kind) layout \(n)")
+            }
+        }
+    }
+
+    @Test(.requiresGPU) func `E-RPT-8 the id map names an overlay tile past the ground's depth range, and loses it clipped`() async throws {
+        let floating = ElevationLayerGPUTests.outOfRange
+        for (restrictions, passes) in bothPassLayouts {
+            let renderer = try await HarnessGPU.makeCapturingRenderer(restrictions: restrictions)
+            for kind in CorpusProjection.allCases {
+                for p in [0, 3] {
+                    let projection = try ElevationGPUTests.stepProjection(kind, ElevationGPUTests.stepCases[p])
+                    let keys = ElevationLayerGPUTests.Keys(ElevationLayerGPUTests.terrace(projection), floating: floating)
+                    let frame = try ElevationLayerGPUTests.outOfRangeFrame(projection)
+                    // Wherever the scan is sure of an overlay tile, the id is that tile's.
+                    func named() throws -> (sure: Int, named: Int) {
+                        let capture = try renderer.capture(frame, target: ElevationGPUTests.target)
+                        #expect(capture.counters.renderPasses == passes)
+                        var sure = 0, named = 0
+                        for y in 0..<capture.idImage.height {
+                            for x in 0..<capture.idImage.width {
+                                let index = y * capture.idImage.width + x
+                                guard keys.near[index] == nil, let last = keys.here[index].floating.last else { continue }
+                                sure += 1
+                                let id = IDColor.id(of: try #require(capture.idImage[x, y]))
+                                let tile = LatticePoint(i: floating[last].i, j: floating[last].j)
+                                if id > 0, capture.drawList.drawables[id - 1].source == .overlayTile(layer: 0, at: tile) { named += 1 }
+                            }
+                        }
+                        return (sure, named)
+                    }
+                    let held = try named()
+                    #expect(held.sure > 200 && held.named == held.sure, "\(kind) \(p) in \(passes): \(held)")
+                    // Clipped, in the frame and in the id pass: no pixel is the tiles'.
+                    renderer.backend.clampsDepth = false
+                    let clipped = try named()
+                    renderer.backend.clampsDepth = true
+                    #expect(clipped.sure == held.sure && clipped.named == 0, "\(kind) \(p) in \(passes): \(clipped)")
+                }
             }
         }
     }

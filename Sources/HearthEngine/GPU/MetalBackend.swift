@@ -65,6 +65,10 @@ final class MetalBackend: GPUBackend {
     /// Test hook for the coverage negative control (E-PASS-2): leave the final stage out, so the target keeps
     /// whatever its don't-care load gave it.
     var skipsFinalStage = false
+    /// A frame that plans depth clamps each fragment's depth to `0...1` rather than clipping it, in the frame and
+    /// in the id pass (`FramePlan.DepthRange.z`). False only in E-ELEV-4's control, where Metal's default clip
+    /// mode drops an overlay tile outside the ground's depth range.
+    var clampsDepth = true
 
     private let queue: MTLCommandQueue
     private let nearest: MTLSamplerState
@@ -350,7 +354,7 @@ final class MetalBackend: GPUBackend {
                 encoder.setVertexBytes(&targetSize, length: MemoryLayout<SIMD2<Float>>.stride, index: 1)
                 encoder.setFragmentSamplerState(nearest, index: 0)
                 encoder.setFragmentSamplerState(filtered, index: 1)
-                if plan.depthRange != nil {
+                if plan.depthRange != nil, clampsDepth {
                     encoder.setDepthClipMode(.clamp)
                 }
                 for batch in plan.batches {
@@ -445,7 +449,7 @@ final class MetalBackend: GPUBackend {
             // What the encoder has at each index of the texture set.
             var set = [(any TexturePage)?](repeating: nil, count: FramePlan.textureSetCapacity)
             var depthState: MTLDepthStencilState?
-            if plan.depthRange != nil {
+            if plan.depthRange != nil, clampsDepth {
                 // A depth past the range is clamped per fragment, not clipped (`FramePlan.DepthRange.z`).
                 encoder.setDepthClipMode(.clamp)
             }
