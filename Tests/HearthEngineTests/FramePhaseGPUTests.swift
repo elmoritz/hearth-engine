@@ -171,10 +171,22 @@ import Testing
         let total = try #require(SampleSummary(leastTotal))
         print("PERF frame.peak_trace_cpu_p50 \(total.p50) ms time")
         print("PERF frame.peak_trace_cpu_p99 \(total.p99) ms time")
+        // The phases are for the log and judged by no step: tens of microseconds each would flake against the perf
+        // step's tolerance. The perf step keeps no test output, so they are also written to a file per build.
+        var profile = ["frame.peak_trace_cpu total p50 \(total.p50) ms p99 \(total.p99) ms"]
         for (position, phase) in CPUPhase.allCases.enumerated() {
             let summary = try #require(SampleSummary(least.map { $0[position] }))
-            print("profile frame.peak_trace_cpu \(phase.rawValue) p50 \(summary.p50) ms p99 \(summary.p99) ms")
+            profile.append("frame.peak_trace_cpu \(phase.rawValue) p50 \(summary.p50) ms p99 \(summary.p99) ms")
         }
+        for line in profile { print("profile \(line)") }
+        #if DEBUG
+        let build = "debug"
+        #else
+        let build = "release"
+        #endif
+        let folder = Repo.root.appendingPathComponent(".build/profile")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data((profile.joined(separator: "\n") + "\n").utf8).write(to: folder.appendingPathComponent("frame-phases-\(build).txt"))
     }
 }
 #endif

@@ -899,7 +899,7 @@ The engine imports nothing of the harness or the host view, and `HearthGrid` not
   presents (after the measured interval on the `CADisplayLink` path) and commits; completions mapped to
   `CommandBufferOutcome` and handed to the loop on the main actor. It holds the box sort's cache (`sortCache`,
   HE-132, E-SORT-9) and hands it to every plan it builds. Its `onPhase` (HE-182, E-BENCH-10; `FrameLoop.onPhase`
-  is the same hook) is told each `FramePhase` (`Loop/FramePhase.swift`) a submit passes, once each and in order:
+  is the same hook) is told each `FramePhase` (`Loop/FrameLoop.swift`) a submit passes, once each and in order:
   `sortBegins` and `sorted` by the plan (`FramePlan.init(phases:)`, around the sprite sort), then `planned` (texture
   use recorded), `written` (instances in the ring), `encoded` and `committed` here; a refused frame has passed
   those before its refusal only. The hook sees no value of the frame and the engine reads no clock for it: the
