@@ -110,10 +110,10 @@ difference, then size, then top-left, at most 8, with the number left out.
 ## The summary and the tool's output
 
 The schema's definition `summary` is a report in at most 64 KB whatever the scene (E-RPT-7): counts, and lists
-(the frame's ground and overlay layers with their counts, bands, textures, batches, most hidden) of at most 16
-entries that say how many they left out; a name is cut at 64 scalars and marked. The summary has a version of its
-own: 2 since report version 4 (HE-146), which adds its scene's `camera` and the layer lists; version 1 was report
-version 3's, and nothing reads a summary back. `toolOutput` is the one object every `hearth-harness` command
+(bands, textures, batches, most hidden) of at most 16 entries that say how many they left out; a name is cut at
+64 scalars and marked. The summary has a version of its own, 1, for every report version: its scene is the
+report's without the `camera` (`summaryScene`), and it holds no layer counts, so a version 4 report sums up in
+the bytes a version 3 one did (HE-146). Nothing reads a summary back. `toolOutput` is the one object every `hearth-harness` command
 prints: `command`, `ok`, `error` (`null`, or `code` and `message`), `outputs` and `result` (E-RPT-9).
 
 `pick --at x,y` takes the point in the frame's view space, as the engine's `Picking` does: view points under a

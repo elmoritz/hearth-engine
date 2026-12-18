@@ -356,24 +356,32 @@
       }
     },
     "count": {"type": "integer", "minimum": 0},
-    "cappedLayers": {
-      "type": "object", "additionalProperties": false, "required": ["listed", "omitted"],
+    "summaryScene": {
+      "description": "The report's scene without its camera, which the summary does not hold.",
+      "type": "object", "additionalProperties": false, "required": ["name", "view", "source", "time", "target", "sha256"],
       "properties": {
-        "listed": {"type": "array", "maxItems": 16, "items": {"$ref": "#/$defs/layerCounts"}},
-        "omitted": {"$ref": "#/$defs/count"}
+        "name": {"type": "string"},
+        "view": {"type": "string"},
+        "source": {"enum": ["catalogue", "file", "live"]},
+        "time": {"type": ["number", "null"]},
+        "target": {
+          "type": "object", "additionalProperties": false, "required": ["format", "width", "height"],
+          "properties": {
+            "format": {"enum": ["rgba8Unorm", "bgra8Unorm", "rgba16Float"]},
+            "width": {"type": "integer", "minimum": 1}, "height": {"type": "integer", "minimum": 1}
+          }
+        },
+        "sha256": {"$ref": "#/$defs/sha256"}
       }
     },
     "summary": {
-      "description": "A report in at most 64 KB: counts, and lists of at most 16 entries that say how many they left out. Version 2 (report version 4) adds the scene's camera and the frame's layers.",
+      "description": "A report in at most 64 KB: counts, and lists of at most 16 entries that say how many they left out. Version 1 for every report version: no camera and no layer counts.",
       "type": "object", "additionalProperties": false,
-      "required": [
-        "format", "version", "scene", "observed", "counts", "culled", "tileLayers", "overlayLayers", "bands", "textures", "batches",
-        "mostHidden"
-      ],
+      "required": ["format", "version", "scene", "observed", "counts", "culled", "bands", "textures", "batches", "mostHidden"],
       "properties": {
         "format": {"const": "hearth.frame-report-summary"},
-        "version": {"const": 2},
-        "scene": {"$ref": "#/$defs/scene"},
+        "version": {"const": 1},
+        "scene": {"$ref": "#/$defs/summaryScene"},
         "observed": {"type": "boolean"},
         "counts": {
           "type": "object", "additionalProperties": false,
@@ -391,8 +399,6 @@
             "noArea": {"$ref": "#/$defs/count"}, "nothingDrawn": {"$ref": "#/$defs/count"}, "offTarget": {"$ref": "#/$defs/count"}
           }
         },
-        "tileLayers": {"$ref": "#/$defs/cappedLayers"},
-        "overlayLayers": {"$ref": "#/$defs/cappedLayers"},
         "bands": {
           "type": "object", "additionalProperties": false, "required": ["listed", "omitted"],
           "properties": {

@@ -66,7 +66,19 @@ enum FrameReportCodec {
     }
 
     static func encode(_ scene: FrameReport.Scene) -> SceneJSON {
-        .object([
+        var members = sceneMembers(scene)
+        // Since version 4 (HE-146), as the scene file writes it.
+        members["camera"] = scene.camera.map(SceneSpelling.camera) ?? .null
+        return .object(members)
+    }
+
+    /// The scene as the summary writes it: without the camera, which the summary of version 1 does not hold.
+    static func encodeForSummary(_ scene: FrameReport.Scene) -> SceneJSON {
+        .object(sceneMembers(scene))
+    }
+
+    private static func sceneMembers(_ scene: FrameReport.Scene) -> [String: SceneJSON] {
+        [
             "name": .string(scene.name),
             "view": .string(scene.view),
             "source": .string(scene.source.rawValue),
@@ -76,9 +88,7 @@ enum FrameReportCodec {
                 "height": .int(scene.target.height),
             ]),
             "sha256": .string(scene.sha256),
-            // Since version 4 (HE-146), as the scene file writes it.
-            "camera": scene.camera.map(SceneSpelling.camera) ?? .null,
-        ])
+        ]
     }
 
     /// A layer's counts: the tiles it holds, those listed and those culled.

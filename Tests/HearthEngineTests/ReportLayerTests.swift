@@ -268,7 +268,8 @@ import Testing
         let bytes = summary.encoded()
         #expect(bytes.count <= ReportSummary.byteLimit)
         try ReportSchema.validate(bytes, as: .summary)
-        #expect(summary.tileLayers.listed == report.intended.tileLayers && summary.drawables == 65_536)
+        // Walked with culling off, most lie off the target: the summary counts them by the geometry test.
+        #expect(summary.drawables == 65_536 && summary.culled[2] == report.intended.drawables.filter { $0.culledReason == .offTarget }.count && summary.culled[2] > 0)
     }
 
     @Test func `Perf E-RPT-10 layered summary bytes`() throws {
@@ -291,11 +292,11 @@ import Testing
         let bytes = summary.encoded()
         #expect(bytes.count <= ReportSummary.byteLimit)
         try ReportSchema.validate(bytes, as: .summary)
-        #expect(summary.overlayLayers.listed.count == 2 && summary.overlayLayers.omitted == 0)
-        for (place, layer) in summary.overlayLayers.listed.enumerated() {
-            #expect(layer.listed == report.intended.drawables.filter { $0.id.hasPrefix("overlay:\(place):") }.count && layer.listed == 4000)
+        #expect(report.intended.overlayLayers == [IntendedReport.LayerCulling(tiles: 4000, listed: 4000), IntendedReport.LayerCulling(tiles: 4000, listed: 4000)])
+        for place in 0..<2 {
+            #expect(report.intended.drawables.filter { $0.id.hasPrefix("overlay:\(place):") }.count == 4000)
         }
-        #expect(report.intended.drawables.count == 12_000)
+        #expect(report.intended.drawables.count == 12_000 && summary.drawables == 12_000)
     }
 
     @Test func `E-RPT-10 every drawable id formats and parses back over 1000 seeded ids`() {

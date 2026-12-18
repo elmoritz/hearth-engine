@@ -96,6 +96,11 @@
    "unit": "binds",
    "value": 3.0
   },
+  "frame.binds.tiles-flat-layered": {
+   "kind": "count",
+   "unit": "binds",
+   "value": 3.0
+  },
   "frame.binds.tiles-terrace": {
    "kind": "count",
    "unit": "binds",
@@ -146,6 +151,11 @@
    "unit": "draws",
    "value": 3.0
   },
+  "frame.draws.tiles-flat-layered": {
+   "kind": "count",
+   "unit": "draws",
+   "value": 3.0
+  },
   "frame.draws.tiles-terrace": {
    "kind": "count",
    "unit": "draws",
@@ -192,6 +202,11 @@
    "value": 24.0
   },
   "frame.instances.tiles-flat": {
+   "kind": "count",
+   "unit": "instances",
+   "value": 20.0
+  },
+  "frame.instances.tiles-flat-layered": {
    "kind": "count",
    "unit": "instances",
    "value": 20.0
@@ -252,6 +267,11 @@
    "value": 21.0
   },
   "frame.texture_binds.tiles-flat": {
+   "kind": "count",
+   "unit": "binds",
+   "value": 17.0
+  },
+  "frame.texture_binds.tiles-flat-layered": {
    "kind": "count",
    "unit": "binds",
    "value": 17.0
@@ -445,6 +465,11 @@
    "kind": "count",
    "unit": "bytes",
    "value": 4068.0
+  },
+  "report.summary.bytes.layered": {
+   "kind": "count",
+   "unit": "bytes",
+   "value": 819.0
   },
   "sort.cached_allocations_300_boxes": {
    "kind": "count",

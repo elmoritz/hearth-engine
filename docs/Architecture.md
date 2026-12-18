@@ -1377,8 +1377,8 @@ Inside `HearthHarness`:
   the thing that is byte-identical on any device and on none (E-RPT-2). `ReportSchema` is the published schema (a
   resource of the target per version, each the one copy; `data(version:)`) and a validator for the JSON Schema keywords it uses; a keyword it does
   not implement is an error. `ReportQuery` answers by id, point (a quad is hit where the rasteriser covers it) and
-  region; `ReportSummary` (version 2 since HE-146: the scene's camera and the two layer lists) is a report in at
-  most 64 KB by construction: every list capped at 16 with an `omitted` count, every string cut at 64 scalars. `HarnessError` is the typed error of all of it, each case with a `code`
+  region; `ReportSummary` (version 1 for every report version: no camera and no layer counts, HE-146) is a
+  report in at most 64 KB by construction: every list capped at 16 with an `omitted` count, every string cut at 64 scalars. `HarnessError` is the typed error of all of it, each case with a `code`
   and an exit code.
 - **`Tool/`** (HE-27): `HarnessTool.run(_:gpu:)`, the six commands of D22 (`render`, `report`, `pick`, `probe`,
   `diff`, `verify`) and, since HE-35, `vendor` (`--export DIR --tier DIR --views DIR`: `OracleTier.vendor`, its
