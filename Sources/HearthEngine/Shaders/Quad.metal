@@ -12,7 +12,8 @@ using namespace metal;
 // corners are the positions as the CPU computed them, so a pixel is covered exactly as it was before batching.
 // `slot` selects the instance's page in the bound set (D15). `layer` (an array layer, D15), `mask` and `reserved`
 // (a mask slot and a per-instance colour, D24) are room: written 0, read by nothing. A bar (`instance_bar`)
-// reads `color`, `flat` and `uv.x` its own way (`flat_source`).
+// reads `color`, `flat` and `uv.x` its own way (`flat_source`), a tile with depths (`instance_depth`) `flat` as
+// its corners' depths (`quad_vertex`).
 struct Instance {
     float2 topLeft;
     float2 topRight;
@@ -39,6 +40,9 @@ constant uchar instance_glow = 8;
 constant uchar instance_textured = 16;
 constant uchar instance_boxed = 32;
 constant uchar instance_bar = 64;
+// A tile's draw on a frame that plans depth (E-ELEV-4): `flat` holds its four corners' depths, top-left,
+// top-right, bottom-left, bottom-right. Never set with the silhouette or the bar flag, the other readers of `flat`.
+constant uchar instance_depth = 128;
 
 // The length of the bound set: FramePlan.textureSetCapacity (a test reads it from the pipeline's reflection).
 #define TEXTURE_SET_CAPACITY 16
@@ -97,7 +101,14 @@ vertex QuadVertexOut quad_vertex(uint vid [[vertex_id]], uint iid [[instance_id]
                              : (right ? instance.topRight : instance.topLeft);
     QuadVertexOut out;
     float2 ndc = position / frame.targetSize * 2.0 - 1.0;
-    out.position = float4(ndc.x, -ndc.y, 0.0, 1.0);
+    // The corner's depth as the CPU computed it, copied and never computed on: a tile's blended layer has its
+    // ground's four vertices and depths, so it is rasterised at its ground's depth bit for bit (E-ELEV-4). Every
+    // other instance is at 0, the nearest, and passes every test.
+    float z = 0.0;
+    if ((instance.flags & instance_depth) != 0) {
+        z = bottom ? (right ? instance.flat.w : instance.flat.z) : (right ? instance.flat.y : instance.flat.x);
+    }
+    out.position = float4(ndc.x, -ndc.y, z, 1.0);
     out.uv = float2(right ? instance.uv.z : instance.uv.x, bottom ? instance.uv.w : instance.uv.y);
     if ((instance.flags & instance_boxed) != 0) {
         // A tile (E-TILE-1): its art is screen-aligned and its outline is not, so the uv rectangle lies over the

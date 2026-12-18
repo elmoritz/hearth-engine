@@ -7,16 +7,16 @@ enum TexturePolicy {
     /// Usage each purpose may have. Pages are only sampled; render targets are only rendered into; the scene
     /// attachment is rendered into and, in the two-pass layout (D18), sampled by the final stage.
     static let permitted: [TexturePurpose: TextureUsageFlags] = [
-        .page: .shaderRead, .renderTarget: .renderTarget, .scene: [.renderTarget, .shaderRead],
+        .page: .shaderRead, .renderTarget: .renderTarget, .scene: [.renderTarget, .shaderRead], .depth: .renderTarget,
     ]
 
     /// Extra usage a purpose is allowed for a stated reason. Empty: nothing in the engine needs one yet.
     static let allowList: [TexturePurpose: TextureUsageFlags] = [:]
 
     /// Throws `textureDescriptorRefused` for usage outside the purpose's set, storage other than private (or, for
-    /// a scene attachment that is never sampled, memoryless), or a level count the size cannot have;
-    /// `texturePageTooLarge` for a page side over 8192 (D18) and `invalidTargetSize` for a target or scene side
-    /// outside `1...16384` (E-API-3).
+    /// a scene or depth attachment that is never sampled, memoryless), or a level count the size cannot have;
+    /// `texturePageTooLarge` for a page side over 8192 (D18) and `invalidTargetSize` for a target, scene or
+    /// depth side outside `1...16384` (E-API-3).
     static func audit(
         _ spec: TextureSpec, allowList: [TexturePurpose: TextureUsageFlags] = TexturePolicy.allowList
     ) throws(EngineError) {
@@ -24,7 +24,7 @@ enum TexturePolicy {
         guard !spec.usage.isEmpty, allowed.isSuperset(of: spec.usage) else {
             throw .textureDescriptorRefused("usage \(spec.usage.names) for a \(spec.purpose)")
         }
-        let memoryless = spec.purpose == .scene && spec.usage == .renderTarget
+        let memoryless = (spec.purpose == .scene || spec.purpose == .depth) && spec.usage == .renderTarget
         guard spec.storage == .private || (memoryless && spec.storage == .memoryless) else {
             throw .textureDescriptorRefused("\(spec.storage) storage for a \(spec.purpose)")
         }
@@ -37,7 +37,7 @@ enum TexturePolicy {
             guard spec.width <= limit, spec.height <= limit else {
                 throw .texturePageTooLarge(width: spec.width, height: spec.height)
             }
-        case .renderTarget, .scene:
+        case .renderTarget, .scene, .depth:
             let sides = 1...PixelImage.maximumDimension
             guard sides.contains(spec.width), sides.contains(spec.height) else {
                 throw .invalidTargetSize(width: spec.width, height: spec.height)
@@ -84,6 +84,16 @@ enum TexturePolicy {
             usage: usage, storage: storage)
     }
 
+    /// The depth attachment of a target this size (E-ELEV-4, E-PASS-1): one level, render target only, never
+    /// stored, in both pass layouts. Memoryless where the device has memoryless storage; private where it has not
+    /// (`memoryless` false: the iOS Simulator, read from the environment as `MetalBackend.maxTextureSide` is,
+    /// because probing by allocation trips validation).
+    static func depth(width: Int, height: Int, memoryless: Bool) -> TextureSpec {
+        TextureSpec(
+            purpose: .depth, format: PassLayout.depthFormat, width: width, height: height, levelCount: 1,
+            usage: .renderTarget, storage: memoryless ? .memoryless : .private)
+    }
+
     /// How a page's flags are honoured on sampling: the page half of the compositing space (`ColorPipeline` is
     /// the other). **Provisional** until D1 is decided (a decision for display values changes this function,
     /// `ColorPipeline` and the goldens that pin them): an sRGB page is created with an `_srgb` format so the GPU
@@ -111,6 +121,8 @@ enum TexturePurpose: Sendable, Hashable, CaseIterable {
     case renderTarget
     /// The attachment quads are composited into before the final stage writes the target.
     case scene
+    /// The depth attachment of the pass the scene is drawn in (E-ELEV-4).
+    case depth
 }
 
 enum TextureStorage: Sendable, Hashable {
@@ -147,6 +159,8 @@ struct TextureSpec: Sendable, Hashable {
         case astc4x4
         case astc4x4sRGB
         case target(PixelFormat)
+        /// 32-bit float depth: the depth attachment's (E-ELEV-4).
+        case depth32Float
     }
 
     var purpose: TexturePurpose

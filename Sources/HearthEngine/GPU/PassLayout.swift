@@ -60,8 +60,10 @@ public struct GPUCapabilities: Sendable, Hashable {
 ///
 /// Single pass: the scene is drawn into a memoryless `rgba16Float` attachment (attachment 1) and a final stage reads
 /// it in the same pass through `[[color(1)]]` and writes the target (attachment 0). Two passes: the scene goes into a
-/// stored private texture and a second pass samples it into the target. The final stage is a copy today; grade,
-/// encode and dither join it (#3, #11), and #29 proves the two layouts equivalent (E-PASS-4).
+/// stored private texture and a second pass samples it into the target. The pass the scene is drawn in also has a
+/// memoryless `depth32Float` attachment, which only a frame with a raised tile writes and tests (E-ELEV-4); the
+/// fallback's final pass has none. The final stage is a copy today; grade, encode and dither join it (#3, #11),
+/// and #29 proves the two layouts equivalent (E-PASS-4).
 public enum PassLayout: Sendable, Hashable, CaseIterable {
     case singlePass
     case twoPass
@@ -69,19 +71,28 @@ public enum PassLayout: Sendable, Hashable, CaseIterable {
     /// The format the scene is composited in.
     static let sceneFormat = PixelFormat.rgba16Float
 
-    /// The passes of one frame, in order.
+    /// The format of the depth attachment the ground writes (E-ELEV-4, E-PASS-1).
+    static let depthFormat = TextureSpec.Format.depth32Float
+
+    /// The depth attachment of the pass the scene is drawn in: cleared to the farthest depth and never stored
+    /// (E-PASS-1). Memoryless; the iOS Simulator makes it private (`TexturePolicy.depth`), still not stored.
+    static let depthAttachment = PassAttachment(role: .depth, load: .clear, store: .dontCare, storage: .memoryless)
+
+    /// The passes of one frame, in order. The pass the scene is drawn in has the depth attachment; the
+    /// fallback's final pass, which only samples the scene, has none.
     var passes: [PassDescription] {
         switch self {
         case .singlePass:
-            [PassDescription(attachments: [
-                PassAttachment(role: .target, load: .dontCare, store: .store, storage: .target),
-                PassAttachment(role: .scene, load: .clear, store: .dontCare, storage: .memoryless),
-            ])]
+            [PassDescription(
+                attachments: [
+                    PassAttachment(role: .target, load: .dontCare, store: .store, storage: .target),
+                    PassAttachment(role: .scene, load: .clear, store: .dontCare, storage: .memoryless),
+                ], depth: PassLayout.depthAttachment)]
         case .twoPass:
             [
-                PassDescription(attachments: [
-                    PassAttachment(role: .scene, load: .clear, store: .store, storage: .private),
-                ]),
+                PassDescription(
+                    attachments: [PassAttachment(role: .scene, load: .clear, store: .store, storage: .private)],
+                    depth: PassLayout.depthAttachment),
                 PassDescription(attachments: [
                     PassAttachment(role: .target, load: .dontCare, store: .store, storage: .target),
                 ]),
@@ -90,13 +101,15 @@ public enum PassLayout: Sendable, Hashable, CaseIterable {
     }
 }
 
-/// One colour attachment of a render pass, as the descriptor audit reads it (E-PASS-1).
+/// One attachment of a render pass, as the descriptor audit reads it (E-PASS-1).
 struct PassAttachment: Sendable, Hashable {
     enum Role: Sendable, Hashable {
         /// The drawable on screen, or the offscreen target the harness reads back.
         case target
         /// The scene composite.
         case scene
+        /// The depth the ground writes and what is blended over it is tested against (E-ELEV-4).
+        case depth
     }
 
     enum Load: Sendable, Hashable {
@@ -125,4 +138,6 @@ struct PassAttachment: Sendable, Hashable {
 struct PassDescription: Sendable, Hashable {
     /// Colour attachments by index.
     var attachments: [PassAttachment]
+    /// The depth attachment, or nil for a pass without one.
+    var depth: PassAttachment?
 }

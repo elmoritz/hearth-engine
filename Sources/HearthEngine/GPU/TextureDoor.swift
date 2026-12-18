@@ -94,6 +94,7 @@ extension TextureSpec.Format {
         case .astc4x4: .astc_4x4_ldr
         case .astc4x4sRGB: .astc_4x4_srgb
         case .target(let format): format.metal
+        case .depth32Float: .depth32Float
         }
     }
 }

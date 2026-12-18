@@ -34,7 +34,8 @@ struct DescribedPageBackend: PageBackend {
         let encoding: TextureEncoding =
             switch spec.format {
             case .astc4x4, .astc4x4sRGB: .astc4x4
-            case .rgba8, .rgba8sRGB, .target: .rgba8
+            // A depth texel is four bytes, as an rgba8 one is.
+            case .rgba8, .rgba8sRGB, .target, .depth32Float: .rgba8
             }
         return (0..<spec.levelCount).reduce(0) { total, level in
             let size = TextureContainer.levelSize(width: spec.width, height: spec.height, level: level)

@@ -603,6 +603,10 @@ import Testing
                     let storage: MTLStorageMode = layout == .singlePass ? .memoryless : .private
                     #expect(entry.usage == usage.rawValue && entry.storageMode == storage.rawValue)
                     #expect(entry.mipmapLevelCount == 1)
+                case .depth:
+                    // Never sampled and never stored, on both layouts (HE-147).
+                    #expect(entry.usage == MTLTextureUsage.renderTarget.rawValue)
+                    #expect(entry.storageMode == MTLStorageMode.memoryless.rawValue && entry.mipmapLevelCount == 1)
                 }
             }
         }

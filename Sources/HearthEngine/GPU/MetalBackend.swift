@@ -71,6 +71,12 @@ final class MetalBackend: GPUBackend {
     private let filtered: MTLSamplerState
     private var pipelines: [PipelineKey: MTLRenderPipelineState]
     private(set) var sceneTexture: MTLTexture?
+    /// The depth attachment of the pass the scene is drawn in (E-ELEV-4): memoryless, kept while the size holds.
+    private(set) var depthTexture: MTLTexture?
+    /// The ground's depth state (compare always, write) and everything else's on a frame that plans depth
+    /// (`lessEqual`, no write); made once, at init (E-PASS-3).
+    private let groundDepth: MTLDepthStencilState
+    private let testedDepth: MTLDepthStencilState
 
     var deviceName: String { device.name }
     var passLayout: PassLayout { capabilities.passLayout }
@@ -86,6 +92,12 @@ final class MetalBackend: GPUBackend {
         queue = try requireGPU("command queue") { device.makeCommandQueue() }
         nearest = try requireGPU("nearest sampler") { device.makeSamplerState(descriptor: MetalBackend.sampler(.nearest)) }
         filtered = try requireGPU("linear sampler") { device.makeSamplerState(descriptor: MetalBackend.sampler(.linear)) }
+        groundDepth = try requireGPU("ground depth state") {
+            device.makeDepthStencilState(descriptor: MetalBackend.depthState(writes: true))
+        }
+        testedDepth = try requireGPU("tested depth state") {
+            device.makeDepthStencilState(descriptor: MetalBackend.depthState(writes: false))
+        }
         for build in warmup.builds {
             count(build)
         }
@@ -100,6 +112,24 @@ final class MetalBackend: GPUBackend {
         descriptor.sAddressMode = .clampToEdge
         descriptor.tAddressMode = .clampToEdge
         return descriptor
+    }
+
+    /// The depth state of a batch on a frame that plans depth (E-PASS-3): the ground's writes what it draws
+    /// whatever is there (`always`: no test between ground surfaces, whose order is already exact, E-ELEV-2), every
+    /// other draw is tested `lessEqual` and writes nothing, so a tile's layer passes on its own ground's depth and
+    /// fails behind a nearer surface (E-ELEV-4).
+    static func depthState(writes: Bool) -> MTLDepthStencilDescriptor {
+        let descriptor = MTLDepthStencilDescriptor()
+        descriptor.depthCompareFunction = writes ? .always : .lessEqual
+        descriptor.isDepthWriteEnabled = writes
+        return descriptor
+    }
+
+    /// The depth state `batch` of `plan` is drawn with, or nil for a plan without depth, whose encode sets none
+    /// (Metal's default: no test, no write).
+    private func depthState(of batch: FramePlan.Batch, in plan: FramePlan) -> MTLDepthStencilState? {
+        guard plan.depthRange != nil else { return nil }
+        return batch.writesDepth ? groundDepth : testedDepth
     }
 
     /// The one place a build is counted (E-PSO-1): the warm-up's builds when the backend is made, and any later
@@ -205,6 +235,9 @@ final class MetalBackend: GPUBackend {
         descriptor.label = key.description
         descriptor.vertexFunction = try requireGPU(names.vertex) { library.makeFunction(name: names.vertex) }
         descriptor.fragmentFunction = try requireGPU(names.fragment) { library.makeFunction(name: names.fragment) }
+        if key.hasDepth {
+            descriptor.depthAttachmentPixelFormat = PassLayout.depthFormat.metal
+        }
         for (index, attachment) in key.attachments.enumerated() {
             let color = descriptor.colorAttachments[index]
             color?.pixelFormat = attachment.format.metal
@@ -296,6 +329,9 @@ final class MetalBackend: GPUBackend {
             pass.colorAttachments[0].loadAction = .clear
             pass.colorAttachments[0].storeAction = .store
             pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+            // The frame's depth, written again by the same ground: a layer the image hides owns no id pixel.
+            MetalBackend.attach(
+                PassLayout.depthAttachment, try depthTexture(width: target.width, height: target.height), to: pass)
             // Made before the encoder, so a refusal leaves no encoder open. A plan with draws has ids.
             var idBuffer: MTLBuffer?
             if instances != nil {
@@ -314,8 +350,14 @@ final class MetalBackend: GPUBackend {
                 encoder.setVertexBytes(&targetSize, length: MemoryLayout<SIMD2<Float>>.stride, index: 1)
                 encoder.setFragmentSamplerState(nearest, index: 0)
                 encoder.setFragmentSamplerState(filtered, index: 1)
+                if plan.depthRange != nil {
+                    encoder.setDepthClipMode(.clamp)
+                }
                 for batch in plan.batches {
                     encoder.setRenderPipelineState(batch.textures.isEmpty ? solid : textured)
+                    if let state = depthState(of: batch, in: plan) {
+                        encoder.setDepthStencilState(state)
+                    }
                     if !batch.textures.isEmpty {
                         // Every index of the array bound: the batch's pages, then its first page again. The
                         // frame's encode has already refused a slot that is not a Metal page.
@@ -370,10 +412,11 @@ final class MetalBackend: GPUBackend {
         frame.texturePads = 0
         let layout = passLayout
         let scene = try sceneTexture(width: target.width, height: target.height, layout: layout)
+        let depth = try depthTexture(width: target.width, height: target.height)
         let passes = layout.passes
         let size = SIMD2<Float>(Float(target.width), Float(target.height))
 
-        let first = MetalBackend.renderPass(passes[0], target: target, scene: scene, clear: plan.clearColor)
+        let first = MetalBackend.renderPass(passes[0], target: target, scene: scene, depth: depth, clear: plan.clearColor)
         let encoder = try requireGPU("render encoder") { commands.makeRenderCommandEncoder(descriptor: first) }
         frame.renderPasses += 1
         var bound: MTLRenderPipelineState?
@@ -401,8 +444,18 @@ final class MetalBackend: GPUBackend {
             encoder.setFragmentSamplerState(filtered, index: 1)
             // What the encoder has at each index of the texture set.
             var set = [(any TexturePage)?](repeating: nil, count: FramePlan.textureSetCapacity)
+            var depthState: MTLDepthStencilState?
+            if plan.depthRange != nil {
+                // A depth past the range is clamped per fragment, not clipped (`FramePlan.DepthRange.z`).
+                encoder.setDepthClipMode(.clamp)
+            }
             for batch in plan.batches {
                 try bind(.scene(batch.stage, blend: batch.blend, layout: layout, targetFormat: format), on: encoder)
+                // A plan without depth sets no state; one with it changes the state where a batch changes it.
+                if let state = self.depthState(of: batch, in: plan), state !== depthState {
+                    encoder.setDepthStencilState(state)
+                    depthState = state
+                }
                 for (index, slot) in batch.textures.enumerated() {
                     // The guard comes first: no page at an index never bound would compare equal to nothing.
                     guard let metal = plan.table.slots[slot]?.page as? MetalPage else {
@@ -472,10 +525,37 @@ final class MetalBackend: GPUBackend {
         return made
     }
 
-    /// A render pass descriptor from its description: the target or scene texture at each index, and the
-    /// description's load and store actions (E-PASS-1).
-    static func renderPass(_ pass: PassDescription, target: MTLTexture?, scene: MTLTexture?, clear: RGBA8) -> MTLRenderPassDescriptor {
+    /// The depth attachment for a target of this size (E-ELEV-4): memoryless and never stored in both layouts,
+    /// private in the iOS Simulator (`TexturePolicy.depth`). Kept while the size holds; a frame without depth
+    /// clears it and writes nothing.
+    private func depthTexture(width: Int, height: Int) throws(EngineError) -> MTLTexture {
+        if let depthTexture, depthTexture.width == width, depthTexture.height == height {
+            return depthTexture
+        }
+        let spec = TexturePolicy.depth(width: width, height: height, memoryless: !MetalBackend.runsInSimulator)
+        let made = try door.make(spec, label: "depth attachment")
+        depthTexture = made
+        return made
+    }
+
+    /// Attaches `depth` to `descriptor` as `attachment` says: cleared to 1, the farthest, and stored or not
+    /// (E-PASS-1).
+    static func attach(_ attachment: PassAttachment, _ depth: MTLTexture?, to descriptor: MTLRenderPassDescriptor) {
+        descriptor.depthAttachment.texture = depth
+        descriptor.depthAttachment.loadAction = attachment.load == .clear ? .clear : .dontCare
+        descriptor.depthAttachment.storeAction = attachment.store == .store ? .store : .dontCare
+        descriptor.depthAttachment.clearDepth = 1
+    }
+
+    /// A render pass descriptor from its description: the target or scene texture at each index, the depth
+    /// texture where the pass has a depth attachment, and the description's load and store actions (E-PASS-1).
+    static func renderPass(
+        _ pass: PassDescription, target: MTLTexture?, scene: MTLTexture?, depth: MTLTexture? = nil, clear: RGBA8
+    ) -> MTLRenderPassDescriptor {
         let descriptor = MTLRenderPassDescriptor()
+        if let attachment = pass.depth {
+            attach(attachment, depth, to: descriptor)
+        }
         // Only the scene is ever cleared, so the clear colour is the scene's: linear light.
         let linear = ColorPipeline.sceneColor(clear)
         for (index, attachment) in pass.attachments.enumerated() {

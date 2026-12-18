@@ -158,6 +158,29 @@ import Testing
         #expect(single.count == 2 && two.count == 2 && single.isDisjoint(with: two))
     }
 
+    @Test(.requiresGPU) func `E-PSO-2 every pipeline of a pass with the depth attachment names its format`() async throws {
+        let library = try await MetalBackend.warm(device: Self.device(), restrictions: .floor).library
+        var named = 0
+        for layout in PassLayout.allCases {
+            // The set is the set it was: ten keys on the single pass, six on the fallback, with the id stages two more.
+            let keys = PipelineKey.precompiled(layout: layout, idMap: true)
+            #expect(keys.count == (layout == .singlePass ? 12 : 8))
+            for key in keys {
+                let descriptor = try MetalBackend.describe(key, library: library)
+                // The scene's pass and the id pass have the depth attachment; the fallback's final pass has none.
+                let expected: MTLPixelFormat = layout == .twoPass && key.stage == .final ? .invalid : .depth32Float
+                #expect(descriptor.depthAttachmentPixelFormat == expected, "\(key)")
+                #expect(key.hasDepth == (expected == .depth32Float) && descriptor.stencilAttachmentPixelFormat == .invalid)
+                named += expected == .depth32Float ? 1 : 0
+            }
+        }
+        #expect(named == 12 + 6)
+        // The two states: the ground writes whatever is there, everything else is tested and writes nothing.
+        let ground = MetalBackend.depthState(writes: true), tested = MetalBackend.depthState(writes: false)
+        #expect(ground.depthCompareFunction == .always && ground.isDepthWriteEnabled)
+        #expect(tested.depthCompareFunction == .lessEqual && !tested.isDepthWriteEnabled)
+    }
+
     @Test(.requiresGPU) func `Perf E-PSO-2 pipelines warmed`() async throws {
         // lint:allow pass-count - no frame is rendered; the layout the renderer chose is held to the count instead
         for (restrictions, passCount) in bothPassLayouts {
@@ -276,17 +299,24 @@ import Testing
 
     // MARK: E-PASS-1
 
+    /// The depth attachment both layouts draw the scene with (HE-147): cleared, never stored, memoryless.
+    static let depth = PassAttachment(role: .depth, load: .clear, store: .dontCare, storage: .memoryless)
+
     @Test func `E-PASS-1 the single-pass descriptor audit`() {
         let passes = PassLayout.singlePass.passes
-        #expect(passes == [PassDescription(attachments: [
-            PassAttachment(role: .target, load: .dontCare, store: .store, storage: .target),
-            PassAttachment(role: .scene, load: .clear, store: .dontCare, storage: .memoryless),
-        ])])
+        #expect(passes == [PassDescription(
+            attachments: [
+                PassAttachment(role: .target, load: .dontCare, store: .store, storage: .target),
+                PassAttachment(role: .scene, load: .clear, store: .dontCare, storage: .memoryless),
+            ], depth: Self.depth)])
         let descriptor = MetalBackend.renderPass(passes[0], target: nil, scene: nil, clear: Self.clear)
         #expect(descriptor.colorAttachments[0].loadAction == .dontCare)
         #expect(descriptor.colorAttachments[0].storeAction == .store)
         #expect(descriptor.colorAttachments[1].loadAction == .clear)
         #expect(descriptor.colorAttachments[1].storeAction == .dontCare)
+        // The depth attachment clears to the farthest depth and is not stored (E-ELEV-4).
+        #expect(descriptor.depthAttachment.loadAction == .clear && descriptor.depthAttachment.storeAction == .dontCare)
+        #expect(descriptor.depthAttachment.clearDepth == 1 && PassLayout.depthFormat.metal == .depth32Float)
         // The scene is cleared in linear light (E-COL-1): each channel decoded from its own byte, alpha as it is.
         let cleared = descriptor.colorAttachments[1].clearColor
         #expect(abs(cleared.red - ColorMathTests.decode(17.0 / 255)) < 1e-6)
@@ -299,7 +329,8 @@ import Testing
     @Test func `E-PASS-1 the two-pass descriptor audit`() {
         let passes = PassLayout.twoPass.passes
         #expect(passes == [
-            PassDescription(attachments: [PassAttachment(role: .scene, load: .clear, store: .store, storage: .private)]),
+            PassDescription(
+                attachments: [PassAttachment(role: .scene, load: .clear, store: .store, storage: .private)], depth: Self.depth),
             PassDescription(attachments: [PassAttachment(role: .target, load: .dontCare, store: .store, storage: .target)]),
         ])
         let first = MetalBackend.renderPass(passes[0], target: nil, scene: nil, clear: Self.clear)
@@ -307,19 +338,23 @@ import Testing
         #expect(first.colorAttachments[0].loadAction == .clear && first.colorAttachments[0].storeAction == .store)
         #expect(second.colorAttachments[0].loadAction == .dontCare && second.colorAttachments[0].storeAction == .store)
         #expect(second.colorAttachments[1].texture == nil)
-        #expect(Self.audit([passes[1]]))
+        // The scene pass carries the depth attachment, the final pass none.
+        #expect(first.depthAttachment.loadAction == .clear && first.depthAttachment.storeAction == .dontCare)
+        #expect(passes[0].depth == Self.depth && passes[1].depth == nil)
+        // The fallback's scene is stored, for the final pass to sample; its depth is not.
+        #expect(Self.audit([passes[1]]) && passes[0].depth.map(Self.holds) == true)
     }
 
     /// The catalogue's rule: the target is cleared or don't-care and stored; every other attachment of a pass that
-    /// writes the target is memoryless and don't-care.
+    /// writes the target, the depth attachment among them (HE-147), is memoryless and don't-care.
     static func audit(_ passes: [PassDescription]) -> Bool {
-        passes.allSatisfy { pass in
-            pass.attachments.allSatisfy { attachment in
-                switch attachment.role {
-                case .target: attachment.store == .store
-                case .scene: attachment.storage == .memoryless && attachment.store == .dontCare
-                }
-            }
+        passes.allSatisfy { pass in pass.attachments.allSatisfy(holds) && (pass.depth.map(holds) ?? true) }
+    }
+
+    static func holds(_ attachment: PassAttachment) -> Bool {
+        switch attachment.role {
+        case .target: attachment.store == .store
+        case .scene, .depth: attachment.storage == .memoryless && attachment.store == .dontCare
         }
     }
 
@@ -340,6 +375,23 @@ import Testing
         }
     }
 
+    @Test(.requiresGPU) func `E-PASS-1 the depth attachment is memoryless and one level on both layouts`() async throws {
+        for (restrictions, passCount) in bothPassLayouts {
+            let backend = try await Self.backend(restrictions: restrictions)
+            _ = try Self.render(backend, FrameDescription(clearColor: Self.clear), width: 5, height: 3)
+            #expect(backend.counters.renderPasses == passCount, "\(restrictions)")
+            let depth = try #require(backend.depthTexture)
+            #expect(depth.storageMode == .memoryless && depth.pixelFormat == .depth32Float && depth.mipmapLevelCount == 1)
+            #expect(depth.usage == .renderTarget && depth.width == 5 && depth.height == 3)
+            // Through the door, audited as a depth.
+            #expect(backend.door.created.last { $0.spec.purpose == .depth }?.spec == TexturePolicy.depth(width: 5, height: 3, memoryless: true))
+            _ = try Self.render(backend, FrameDescription(clearColor: Self.clear), width: 5, height: 3)
+            #expect(backend.depthTexture === depth)
+            _ = try Self.render(backend, FrameDescription(clearColor: Self.clear), width: 5, height: 4)
+            #expect(backend.depthTexture !== depth && backend.depthTexture?.height == 4)
+        }
+    }
+
     @Test func `E-PASS-1 negative control a stored scene attachment fails the audit`() {
         var passes = PassLayout.singlePass.passes
         passes[0].attachments[1].store = .store
@@ -347,6 +399,59 @@ import Testing
         var unstored = PassLayout.singlePass.passes
         unstored[0].attachments[0].store = .dontCare
         #expect(!Self.audit(unstored))
+    }
+
+    @Test func `E-PASS-1 negative control a stored depth attachment fails the audit`() {
+        #expect(Self.audit(PassLayout.singlePass.passes))
+        // Stored, or kept in storage the GPU must write back: either fails.
+        for change in [{ (depth: inout PassAttachment) in depth.store = .store }, { $0.storage = .private }] {
+            var passes = PassLayout.singlePass.passes
+            change(&passes[0].depth!)
+            #expect(!Self.audit(passes))
+        }
+        // The descriptor follows the description: a stored, unloaded depth is what Metal is told.
+        var stored = PassLayout.singlePass.passes[0]
+        stored.depth?.store = .store
+        stored.depth?.load = .dontCare
+        let descriptor = MetalBackend.renderPass(stored, target: nil, scene: nil, clear: Self.clear)
+        #expect(descriptor.depthAttachment.storeAction == .store && descriptor.depthAttachment.loadAction == .dontCare)
+    }
+
+    @Test func `E-PASS-1 the policy refuses a depth texture that is sampled, shared, mipped or without a side`() {
+        func refusal(_ spec: TextureSpec) -> EngineError? {
+            do throws(EngineError) {
+                try TexturePolicy.audit(spec)
+                return nil
+            } catch {
+                return error
+            }
+        }
+        let good = TexturePolicy.depth(width: 33, height: 7, memoryless: true)
+        #expect(refusal(good) == nil && good.storage == .memoryless && good.format == .depth32Float && good.levelCount == 1)
+        var sampled = good
+        sampled.usage = [.renderTarget, .shaderRead]
+        #expect(refusal(sampled) == .textureDescriptorRefused("usage shaderRead+renderTarget for a depth"))
+        // Memoryless is allowed only for what is rendered into and never read.
+        sampled.storage = .private
+        #expect(refusal(sampled) == .textureDescriptorRefused("usage shaderRead+renderTarget for a depth"))
+        var shared = good
+        shared.storage = .shared
+        #expect(refusal(shared) == .textureDescriptorRefused("shared storage for a depth"))
+        var mipped = good
+        mipped.levelCount = 2
+        #expect(refusal(mipped) == .textureDescriptorRefused("2 levels for a 33x7 depth"))
+        for (width, height) in [(0, 7), (33, 0), (16385, 7), (33, 16385)] {
+            #expect(refusal(TexturePolicy.depth(width: width, height: height, memoryless: true)) == .invalidTargetSize(width: width, height: height))
+        }
+        #expect(refusal(TexturePolicy.depth(width: 16384, height: 1, memoryless: true)) == nil)
+    }
+
+    @Test func `E-PASS-1 in the Simulator the depth attachment is private and still not stored`() {
+        // The gate cannot run a Simulator: the branch is the parameter's, read from the environment on a device.
+        let simulator = TexturePolicy.depth(width: 1, height: 1, memoryless: false)
+        #expect(simulator.storage == .private && simulator.usage == .renderTarget && simulator.levelCount == 1)
+        #expect((try? TexturePolicy.audit(simulator)) != nil)
+        #expect(PassLayout.depthAttachment.store == .dontCare && MetalBackend.runsInSimulator == false)
     }
 
     @Test func `E-PASS-1 the offscreen target is the only stored non-drawable`() {

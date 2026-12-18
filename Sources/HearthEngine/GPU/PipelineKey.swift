@@ -102,6 +102,14 @@ struct PipelineKey: Sendable, Hashable, CustomStringConvertible {
         }
     }
 
+    /// Whether the pipeline draws in a pass with the depth attachment (E-ELEV-4, E-PASS-1), and so names its
+    /// format: every stage but the fallback's final one, whose pass only samples the scene. The id pass has the
+    /// attachment too, so a layer it hides owns no pixel there either (E-RPT-8). Not part of the key: it follows
+    /// from the stage and the layout, and the set stays the set it was (E-PSO-2).
+    var hasDepth: Bool {
+        !(layout == .twoPass && stage == .final)
+    }
+
     /// The shader functions, by name in the target's metallib.
     var functions: (vertex: String, fragment: String) {
         switch (layout, stage) {
