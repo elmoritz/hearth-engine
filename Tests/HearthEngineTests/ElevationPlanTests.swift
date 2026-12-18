@@ -47,6 +47,15 @@ import Testing
         LatticePoint(i: i, j: j)
     }
 
+    /// `places` without the corner depths a raised frame's tiles carry (E-ELEV-4): where the draws land.
+    static func positions(_ places: [FramePlan.Placement]) -> [FramePlan.Placement] {
+        places.map { place in
+            var plain = place
+            plain.depth = nil
+            return plain
+        }
+    }
+
     // MARK: E-ELEV-1
 
     @Test func `E-ELEV-1 the plan lifts a tile along k by its level and a sprite by its h`() throws {
@@ -225,7 +234,7 @@ import Testing
         // On a projection without a height vector a level moves nothing.
         let level = try TilePlanTests.projection(.diamond48x28, origin: WorldPoint(x: 100, y: 50))
         #expect(level.k == .zero)
-        #expect(try TilePlanTests.plan(FrameDescription(projection: level, tiles: [Self.raised(2, 3, level: 3)])).places == flat.places)
+        #expect(Self.positions(try TilePlanTests.plan(FrameDescription(projection: level, tiles: [Self.raised(2, 3, level: 3)])).places) == flat.places)
         // Far from the origin at a fractional zoom, two tiles of one level still share their vertices.
         let far = try Self.projection(.diamond2to1, zoom: 1.3, origin: WorldPoint(x: 0.4, y: 0.7))
         let pair = try TilePlanTests.plan(FrameDescription(projection: far, tiles: [Self.raised(4095, 4095, 0, level: 3), Self.raised(4096, 4095, 1, level: 3)]))
@@ -332,7 +341,8 @@ import Testing
         let plan = try TilePlanTests.plan(FrameDescription(projection: diamond, tiles: [tile]))
         // The top, then for each level step from the top down the side under each facing edge.
         #expect(TilePlanTests.numbers(plan) == [1, 2, 2, 2, 2])
-        #expect(plan.batches == [FramePlan.Batch(draws: 0..<5, blend: .opaque, textures: [])])
+        // One batch, which writes depth: the frame has a raised tile (E-PASS-3).
+        #expect(plan.batches == [FramePlan.Batch(draws: 0..<5, blend: .opaque, textures: [], writesDepth: true)])
         // Every face is opaque and shaded as its tile.
         let shading = FramePlan.Shading(multiplier: SIMD4(0.75, 0.75, 0.75, 1), flat: .zero, desaturate: 0.5, silhouette: false, glow: false)
         #expect(plan.draws.allSatisfy { $0.blend == .opaque && $0.shading == shading })
@@ -344,7 +354,7 @@ import Testing
         // From level 1 to the ground: the same two, one step down, ending on the tile's own ground outline.
         #expect(TilePlanTests.around(plan.places[3]) == [SIMD2(100, 120), SIMD2(76, 134), SIMD2(76, 148), SIMD2(100, 134)])
         #expect(TilePlanTests.around(plan.places[4]) == [SIMD2(76, 134), SIMD2(52, 120), SIMD2(52, 134), SIMD2(76, 148)])
-        #expect(plan.places.allSatisfy(\.boxed) && plan.instances.allSatisfy { $0.flags == Instance.boxed })
+        #expect(plan.places.allSatisfy(\.boxed) && plan.instances.allSatisfy { $0.flags == Instance.boxed | Instance.depth })
         // The art lies over a level step's box, 48 by 42: each face shows the half and the lower two thirds it covers.
         let third = Float(14) / Float(42)
         #expect(plan.places[0].uv == SIMD4(0, 0, 1, 1))
@@ -355,7 +365,7 @@ import Testing
         let textured = try TilePlanTests.plan(FrameDescription(projection: diamond, tiles: [art]), table: TilePlanTests.atlas)
         let instances = textured.instances
         #expect(instances.count == 3 && textured.batches.count == 1 && textured.batches[0].textures.count == 1)
-        #expect(instances[0].flags == Instance.boxed && instances[1].flags == Instance.textured | Instance.linear | Instance.boxed)
+        #expect(instances[0].flags == Instance.boxed | Instance.depth && instances[1].flags == Instance.textured | Instance.linear | Instance.boxed | Instance.depth)
         #expect(instances[1].uv == SIMD4(0.375, third * 0.4375, 0.75, 0.4375) && instances[2].uv == SIMD4(0, third * 0.4375, 0.375, 0.4375))
         #expect(instances[1].clamp == SIMD4(0.5 / 64, 0.5 / 64, 47.5 / 64, 27.5 / 64) && instances[1].lod == 0 && instances[2].clamp == instances[1].clamp)
         // The level of detail is the step's box against the art: at half the size, level 1.

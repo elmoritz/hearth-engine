@@ -543,7 +543,9 @@ public struct Sprite: Sendable, Hashable {
 /// (E-PASS-3); a later opaque quad overwrites an earlier one. Sprites are drawn after every quad, in order, each
 /// one's layers bottom first. Tiles are the ground under all of it: every tile's ground is drawn before the first
 /// quad, and the tiles' crossfade targets and overlays after the last opaque quad, before anything else blended.
-/// Overlay layers (`overlayLayers`, E-LAYER-9) follow those, in list order, still before every blended quad.
+/// Overlay layers (`overlayLayers`, E-LAYER-9) follow those, in list order, still before every blended quad. Once a
+/// ground tile is raised the ground also records how near what it shows is, and what the tiles and the overlay
+/// layers blend shows only where its own top is not behind a nearer tile (E-ELEV-4).
 /// Bars (`bars`, E-SHAPE-3) are drawn after the sprites in world space and before those in screen space.
 public struct FrameDescription: Sendable, Hashable {
     public var clearColor: RGBA8
@@ -561,16 +563,20 @@ public struct FrameDescription: Sendable, Hashable {
     /// overwrites an earlier one. A frame without tiles takes no step of the tile path. Once a tile is raised
     /// (`Tile.level`) the tiles are drawn far to near instead of in the order given, ties in that order (E-ELEV-2),
     /// and are checked as they are drawn: of several faulty tiles the first drawn is named. Raised tiles hide
-    /// tiles only: quads and sprites are drawn after every tile, in front of a raised tile or behind it.
+    /// tiles and what tiles blend (E-ELEV-4): quads and sprites are drawn after every tile, in front of a raised
+    /// tile or behind it.
     public var tiles: [Tile]
     /// Retained tile layers (D16, E-LAYER-1..7), each a version of a `TileLayer` pinned for this frame: an edit
     /// made after the description was built cannot change it. A layer's tiles lie on the frame's projection and
     /// are drawn as the same tiles in `tiles` would be, through the same corner function and shading; only those
     /// whose box, raised by the layer's highest level, meets the target are walked (culling, E-LAYER-4). The
-    /// grounds are drawn layer by layer in the order of this list and then the loose tiles, each group far to
-    /// near once one of its tiles is raised, and what they blend follows the last opaque quad in the same
-    /// order (E-PASS-3). A raised tile of one group and a tile of a later group are not ordered by depth. An
-    /// empty list, or empty layers, take no step of any of this.
+    /// grounds are drawn layer by layer in the order of this list and then the loose tiles; once any of them is
+    /// raised (a layer that holds a raised tile anywhere, or a raised loose tile) every ground of the frame is
+    /// drawn in one far to near order instead, by depth and then in that order, as the same tiles all loose
+    /// would be (E-LAYER-1, E-ELEV-4). Of two grounds on one lattice point the later in that order is drawn last
+    /// and covers the other, whatever their levels, as a later loose tile does (what the covered one blends still
+    /// shows where its own top would lie nearer than the later ground). What they blend follows the last
+    /// opaque quad in the same order (E-PASS-3). An empty list, or empty layers, take no step of any of this.
     public var tileLayers: [TileLayer.Snapshot]
     /// Tile layers drawn over the ground instead of as it (E-LAYER-8..10): a placement grid, a highlight, a dim.
     /// Each is a pinned version of a `TileLayer` like those of `tileLayers`, culled the same way. A tile of an
@@ -681,6 +687,13 @@ public struct RenderOptions: Sendable, Hashable {
         /// Under a camera a vertex is mapped in `Double` and narrowed once (E-LAYER-6). Off only in that test's
         /// control, where the world point is narrowed first and the camera's map is done in `Float`.
         var cameraInDouble = true
+        /// A frame whose ground is ordered far to near plans depth: the ground writes it and what the tiles
+        /// blend is tested against it (E-ELEV-4, E-PASS-3). Off only in that test's control and its references,
+        /// where the frame plans no depth and every blended tile layer paints over the ground, as before HE-147.
+        var tileDepth = true
+        /// Once a ground tile is raised the layers' tiles and the loose ones are one far to near order (E-LAYER-1,
+        /// E-ELEV-4). Off only in E-ELEV-4's control, where each group is ordered in itself and drawn in turn.
+        var groundOrderAcrossGroups = true
         /// In a capture, draw `i` writes the id of draw `i + idShift` (E-RPT-8). Not 0 only in the control of
         /// "the id map names the drawable the image shows": every id stays in the legend, on the wrong pixels.
         var idShift = 0

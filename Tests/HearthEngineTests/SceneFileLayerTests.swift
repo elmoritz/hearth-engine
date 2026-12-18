@@ -66,11 +66,23 @@ import Testing
         let map = TileLayer(bounds: GridBounds(i: -8...31, j: -8...31))
         try map.edit(setting: LayerPlanTests.map(raised: raised))
         let ground = try map.edit(clearing: GridBounds(i: 4...6, j: 2...3), setting: [tile(9, 9, dark, level: raised ? 2 : 0)])
-        let marks = try TileLayer(bounds: GridBounds(i: 0...7, j: 0...7)).edit(setting: [tile(0, 0, white), tile(1, 0, dark), tile(2, 0, white)])
+        // On the raised map the marks stand on its plateau, three levels up: one ground order across the layers
+        // (HE-147) hides a tile at level 0 inside it behind the nearer tiles, as the same tiles loose are hidden.
+        let up = raised ? 3 : 0
+        #expect((0...2).allSatisfy { ElevationGPUTests.terrace($0 + 8, 8) == 3 })
+        let marks = try TileLayer(bounds: GridBounds(i: 0...7, j: 0...7)).edit(setting: [
+            tile(0, 0, white, level: up), tile(1, 0, dark, level: up), tile(2, 0, white, level: up),
+        ])
+        // The overlay's tiles on the plateau too: at level 0 they would lie inside it, and the plateau's tops hide them.
+        #expect([(1, 1), (2, 1), (3, 1), (2, 2)].allSatisfy { ElevationGPUTests.terrace($0.0 + 8, $0.1 + 8) == 3 })
         let overlay = try TileLayer(bounds: GridBounds(i: -4...11, j: -4...11)).edit(setting: [
             OverlayPlanTests.tile(1, 1, OverlayPlanTests.valid), OverlayPlanTests.tile(2, 1, OverlayPlanTests.blocked),
             OverlayPlanTests.tile(3, 1, OverlayPlanTests.outOfRange), OverlayPlanTests.tile(2, 2, OverlayPlanTests.valid),
-        ])
+        ].map { tile in
+            var lifted = tile
+            lifted.level = up
+            return lifted
+        })
         return FrameDescription(
             clearColor: .black, projection: try CorpusProjection.diamond48x28.grid(origin: WorldPoint(x: 30, y: -40)), tileLayers: [ground, marks],
             overlayLayers: [overlay], camera: try LayerPlanTests.camera(.diamond48x28))

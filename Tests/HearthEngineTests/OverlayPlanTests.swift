@@ -221,10 +221,12 @@ import Testing
             #expect(plan.trace?.overlayTiles == [
                 FramePlan.Trace.LayerTile(layer: 0, tile: tile, outcomes: (0..<3).map { .drawn(draw: $0, shown: nil, substitute: nil) })
             ])
-            // What it blends is what the same tile blends as ground, draw for draw.
+            // What it blends is what the same tile blends as ground, draw for draw. The raised loose tile's frame
+            // also carries corner depths, which an overlay-only frame, with no ground to test against, has not.
             tile.cliff = nil
             let loose = try Layers.plan(FrameDescription(projection: projection, tiles: [tile]))
-            #expect(Array(loose.draws.dropFirst()) == Array(plan.draws.dropFirst()) && Array(loose.places.dropFirst()) == Array(plan.places.dropFirst()))
+            #expect(loose.depthRange != nil && plan.depthRange == nil && plan.places.allSatisfy { $0.depth == nil })
+            #expect(Array(loose.draws.dropFirst()) == Array(plan.draws.dropFirst()) && ElevationPlanTests.positions(Array(loose.places.dropFirst())) == Array(plan.places.dropFirst()))
             // At progress 0 the target is absent, and without a cliff nothing is looked up.
             tile.crossfade?.progress = 0
             let still = FrameDescription(projection: projection, overlayLayers: [try Layers.snapshot([tile])])

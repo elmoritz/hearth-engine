@@ -77,6 +77,9 @@ struct FramePlan {
         var source: Source
         var blend: Quad.Blend
         var shading = Shading.identity
+        /// Whether the draw writes the depth its place carries (E-PASS-3): a ground top or cliff face of a frame
+        /// that plans depth. Every other draw of such a frame is tested against it and writes none.
+        var writesDepth = false
     }
 
     /// Where a draw lands: its four corners in target pixels, as they are rasterised, and the uv rectangle
@@ -92,6 +95,10 @@ struct FramePlan {
         /// themselves: a tile, whose art is screen-aligned while its outline is not (D6). A vertex then takes its
         /// uv from where it is in that box.
         var boxed = false
+        /// The depth of each corner, in the order above (top-left, top-right, bottom-left, bottom-right), for a
+        /// tile's draw on a frame that plans depth (`FramePlan.depthRange`); nil for every other draw, which is
+        /// rasterised at depth 0, the nearest, and so passes every test (E-ELEV-4).
+        var depth: SIMD4<Float>?
     }
 
     /// The four vertices of a tile as they are rasterised, in the outline's order, and the box around them: the
@@ -101,6 +108,8 @@ struct FramePlan {
         var second: SIMD2<Float>
         var third: SIMD2<Float>
         var fourth: SIMD2<Float>
+        /// The depth of each vertex in the same order (`FramePlan.depths`), 0 on a frame that plans none.
+        var depth = SIMD4<Float>.zero
 
         static let zero = Corners(first: .zero, second: .zero, third: .zero, fourth: .zero)
 
@@ -123,6 +132,20 @@ struct FramePlan {
             case 2: third
             default: fourth
             }
+        }
+
+        /// The depth of the vertex at `index`, counted as `vertex(_:)` counts.
+        func depth(_ index: Int) -> Float {
+            depth[index & 3]
+        }
+
+        /// The corners of one face of a level step: `upper`'s edge from `edge` to the next vertex, then the same
+        /// edge of `lower` back, each vertex with its depth (E-ELEV-2, -4).
+        static func face(_ edge: Int, upper: Corners, lower: Corners) -> Corners {
+            Corners(
+                first: upper.vertex(edge), second: upper.vertex(edge + 1), third: lower.vertex(edge + 1),
+                fourth: lower.vertex(edge),
+                depth: SIMD4(upper.depth(edge), upper.depth(edge + 1), lower.depth(edge + 1), lower.depth(edge)))
         }
 
         /// The box around these vertices and `other`'s: one level step of a tile, its outline at two
@@ -151,10 +174,11 @@ struct FramePlan {
     /// through the camera, still narrowed once: one function of the same integers, so the vertices two tiles
     /// share stay the same `Float`s at any zoom and pan (E-CAM-3). At a `level` every vertex is the lattice
     /// point `(i, j, level)`, lifted along the projection's `k` inside the same transform (E-ELEV-1): tiles of
-    /// one level share their vertices as flat ones do, and level 0 is the flat tile bit for bit (E-ELEV-3).
+    /// one level share their vertices as flat ones do, and level 0 is the flat tile bit for bit (E-ELEV-3). In a
+    /// `depth` range each vertex also carries its depth (`depths(of:on:level:in:)`, E-ELEV-4).
     static func corners(
         of tile: LatticePoint, on projection: GridProjection, level: Int = 0, shared: Bool = true, camera: Camera? = nil,
-        precise: Bool = true
+        precise: Bool = true, depth: DepthRange? = nil
     ) -> Corners {
         func vertex(_ index: Int) -> SIMD2<Float> {
             let offset = projection.outline[index]
@@ -176,7 +200,11 @@ struct FramePlan {
             let pixel = camera.pixel(of: world)
             return SIMD2(Float(pixel.x), Float(pixel.y))
         }
-        return Corners(first: vertex(0), second: vertex(1), third: vertex(2), fourth: vertex(3))
+        var corners = Corners(first: vertex(0), second: vertex(1), third: vertex(2), fourth: vertex(3))
+        if let depth {
+            corners.depth = FramePlan.depths(of: tile, on: projection, level: level, in: depth)
+        }
+        return corners
     }
 
     /// The order a frame's tiles are drawn in once one of them is raised (E-ELEV-2): far to near, by
@@ -192,18 +220,35 @@ struct FramePlan {
     }
 
     /// The order of a frame's walk over its layers' visible tiles (`layers`, layer by layer, each ending at its
-    /// entry of `ends`) and then its loose tiles: each group in its own order, and the groups in turn
-    /// (E-LAYER-1, D24). A layer is far to near when `raised` says it holds a raised tile anywhere, visible or
-    /// not, so that culling only filters the order of the whole layer (E-LAYER-4); the loose tiles once one of
-    /// them is raised. Otherwise a group is as walked or as given. Places are counted over the layers' tiles and
-    /// then the loose ones. Nil when no group is ordered. Per frame: the order, the depths and one array per
-    /// ordered group, never one per tile.
+    /// entry of `ends`) and then its loose tiles. A layer is raised when `raised` says it holds a raised tile
+    /// anywhere, visible or not, so that culling only filters the order (E-LAYER-4); the loose tiles once one of
+    /// them is raised. Places are counted over the layers' tiles and then the loose ones.
+    ///
+    /// `across` (the ground, HE-147): once any group is raised every place of the frame is in one far to near
+    /// order, depth then place, as if all were loose tiles listed layer by layer and then loose (E-LAYER-1,
+    /// E-ELEV-4): a nearer tile of an earlier group covers a raised tile of a later one, and of two places on one
+    /// lattice point the later is drawn last. Otherwise (the overlay layers, and the ground in E-ELEV-4's control)
+    /// each group in its own order and the groups in turn (D24): a raised group far to near, any other as walked
+    /// or as given. Nil when nothing is ordered. Per frame: the order, the depths and one array per ordered
+    /// group, never one per tile.
     static func tileOrder(
-        layers: [Tile], ends: [Int], raised: [Bool], loose: [Tile], on projection: GridProjection
+        layers: [Tile], ends: [Int], raised: [Bool], loose: [Tile], across: Bool = false, on projection: GridProjection
     ) -> [Int]? {
         let total = layers.count + loose.count
         func tile(_ place: Int) -> Tile {
             place < layers.count ? layers[place] : loose[place - layers.count]
+        }
+        func depth(_ place: Int) -> Double {
+            let at = tile(place).at
+            return projection.depth(of: GridPoint(i: Double(at.i), j: Double(at.j)))
+        }
+        if across {
+            let any = ends.indices.contains { $0 < raised.count && raised[$0] } || loose.contains { $0.level != 0 }
+            guard any else { return nil }
+            var order = Array(0..<total)
+            let depths = order.map(depth)
+            SpriteOrder.sort(&order) { depths[$0] != depths[$1] ? depths[$0] < depths[$1] : $0 < $1 }
+            return order
         }
         var order: [Int]?
         var depths = [Double]()
@@ -217,10 +262,7 @@ struct FramePlan {
             guard ordered else { continue }
             if order == nil {
                 order = Array(0..<total)
-                depths = (0..<total).map { place in
-                    let at = tile(place).at
-                    return projection.depth(of: GridPoint(i: Double(at.i), j: Double(at.j)))
-                }
+                depths = (0..<total).map(depth)
             }
             var group = Array(start..<end)
             SpriteOrder.sort(&group) { depths[$0] != depths[$1] ? depths[$0] < depths[$1] : $0 < $1 }
@@ -279,6 +321,8 @@ struct FramePlan {
         /// The table slots of the pages the batch binds, in the order first used: a draw's slot index is its
         /// page's place here.
         var textures: [Int]
+        /// Whether the batch's draws write depth (`Draw.writesDepth`): the ground of a frame that plans depth.
+        var writesDepth = false
 
         /// A batch with a page uses the textured stage, where a colour draws as its colour; one without, the solid.
         var stage: PipelineKey.Stage { textures.isEmpty ? .solid : .textured }
@@ -310,6 +354,10 @@ struct FramePlan {
         /// A bar (E-SHAPE-2): `color` is its fill, `flat` its track, and `uv.x` counts device pixels from the
         /// fill's edge.
         static let bar: UInt8 = 64
+        /// A tile's draw on a frame that plans depth (E-ELEV-4): `flat` holds the depth of its four corners in
+        /// the order of the corners above. A tile's draw is never a silhouette and never a bar, the two other
+        /// readers of `flat`.
+        static let depth: UInt8 = 128
 
         var topLeft: SIMD2<Float>
         var topRight: SIMD2<Float>
@@ -358,6 +406,10 @@ struct FramePlan {
                 if textured.linear { flags |= Instance.linear }
                 if textured.multiplyAlpha { flags |= Instance.multiplyAlpha }
             }
+            if let depth = place.depth {
+                flat = depth
+                flags |= Instance.depth
+            }
         }
     }
 
@@ -368,6 +420,10 @@ struct FramePlan {
     var places: [Placement] = []
     /// The instanced draws, in order: a partition of `draws`.
     var batches: [Batch] = []
+    /// The depth range of a frame whose ground is ordered far to near (E-ELEV-4, E-PASS-3): its tiles' draws carry
+    /// corner depths, its ground writes them and everything after is tested against them. Nil for every other
+    /// frame, whose plan is the one it always had and whose encode sets no depth state.
+    private(set) var depthRange: DepthRange?
     /// One per sprite of the frame, in draw order.
     var sprites: [SpriteSpan] = []
     /// The cycles of the box sort's relation the order broke (E-SORT-8), by band and then ids; empty for a
@@ -554,14 +610,19 @@ struct FramePlan {
         if walked > 0, let projection = frame.projection {
             // Once a tile is raised the tiles are drawn far to near, each one's top and cliff together, so that
             // a nearer tile covers the cliff of the one behind it (E-ELEV-2). Tiles all on the ground keep
-            // the order given and take no step of this (E-ELEV-3). Each layer and the loose tiles are ordered
-            // each in itself (E-LAYER-1), a layer by whether it holds a raised tile anywhere, so that what a
-            // camera culls never changes the order of what it keeps (E-LAYER-4). A tile is checked as it is
-            // drawn, so of several faulty tiles the
-            // first drawn is the one named (`EngineError.invalidTile`, `.invalidLayerTile`).
+            // the order given and take no step of this (E-ELEV-3). The layers' tiles and the loose ones are
+            // then one order across the groups (E-LAYER-1, E-ELEV-4), a layer raised by whether it holds a
+            // raised tile anywhere, so that what a camera culls never changes the order of what it keeps
+            // (E-LAYER-4). A tile is checked as it is drawn, so of several faulty tiles the first drawn is the
+            // one named (`EngineError.invalidTile`, `.invalidLayerTile`).
             tileOrder = FramePlan.tileOrder(
                 layers: layerTiles, ends: layerEnds, raised: frame.tileLayers.map { $0.maxLevel > 0 }, loose: frame.tiles,
-                on: projection)
+                across: options.controls.groundOrderAcrossGroups, on: projection)
+            // An ordered ground writes the depth of what it shows, and what the tiles blend is tested against it,
+            // so a layer behind a nearer raised tile is hidden by it (E-ELEV-4). A flat frame plans none.
+            if tileOrder != nil, options.controls.tileDepth {
+                depthRange = FramePlan.depthRange(ground: layerTiles, loose: frame.tiles, on: projection)
+            }
             tileCorners = [Corners](repeating: .zero, count: walked)
             trace?.tiles = [[Trace.Outcome]](repeating: [], count: frame.tiles.count)
             if trace != nil {
@@ -578,11 +639,12 @@ struct FramePlan {
                 }
                 let corners = FramePlan.corners(
                     of: tile.at, on: projection, level: tile.level, shared: options.controls.sharedTileVertices,
-                    camera: frame.camera, precise: options.controls.cameraInDouble)
+                    camera: frame.camera, precise: options.controls.cameraInDouble, depth: depthRange)
                 // Finite numbers can still project past the largest Float, or further apart than it.
                 guard corners.isFinite else { throw refusal(index, .positionNotFinite) }
                 tileCorners[index] = corners
-                let style = Style(blend: .opaque, shading: FramePlan.shading(of: tile), corners: corners, tile: index)
+                var style = Style(blend: .opaque, shading: FramePlan.shading(of: tile), corners: corners, tile: index)
+                style.writesDepth = depthRange != nil
                 try append(tile.fill, corners.box, style, options)
                 record(tile: index)
                 if let cliff = tile.cliff {
@@ -772,8 +834,8 @@ struct FramePlan {
             of: draws, limit: options.controls.batchTextures, instancesPerDraw: options.controls.instancesPerDraw)
     }
 
-    /// The instanced draws of `draws`: maximal runs, in order, of one blend whose pages fit a set of `limit`
-    /// (E-BATCH-1, -5). A run ends where the blend changes, where a draw needs a page that would be one more
+    /// The instanced draws of `draws`: maximal runs, in order, of one blend and one depth write whose pages fit a
+    /// set of `limit` (E-BATCH-1, -5, E-PASS-3). A run ends where the blend or `writesDepth` changes, where a draw needs a page that would be one more
     /// than the limit, or after `instancesPerDraw` draws. A function of the draws in their order and of nothing
     /// else, so the split does not depend on slot numbers or on how the frame was submitted. `limit` is clamped
     /// to `1...textureSetCapacity`, `instancesPerDraw` to at least 1.
@@ -790,8 +852,10 @@ struct FramePlan {
             }
             if index > start {
                 let overflows = page != nil && set.count == limit
-                if overflows || draw.blend != draws[start].blend || index - start == length {
-                    batches.append(Batch(draws: start..<index, blend: draws[start].blend, textures: set))
+                let state = draw.blend != draws[start].blend || draw.writesDepth != draws[start].writesDepth
+                if overflows || state || index - start == length {
+                    batches.append(Batch(
+                        draws: start..<index, blend: draws[start].blend, textures: set, writesDepth: draws[start].writesDepth))
                     start = index
                     set.removeAll(keepingCapacity: true)
                     if case .texture(let slot, _) = draw.source {
@@ -804,7 +868,8 @@ struct FramePlan {
             }
         }
         if start < draws.count {
-            batches.append(Batch(draws: start..<draws.count, blend: draws[start].blend, textures: set))
+            batches.append(Batch(
+                draws: start..<draws.count, blend: draws[start].blend, textures: set, writesDepth: draws[start].writesDepth))
         }
         return batches
     }
@@ -861,6 +926,8 @@ struct FramePlan {
         /// For a cliff face: the box of its level step, which its fill is laid over in place of the box of
         /// its own corners.
         var slab: PixelRect?
+        /// A ground top or cliff face of a frame that plans depth (`Draw.writesDepth`).
+        var writesDepth = false
     }
 
     /// The cliff of a raised tile (E-ELEV-2): for each level step from the top down and each outline edge
@@ -879,11 +946,12 @@ struct FramePlan {
             return
         }
         var style = Style(blend: .opaque, shading: FramePlan.shading(of: tile), tile: index)
+        style.writesDepth = depthRange != nil
         var upper = top
         for level in stride(from: tile.level - 1, through: 0, by: -1) {
             let lower = FramePlan.corners(
                 of: tile.at, on: projection, level: level, shared: options.controls.sharedTileVertices, camera: camera,
-                precise: options.controls.cameraInDouble)
+                precise: options.controls.cameraInDouble, depth: depthRange)
             let slab = upper.box(with: lower)
             // The box holds every vertex of both levels, so its extent is finite exactly when they all are and
             // none lies further from another than the largest Float.
@@ -892,9 +960,7 @@ struct FramePlan {
             }
             style.slab = slab
             for edge in edges {
-                style.corners = Corners(
-                    first: upper.vertex(edge), second: upper.vertex(edge + 1), third: lower.vertex(edge + 1),
-                    fourth: lower.vertex(edge))
+                style.corners = Corners.face(edge, upper: upper, lower: lower)
                 try append(cliff, slab, style, options)
                 record(tile: index)
             }
@@ -1083,7 +1149,7 @@ struct FramePlan {
             let place = groundPlaces + index
             let corners = FramePlan.corners(
                 of: tile.at, on: projection, level: tile.level, shared: options.controls.sharedTileVertices,
-                camera: frame.camera, precise: options.controls.cameraInDouble)
+                camera: frame.camera, precise: options.controls.cameraInDouble, depth: depthRange)
             guard corners.isFinite else { throw refusal(place, .positionNotFinite) }
             let style = Style(
                 blend: .premultipliedOver, shading: FramePlan.shading(of: tile), corners: corners, tile: place)
@@ -1251,7 +1317,7 @@ struct FramePlan {
         _ rect: PixelRect, color: RGBA8, _ style: Style, substitute: Trace.Substitute? = nil
     ) {
         outcome = .drawn(draw: draws.count, shown: nil, substitute: substitute)
-        draws.append(Draw(source: .color(color), blend: style.blend, shading: style.shading))
+        draws.append(Draw(source: .color(color), blend: style.blend, shading: style.shading, writesDepth: style.writesDepth))
         appendQuad(
             left: rect.x, top: rect.y, right: rect.x + rect.width, bottom: rect.y + rect.height, uv: SIMD4(0, 0, 1, 1),
             style)
@@ -1266,7 +1332,9 @@ struct FramePlan {
             slot: slot, x: region.x, y: region.y, width: region.width, height: region.height, pageWidth: info.width,
             pageHeight: info.height)
         outcome = .drawn(draw: draws.count, shown: shown, substitute: nil)
-        draws.append(Draw(source: .texture(slot: slot, geometry.draw), blend: style.blend, shading: style.shading))
+        draws.append(Draw(
+            source: .texture(slot: slot, geometry.draw), blend: style.blend, shading: style.shading,
+            writesDepth: style.writesDepth))
         appendQuad(
             left: geometry.left, top: geometry.top, right: geometry.right, bottom: geometry.bottom, uv: geometry.uv,
             style)
@@ -1275,16 +1343,18 @@ struct FramePlan {
     /// The place of the draw just appended: the rectangle's corners, moved by the style's transform when there
     /// is one. The uv stay with their corners, so a turned or mirrored layer shows the same texels, elsewhere.
     /// A tile's draw lands on the tile's corners instead, around its outline (the diagonal the two triangles
-    /// share runs from the second vertex to the fourth), with the uv rectangle over their box.
+    /// share runs from the second vertex to the fourth), with the uv rectangle over their box and, on a frame
+    /// that plans depth, each corner's depth beside it.
     private mutating func appendQuad(
         left: Float, top: Float, right: Float, bottom: Float, uv: SIMD4<Float>, _ style: Style
     ) {
         if let corners = style.corners {
             // A cliff face's fill lies over its level step's box, of which the face's own box is a part.
             let shown = style.slab.map { FramePlan.part(of: uv, over: $0, low: corners.low, high: corners.high) } ?? uv
+            let d = corners.depth
             places.append(Placement(
                 topLeft: corners.first, topRight: corners.second, bottomLeft: corners.fourth, bottomRight: corners.third,
-                uv: shown, boxed: true))
+                uv: shown, boxed: true, depth: depthRange == nil ? nil : SIMD4(d[0], d[1], d[3], d[2])))
             return
         }
         var topLeft = SIMD2(left, top)
