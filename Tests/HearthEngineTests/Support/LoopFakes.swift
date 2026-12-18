@@ -84,6 +84,11 @@ final class FakeLayer: DrawableLayer {
 final class FakeSubmitter: FrameSubmitter {
     var onCompletion: ((SubmissionID, CommandBufferOutcome) -> Void)?
     var onPresentation: ((SubmissionID, Double) -> Void)?
+    var onPhase: FramePhaseMark?
+    /// The phases a submit tells `onPhase`, in the order given: none unless a test says (HE-182). A refused submit
+    /// tells the first `phasesBeforeRefusal` of them and then throws.
+    var phases: [FramePhase] = []
+    var phasesBeforeRefusal = 0
     var maxTextureSide = 16384
     let textures: TextureLibrary
     let pages: FakePageBackend
@@ -111,7 +116,11 @@ final class FakeSubmitter: FrameSubmitter {
     }
 
     func submit(_ frame: FrameDescription, to drawable: any FrameDrawable, presentAfter: Double?) throws(EngineError) -> SubmissionID {
-        if let refusal { throw refusal }
+        if let refusal {
+            for phase in phases.prefix(phasesBeforeRefusal) { onPhase?(phase) }
+            throw refusal
+        }
+        for phase in phases { onPhase?(phase) }
         duringSubmit?()
         let encoded = encodesFrom.map { FrameDescription(clearColor: .black, quads: $0.quads) } ?? frame
         submitted.append((encoded, presentAfter))

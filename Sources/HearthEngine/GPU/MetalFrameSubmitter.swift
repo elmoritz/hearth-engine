@@ -21,6 +21,8 @@ final class MetalFrameSubmitter: FrameSubmitter {
     let textures: TextureLibrary
     var onCompletion: ((SubmissionID, CommandBufferOutcome) -> Void)?
     var onPresentation: ((SubmissionID, Double) -> Void)?
+    /// Told each `FramePhase` a submit passes (HE-182): `sortBegins` and `sorted` by the plan, the rest here.
+    var onPhase: FramePhaseMark?
     /// The box sort's cycles in the frame last submitted.
     private(set) var sortCycles: [SortCycle] = []
     /// The pick queries of the frame last submitted.
@@ -137,14 +139,18 @@ final class MetalFrameSubmitter: FrameSubmitter {
         let target = RenderTarget(width: texture.width, height: texture.height, format: MetalFrameSubmitter.drawableFormat)
         let table = textures.pin()
         let records = recording
+        let phase = onPhase
         let plan = try FramePlan(
             frame: frame, target: target, options: options, maxTextureSide: maxTextureSide, table: table,
-            sortCache: sortCache, recording: records)
+            sortCache: sortCache, recording: records, phases: phase)
         textures.recordUse(plan.used, of: table)
+        phase?(.planned)
         let instances = try instanceBuffer(for: plan, slot: slot)
+        phase?(.written)
         let queue = self.queue
         let commands = try requireGPU("command buffer") { queue.makeCommandBuffer() }
         try backend.encode(plan, into: texture, format: MetalFrameSubmitter.drawableFormat, commands: commands, instances: instances)
+        phase?(.encoded)
         let id = SubmissionID(value: next)
         try finish(commands, id)
         next += 1
@@ -155,6 +161,7 @@ final class MetalFrameSubmitter: FrameSubmitter {
         buffers[id] = (commands, plan)
         slots.hold(slot, for: id)
         commands.commit()
+        phase?(.committed)
         sortCycles = plan.sortCycles
         picking = plan.picking
         if plan.trace != nil {

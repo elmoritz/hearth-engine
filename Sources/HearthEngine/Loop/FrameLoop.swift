@@ -205,6 +205,8 @@ protocol FrameSubmitter: AnyObject {
     /// (0 when it never reached the glass). The submitter registers the drawable's presented handler before the
     /// present (HE-162).
     var onPresentation: ((SubmissionID, Double) -> Void)? { get set }
+    /// Called at each `FramePhase` a submit passes, in order, on the main actor (HE-182).
+    var onPhase: FramePhaseMark? { get set }
     var maxTextureSide: Int { get }
     /// The textures its frames sample; each frame pins its table (E-TEX-10).
     var textures: TextureLibrary { get }
@@ -315,6 +317,14 @@ public final class FrameLoop {
     /// Called once per submitted frame the display reports on, on the main actor, after `stats` counted it: the
     /// frame's engine time and its `presentedTime` (HE-162). Reports come in the order the display gives them.
     package var onDisplayed: ((DisplayedFrame) -> Void)?
+
+    /// Called at each `FramePhase` the frame path passes, in order, inside the link's callback between the host's
+    /// `frame(for:)` and `onPresented` (HE-182, E-BENCH-10): for the harness's device run, whose stopwatch breaks the
+    /// frame's CPU time into phases. The submitter's own hook; nil, the frame path calls nothing.
+    package var onPhase: FramePhaseMark? {
+        get { submitter.onPhase }
+        set { submitter.onPhase = newValue }
+    }
 
     /// Every texture the loop's frames sample: load, replace, preload, unload, purge and accounting. A frame naming
     /// a texture still loading draws without it (or the placeholder of `configuration.options`) and never waits.

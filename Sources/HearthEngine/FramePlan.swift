@@ -530,7 +530,8 @@ struct FramePlan {
         maxTextureSide: Int = PixelImage.maximumDimension,
         table: TextureTable,
         sortCache: BoxSort.Cache? = nil,
-        recording: Bool = false
+        recording: Bool = false,
+        phases: FramePhaseMark? = nil
     ) throws(EngineError) {
         let sides = 1...Swift.min(maxTextureSide, PixelImage.maximumDimension)
         guard sides.contains(target.width), sides.contains(target.height) else {
@@ -700,6 +701,8 @@ struct FramePlan {
         // Within a band a boxed sprite follows every boxed sprite its box is in front of (D14, E-SORT-3); a
         // frame without a box takes no step of that. The caller's cache, where it has one, spares the boxes that
         // stand where the frame before had them their pair tests and changes nothing of the order (E-SORT-9).
+        // The frame path's hook is told where the sort begins and ends, and sees nothing of the frame (E-BENCH-10).
+        phases?(.sortBegins)
         var order: [Int]?
         if frame.sprites.contains(where: { $0.order != nil }) {
             let sorted = try SpriteOrder.sorted(
@@ -714,6 +717,7 @@ struct FramePlan {
             let given = order ?? Array(frame.sprites.indices)
             order = given.filter { frame.sprites[$0].space == .world } + given.filter { frame.sprites[$0].space == .screen }
         }
+        phases?(.sorted)
         sprites.reserveCapacity(frame.sprites.count)
         // Bars are a band between the two (E-SHAPE-3): after the last world sprite, before the first screen
         // sprite. A frame without bars takes no step of this (E-SHAPE-5).
