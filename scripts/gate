@@ -1626,6 +1626,28 @@ def self_test():
              green_build[3] == ("/products/hearth-harness", ("lookup", ROOT))),
         ]
 
+        # E-DBG-4: the release step itself, with `sh` swapped for a release build that fails. -> (its notes, the
+        # commands it ran, its log).
+        def released(name):
+            run, own, seen = Noted(os.path.join(tmp, name)), globals(), []
+            real = own["sh"]
+
+            def answered(cmd, log=None, env=None, timeout=None, cwd=ROOT):
+                seen.append((" ".join(cmd), log == run.log("release"), timeout))
+                return 1, "Compiling\nSources/X.swift:3:1: error: no such module\n"
+            own["sh"] = answered
+            try:
+                step_release(run)
+            finally:
+                own["sh"] = real
+            return [n[:4] for n in run.notes], seen, run.failed
+        checks.append(
+            ("a release build that fails fails the release step with its errors, and no object is read",
+             released("release-red") == (
+                 [("release", "FAIL", "swift build -c release --target HearthHarness",
+                   ["Sources/X.swift:3:1: error: no such module"])],
+                 [("swift build -c release --target HearthHarness", True, 3600)], True)))
+
         def mk(exit_code, **kv):
             d = tempfile.mkdtemp(dir=tmp)
             m = {"head": "abc", "tree": "clean", "tier": "full", "ticket": "7"}
