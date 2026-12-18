@@ -705,11 +705,20 @@ import Testing
         #expect(step.contains("harness_script().build_path(ROOT)") && step.contains("(\"release\", release_products(debug))") && step.contains("[\"nm\", \"-j\"] + files"))
         #expect(step.contains("release_note(objects, found)") && step.contains("r.note(\"release\", status, detail, lines"))
         // What it looks for is what the lint reads and the debug build declares.
-        #expect(gate.contains("DEBUG_ONLY_SYMBOLS = (\"debug" + "Recording\", \"debug" + "Frame\", \"Debug" + "Frame\", \"capture"
-            + "NextFrame\", \"9presented4name4view\")"))
-        for row in ["a debug-only symbol in the release objects fails the step", "a scan that finds nothing in the debug objects fails the step",
-                    "a module without objects fails the step", "debug_symbols reads mangled names",
-                    "module_objects lists each library's objects, nested too, and nothing else"] {
+        let names: [String] = ["debug" + "Recording", "debug" + "Frame", "Debug" + "Frame", "capture" + "NextFrame", "init(" + "presented:"]
+        let declared: String = "DEBUG_ONLY_SYMBOLS = (" + names.map { "\"\($0)\"" }.joined(separator: ", ") + ")"
+        #expect(gate.contains(declared))
+        // Read demangled, without nm's object lines: a mangled name abbreviates words, and the object of the debug
+        // frame's source file is in both builds.
+        #expect(step.contains("symbol_names(sh([\"nm\", \"-j\"] + files)[1])") && step.contains("debug_symbols(demangled(names))"))
+        #expect(gate.contains("sh([\"swift\", \"demangle\", \"--compact\"]"))
+        let objectName: String = names[2] + ".o"
+        let rows: [String] = ["a debug-only symbol in the release objects fails the step", "a scan that finds nothing in the debug objects fails the step",
+                    "a module without objects fails the step", "debug_symbols reads demangled names",
+                    "symbol_names drops nm's object lines, which name a " + objectName + " in every build",
+                    "module_objects lists each library's objects, nested too, and nothing else",
+                    "module_objects reads swift-build's intermediates of the configuration, the module's only"]
+        for row in rows {
             #expect(gate.contains("\"E-DBG-4 \(row)\""), "\(row)")
         }
         let tested = try Repo.script("gate", ["--self-test"])

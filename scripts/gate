@@ -613,15 +613,27 @@ def step_ios(r):
 
 
 # E-DBG-4 (HE-89): what a debug build holds for a running host's frame report and capture and a release build must
-# not, as `nm` prints it: each a Swift identifier inside the mangled names, the last the labels of
-# `FrameReport.init(presented:name:view:)`. The libraries a game links, read in both builds.
-DEBUG_ONLY_SYMBOLS = ("debugRecording", "debugFrame", "DebugFrame", "captureNextFrame", "9presented4name4view")
+# not, as `swift demangle` prints the names `nm` lists: each a Swift identifier, the last
+# `FrameReport.init(presented:name:view:)`. Read demangled because a mangled name abbreviates a word it already
+# holds (`captureNextFrame` inside `FrameLoop`). The libraries a game links, read in both builds.
+DEBUG_ONLY_SYMBOLS = ("debugRecording", "debugFrame", "DebugFrame", "captureNextFrame", "init(presented:")
 RELEASE_MODULES = ("HearthEngine", "HearthHarness")
 
 
-def debug_symbols(nm_output):
-    """Those of DEBUG_ONLY_SYMBOLS that occur in `nm` output, in that order."""
-    return [s for s in DEBUG_ONLY_SYMBOLS if s in nm_output]
+def symbol_names(nm_output):
+    """The names `nm -j` lists over several objects, without the `<object>:` line it heads each object's with (an
+    object is named for its source file: `DebugFrame.o` is in every build) and without blank lines."""
+    return [l.strip() for l in nm_output.splitlines() if l.strip() and not l.strip().endswith(":")]
+
+
+def demangled(names, chunk=2000):
+    """`swift demangle --compact` of `names`, a bounded number per call."""
+    return "\n".join(sh(["swift", "demangle", "--compact"] + names[i:i + chunk])[1] for i in range(0, len(names), chunk))
+
+
+def debug_symbols(text):
+    """Those of DEBUG_ONLY_SYMBOLS that occur in demangled names, in that order."""
+    return [s for s in DEBUG_ONLY_SYMBOLS if s in text]
 
 
 def release_products(debug):
@@ -677,10 +689,11 @@ def step_release(r):
         objects[build] = module_objects(path)
         files = [f for fs in objects[build].values() for f in fs]
         # Not logged: every symbol of two modules. The log keeps what was found.
-        found[build] = debug_symbols(sh(["nm", "-j"] + files)[1]) if files else []
+        names = symbol_names(sh(["nm", "-j"] + files)[1]) if files else []
+        found[build] = debug_symbols(demangled(names)) if names else []
         with open(r.log("release"), "a", encoding="utf-8") as f:
-            f.write("nm -j over %d %s object(s) under %s: %s\n" % (len(files), build, path or "no folder",
-                                                                  ", ".join(found[build]) or "none"))
+            f.write("nm -j over %d %s object(s) under %s, %d name(s) demangled: %s\n" % (
+                len(files), build, path or "no folder", len(names), ", ".join(found[build]) or "none"))
     status, detail, lines = release_note(objects, found)
     r.note("release", status, detail, lines, time.time() - t)
 
@@ -1347,12 +1360,19 @@ def self_test():
             "failed assertion `bad'\nShader Validation Error: out of bounds\nx Metal API Validation Error: y\n")
          == (["-[MTLDebugRenderCommandEncoder setVertexBuffer:offset:atIndex:]:1 failed assertion `bad'",
               "Shader Validation Error: out of bounds", "x Metal API Validation Error: y"], {"API"})),
-        ("E-DBG-4 debug_symbols reads mangled names", debug_symbols(
-            "a.o:\n$s12HearthEngine9FrameLoopC14debugRecordingSbvg\n$s12HearthEngine10DebugFrameVMn\n")
-         == ["debugRecording", "DebugFrame"]
-         and debug_symbols("$s13HearthHarness11FrameReportV9presented4name4viewAC0A6Engine10DebugFrameV_S2StKcfC")
-         == ["DebugFrame", "9presented4name4view"]
-         and debug_symbols("$s12HearthEngine9FrameLoopC9presentedAA14PresentedFrameVSgvg\n") == [] and debug_symbols("") == []),
+        ("E-DBG-4 debug_symbols reads demangled names", debug_symbols(
+            "HearthEngine.FrameLoop.debugRecording.getter : Swift.Bool\nnominal type descriptor for HearthEngine.DebugFrame\n"
+            "HearthEngine.FrameLoop.captureNextFrame((Swift.Result<HearthEngine.PixelImage, HearthEngine.EngineError>) -> ()) -> ()\n")
+         == ["debugRecording", "DebugFrame", "captureNextFrame"]
+         and debug_symbols("HearthHarness.FrameReport.init(presented: HearthEngine.DebugFrame, name: Swift.String, "
+                           "view: Swift.String) throws(HearthHarness.HarnessError) -> HearthHarness.FrameReport")
+         == ["DebugFrame", "init(presented:"]
+         and debug_symbols("HearthEngine.FrameLoop.presented.getter : HearthEngine.PresentedFrame?\n") == []
+         and debug_symbols("") == []),
+        ("E-DBG-4 symbol_names drops nm's object lines, which name a DebugFrame.o in every build",
+         symbol_names("\n/b/HearthEngine-t.build/DebugFrame.o:\n$s12HearthEngine9FrameLoopC9presentedSgvg\n\n"
+                      "/b/FrameLoop.o:\n _main \n") == ["$s12HearthEngine9FrameLoopC9presentedSgvg", "_main"]
+         and debug_symbols("\n".join(symbol_names("/b/DebugFrame.o:\n/b/debugFrame.o:\n"))) == []),
         ("E-DBG-4 a release build that holds none of the symbols, read where the debug build holds them all, is ok",
          release_note({b: {m: ["x.o"] for m in RELEASE_MODULES} for b in ("debug", "release")},
                       {"debug": list(DEBUG_ONLY_SYMBOLS), "release": []})
@@ -1364,7 +1384,7 @@ def self_test():
         ("E-DBG-4 a scan that finds nothing in the debug objects fails the step",
          release_note({b: {m: ["x.o"] for m in RELEASE_MODULES} for b in ("debug", "release")},
                       {"debug": list(DEBUG_ONLY_SYMBOLS[:-1]), "release": []})
-         == ("FAIL", "the scan cannot see what it looks for", ["not in the debug build's objects: 9presented4name4view"])
+         == ("FAIL", "the scan cannot see what it looks for", ["not in the debug build's objects: init(presented:"])
          and release_note({b: {m: ["x.o"] for m in RELEASE_MODULES} for b in ("debug", "release")}, {})[1]
          == "the scan cannot see what it looks for"),
         ("E-DBG-4 a module without objects fails the step",
@@ -1375,7 +1395,7 @@ def self_test():
                                          "no object of HearthEngine in the release build", "no object of HearthHarness in the release build"]),
         ("E-DBG-4 the release step is the full tier's, after ios, and builds the libraries in release",
          STEPS_FULL.index("release") == STEPS_FULL.index("ios") + 1 and "release" not in STEPS_FAST
-         and RELEASE_MODULES == ("HearthEngine", "HearthHarness") and module_objects("") == {"HearthEngine": [], "HearthHarness": []}),
+         and RELEASE_MODULES == ("HearthEngine", "HearthHarness") and module_objects("") == {"HearthEngine": [], "HearthHarness": []} and demangled([]) == ""),
     ]
     with tempfile.TemporaryDirectory() as tmp:
         products = os.path.join(tmp, "products")

@@ -91,7 +91,7 @@ One package (`Package.swift`: Swift 6 language mode and warnings as errors on ev
 `HearthEngine`, `HearthHarness` and the test target (`debugReport`), and on nothing else. What a running host's
 debug report and capture are made of sits inside `#if HEARTH_DEBUG_REPORT`, so a release build holds none of it:
 the gate's full step `release` builds HearthEngine and HearthHarness with `-c release` and reads their objects
-with `nm`, and the lint `debug-report` fails a use of those names in `Sources/` or `Tests/` outside the guard (the
+with `nm` and `swift demangle` (beside the debug build's, which must show every name it looks for), and the lint `debug-report` fails a use of those names in `Sources/` or `Tests/` outside the guard (the
 perf step builds the tests in release too). A game imports HearthHarness only in its own debug builds.
 
 | Target | Path | Owns | May import |
