@@ -24,7 +24,7 @@ what and when; they point here for the rules, so a rule is written once.
 | `scripts/land.sh` | Fast-forwards `main` to an approved branch and pushes it |
 | `scripts/loop-close.sh` | Posts the review, lands, and ships a ticket or leaves it waiting for the owner; a failed ticket write that left the ticket in its end state counts as done |
 | `scripts/references.py` | Reference images to the owner's review gallery and back: what to upload, the rows to write, and the decision step that turns the owner's approval into an approval record. It never talks to the gallery itself |
-| `scripts/loop-doctor` | The loop's preflight: no other live loop in this checkout, toolchain, close path, GitHub, board consistency, the implementer's allow rules, and no process an earlier gate run left in this checkout (`orphans`, HE-157: it names them and stops nothing). Also takes and releases the loop lock (`--lock`, `--unlock`; *Run state*) |
+| `scripts/loop-doctor` | The loop's preflight: no other live loop in this checkout, toolchain, close path, GitHub, board consistency, the implementer's allow rules, and no process an earlier gate run left in this checkout (`orphans`, HE-157: it names them, passes and stops nothing, since the next gate run stops them; a live gate run's marked processes are left to it). Also takes and releases the loop lock (`--lock`, `--unlock`; *Run state*) |
 | `scripts/retro/extract.py` | Turns a milestone's logs and transcripts into `docs/retros/<M>.metrics.json` |
 | `/ticket:auto <M>` | The loop over one milestone |
 | `/ticket:followups <M>` | Files what the loop noticed and did not do |
