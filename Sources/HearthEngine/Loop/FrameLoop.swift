@@ -580,9 +580,7 @@ public final class FrameLoop {
             let shown = PresentedFrame(time: clock.time, camera: frame.camera, picking: submitter.picking)
             presented = shown
             #if HEARTH_DEBUG_REPORT
-            debugFrame = submitter.recorded.map {
-                DebugFrame(time: clock.time, frame: $0.frame, target: $0.target, drawList: $0.drawList)
-            }
+            debugFrame = submitter.recorded.map { DebugFrame(time: clock.time, recorded: $0) }
             #endif
             submittedIn[id] = gate.activation
             awaitingPresentation[id] = clock.time

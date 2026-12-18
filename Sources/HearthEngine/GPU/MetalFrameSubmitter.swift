@@ -31,14 +31,17 @@ final class MetalFrameSubmitter: FrameSubmitter {
     /// The plans it built with a trace, in every build (E-RPT-13): what the PERF probe reads, so that "no plan
     /// records while recording is off" is measured from the plans, not from the switch.
     private(set) var recordedPlans = 0
-
-    #if HEARTH_DEBUG_REPORT
-    /// Whether frames are planned recording (HE-89); turned off, `recorded` is nil.
+    /// Whether frames are planned recording (HE-89); turned off, `recorded` is nil. In every build, so that a plan
+    /// reads one switch; only a debug build's loop turns it on (`FrameLoop.debugRecording`).
     var recording = false {
         didSet {
+            #if HEARTH_DEBUG_REPORT
             if !recording { recorded = nil }
+            #endif
         }
     }
+
+    #if HEARTH_DEBUG_REPORT
     /// The frame last submitted while recording, with the draw list of its plan.
     private(set) var recorded: RecordedFrame?
     /// Captures armed for the next frame submitted (E-DBG-5).
@@ -133,11 +136,7 @@ final class MetalFrameSubmitter: FrameSubmitter {
         let slot = try reusesSlotsInFlight ? next % ring.count : slots.free()
         let target = RenderTarget(width: texture.width, height: texture.height, format: MetalFrameSubmitter.drawableFormat)
         let table = textures.pin()
-        #if HEARTH_DEBUG_REPORT
         let records = recording
-        #else
-        let records = false
-        #endif
         let plan = try FramePlan(
             frame: frame, target: target, options: options, maxTextureSide: maxTextureSide, table: table,
             sortCache: sortCache, recording: records)

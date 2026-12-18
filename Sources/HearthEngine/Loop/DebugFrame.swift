@@ -12,6 +12,14 @@ public struct DebugFrame: Sendable, Hashable {
     package let target: RenderTarget
     /// The plan's own recording read beside the description (`DrawList(plan:frame:)`).
     package let drawList: DrawList
+
+    /// The frame the submitter kept, at the engine time the loop built it for.
+    init(time: EngineTime, recorded: RecordedFrame) {
+        self.time = time
+        frame = recorded.frame
+        target = recorded.target
+        drawList = recorded.drawList
+    }
 }
 
 /// What the submitter kept of the frame it last submitted while recording: a `DebugFrame` without its time, which

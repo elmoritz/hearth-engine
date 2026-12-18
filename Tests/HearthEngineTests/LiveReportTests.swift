@@ -397,6 +397,12 @@ final class LiveRig {
 
     @Test(.requiresGPU) func `E-DBG-5 a capture already encoded is delivered when recording is turned off`() async throws {
         let rig = try await LiveRig()
+        // Not yet taken by a frame, the real submitter fails it when recording is turned off.
+        rig.loop.debugRecording = true
+        let cancelled = Captures()
+        rig.loop.captureNextFrame { cancelled.take($0) }
+        rig.loop.debugRecording = false
+        #expect(cancelled.failures == [.gpuFailure("capture: debugRecording was turned off")])
         rig.loop.debugRecording = true
         let captures = Captures()
         rig.loop.captureNextFrame { captures.take($0) }
@@ -490,6 +496,11 @@ final class LiveRig {
         rig.loop.debugRecording = false
         #expect(rig.layer.framebufferOnly)
         #expect(LayerConfiguration(snapshotOf: rig.layer) == .engine)
+        // The surface reads and writes the layer's own flag.
+        let surface = MetalLayerSurface(layer: rig.layer, device: try LoopGPUTests.device())
+        #expect(surface.framebufferOnly)
+        surface.framebufferOnly = false
+        #expect(!rig.layer.framebufferOnly && !surface.framebufferOnly)
         // The fake layer is told the same.
         let fake = LoopRig()
         fake.loop.debugRecording = true
