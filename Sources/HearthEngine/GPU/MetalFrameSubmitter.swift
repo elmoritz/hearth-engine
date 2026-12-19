@@ -181,8 +181,9 @@ final class MetalFrameSubmitter: FrameSubmitter {
     }
 
     /// A frame's command buffer ended: a completed one's GPU times go to `onGPUTimes` first, while the loop still has
-    /// the frame in flight (HE-187), then the slot is released and `onCompletion` told.
-    private func finished(_ id: SubmissionID, _ outcome: CommandBufferOutcome, gpu: (start: Double, end: Double)) {
+    /// the frame in flight (HE-187), then the slot is released and `onCompletion` told. A failed one has no times to
+    /// hand. Internal, not private, so that a test can end a buffer with an outcome a device rarely gives.
+    func finished(_ id: SubmissionID, _ outcome: CommandBufferOutcome, gpu: (start: Double, end: Double)) {
         if outcome == .completed {
             onGPUTimes?(id, gpu.start, gpu.end)
         }

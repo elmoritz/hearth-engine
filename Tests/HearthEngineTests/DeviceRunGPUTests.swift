@@ -116,6 +116,28 @@ import Testing
         #expect(DeviceRun.gpuTime(start: reported.1, end: reported.2) != nil)
     }
 
+    @Test(.requiresGPU) func `E-BENCH-13 a real submitter hands no GPU times for a failed command buffer`() async throws {
+        let rig = try await RingGPUTests.Rig()
+        let id = try rig.submit(0, quads: 4)
+        await rig.wait(for: [id])
+        var times: [(SubmissionID, Double, Double)] = []
+        var completions: [(SubmissionID, CommandBufferOutcome)] = []
+        rig.submitter.onGPUTimes = { id, start, end in times.append((id, start, end)) }
+        rig.submitter.onCompletion = { id, outcome in completions.append((id, outcome)) }
+        // The submitter's own end of a buffer, with each failure Metal can give: the completion is told, no times.
+        let failures: [CommandBufferOutcome] = [.failed(.notPermitted), .failed(.accessRevoked), .failed(.other(code: 7))]
+        for failure in failures {
+            rig.submitter.finished(id, failure, gpu: (1, 2))
+        }
+        #expect(times.isEmpty)
+        #expect(completions.map(\.0) == [id, id, id] && completions.map(\.1) == failures)
+        #expect(rig.submitter.slots.inFlight == 0)
+        // Control: the same end, completed, hands the times first.
+        rig.submitter.finished(id, .completed, gpu: (1, 2))
+        #expect(times.count == 1 && times.first?.0 == id && times.first?.1 == 1 && times.first?.2 == 2)
+        #expect(completions.count == 4 && completions.last?.1 == .completed)
+    }
+
     // MARK: The run
 
     /// One frame a tick after the one before, its command buffer completed with `gpu` (none: completed without
