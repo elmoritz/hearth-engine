@@ -44,7 +44,9 @@ host which textures a load evicted for the budget (`EngineEvent.texturesEvicted`
 catalogue holds tiles: a flat tile scene and a terraced one, each held to a stored reference of its own. Since
 HE-89 a debug build of a running host can ask its frame loop for the frame report of the frame it presented and
 for a capture of that frame; a release build holds neither. Since HE-182 the on-screen frame path tells a hook
-each phase it passes, and the device run's report breaks the frame's CPU time down by those phases.
+each phase it passes, and the device run's report breaks the frame's CPU time down by those phases. Since HE-186
+the device run also sorts the sort pass's frames once per frame of its warm-up, in the loop, and reports that beside
+the pass.
 
 ## Invariants
 
@@ -1377,7 +1379,13 @@ Inside `HearthHarness`:
   texture bytes from `FrameLoop.textures.usage`, the footprint, `interacting` taken back, `onFinished` once.
   **The run reads no clock** (invariant 1): `DeviceRun.Stopwatch` is injected by the host and only measures; a
   reading below the one before gives no sample. `sortPass()` times `SpriteOrder.sortCost` once per playback
-  frame at 60 per second, off the frame path. `attach(to:)` sets the loop's `onPresented` and `onDisplayed`
+  frame at 60 per second (`sortFrame(_:)`), off the frame path, before any loop exists. The paced sort (HE-186,
+  E-BENCH-12): warm-up frame k of the loop, while k is below the pass's frame count, times the same sort of the
+  pass's frame k once, on the loop's thread before the loop plans its own frame (`RunMeasurements.pacedSort`; a
+  refused sort or a reading below the one before gives no sample); nothing else of the warm-up reads the stopwatch
+  and no measured frame sorts. The report writes it beside the pass's samples of the same frames (`sort.paced`,
+  no check, version 3), so a counted run says whether the sort costs more in the loop for its code or for the
+  state of the thread. `attach(to:)` sets the loop's `onPresented` and `onDisplayed`
   (`stop()` clears both) and the host's flag
   `interacting` for the run: `ContentMotion` has no case for content that always moves, so that is how D3's
   policy is told to run at 60 without a touch (the run's `motion` is `.still`); the missing case is a
@@ -1394,7 +1402,9 @@ Inside `HearthHarness`:
   `DeviceIdentity` is `hw.machine`, the GPU's name and the system's version; `isFloor` is true for `iPad12,1` and
   `iPad12,2` only, and `evidence` only for a finished run on the floor, so a report from a Mac, the Simulator or
   another iPad is never the measurement. The Mac's profile of the same phases on the pinned trace is E-BENCH-10's
-  PERF probe (`frame.peak_trace_cpu_p50`, `_p99`; the phases printed for the log). **Not built:** GPU time per frame (the loop hands out
+  PERF probe (`frame.peak_trace_cpu_p50`, `_p99`; the phases printed for the log); the sort of D-WAVE-2's frames
+  four ways, from the sort pass's to the frame path's, is E-BENCH-12's (`bench.sort_isolated_p50`, `_p99`,
+  `bench.sort_in_loop_p50`, `_p99`; on the Mac the two are within 5% of each other). **Not built:** GPU time per frame (the loop hands out
   no command-buffer times; #13), a reader of the report in the package (`scripts/device-run` reads one only to
   print its device, `evidence` and checks), any scene but a mover trace, and a run on the Mac.
 - **`Footprint`**: the process's `phys_footprint` (`current()`), and `reading()`, a `FootprintReading` of it with
@@ -1725,7 +1735,7 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   `Stopwatch`, `playback`, `measurements`, `onFinished`, `loop`, `sortPass()`, `attach(to:)`,
   `layoutChanged(size:scale:)`, `stop()`, `report(name:device:)`), `PeakWavePlayback` with `Position` and
   `PlaybackView`, `MoverLooks` and `MoverSheet`, `SampleSummary`, `BudgetCheck`, `DeviceBudgets`,
-  `RunMeasurements` (since HE-182 `cpuPhases`, since HE-183 `glassFrames`) with `CPUPhase` and `CPUBreakdown`
+  `RunMeasurements` (since HE-182 `cpuPhases`, since HE-183 `glassFrames`, since HE-186 `pacedSort`) with `CPUPhase` and `CPUBreakdown`
   (HE-182), `GlassFrame` and `LateFrames` with `Cause` and `Late` (HE-183), `DeviceRunReport`
   with `Scene` (and since HE-158 `consoleLines`, `consoleBegin`, `consoleTag`, `consoleEnd`; since HE-176
   `carrierMessage`), `DeviceIdentity`, `DeviceRunFault`.
@@ -1864,7 +1874,7 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
 - **Device measurements** (HE-133): another scene on the device is another `FrameSource` that records into
   `RunMeasurements`, or `DeviceRun` over another playback; a new measure is a field there, a check in
   `DeviceBudgets.checks(for:)` and a key of the report, which is then a new `DeviceRunReport.version`; a key no
-  check reads (`cpuPhases`, HE-182; `lateFrames`, HE-183) leaves the version, and the schema names the ticket a
+  check reads (`cpuPhases`, HE-182; `lateFrames`, HE-183; `sort.paced`, HE-186) leaves the version, and the schema names the ticket a
   report without it predates. A finer cause of a late frame is a field of `GlassFrame` and a `LateFrames.Cause`. The shell
   stays a shell: what a test can hold belongs in `HearthHarness/Device`.
 - **Scenes**: a new subsystem adds a `HarnessScene` to `catalogue()` and its parts to `postcard`, or to `overlay`

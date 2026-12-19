@@ -116,7 +116,10 @@ public struct DeviceRunReport: Sendable, Hashable {
                 "targetIntervalMs": .double(DeviceBudgets.targetInterval),
                 "tickIntervalMs": summary(measurements.intervals),
             ]),
-            "sort": .object(["pairTestsMax": .int(measurements.sortPairTests), "timeMs": summary(measurements.sort)]),
+            "sort": .object([
+                "paced": Self.paced(measurements), "pairTestsMax": .int(measurements.sortPairTests),
+                "timeMs": summary(measurements.sort),
+            ]),
             "memory": .object([
                 "footprintBytes": measurements.footprintBytes.map { .number(String($0)) } ?? .null,
                 "textureBytes": measurements.textureBytes.map { .int($0) } ?? .null,
@@ -139,6 +142,20 @@ public struct DeviceRunReport: Sendable, Hashable {
             "count": .int(summary.count), "max": .double(summary.maximum), "p50": .double(summary.p50),
             "p99": .double(summary.p99),
         ])
+    }
+
+    /// The paced sort and the sort pass on the same frames (HE-186): the summary of `pacedSort` and of the pass's
+    /// first samples, as many as there are paced ones; `nil` without a paced sample.
+    static func pacedSummaries(_ run: RunMeasurements) -> (paced: SampleSummary?, pass: SampleSummary?)? {
+        guard !run.pacedSort.isEmpty else { return nil }
+        return (SampleSummary(run.pacedSort), SampleSummary(Array(run.sort.prefix(run.pacedSort.count))))
+    }
+
+    /// `sort.paced` (HE-186, E-BENCH-12): `null` without a paced sample; else `timeMs`, the paced samples' summary,
+    /// and `passTimeMs`, the sort pass's on the same frames, each a summary or `null`.
+    static func paced(_ run: RunMeasurements) -> SceneJSON {
+        guard case let (paced, pass)? = pacedSummaries(run) else { return .null }
+        return .object(["passTimeMs": json(pass), "timeMs": json(paced)])
     }
 
     /// `display.cpuPhases` (HE-182): `null` without a breakdown; else `frames`, `ms` (a summary per phase, by its
@@ -246,6 +263,14 @@ public struct DeviceRunReport: Sendable, Hashable {
                     + "\(late.count(.unattributed))); lag above the "
                     + "median p99 \(text(late.lag.p99)), max \(text(late.lag.maximum)) ms; CPU of the late p50 "
                     + "\(text(late.cpu?.p50)), p99 \(text(late.cpu?.p99)) ms")
+        }
+        // The paced sort beside the sort pass on the same frames, when the run has one (HE-186).
+        if case let (paced, pass)? = Self.pacedSummaries(measurements) {
+            func text(_ value: Double?) -> String { value.map { Self.text($0) } ?? "-" }
+            lines.append(
+                "sort paced in the warm-up, \(measurements.pacedSort.count) frames: p50 \(text(paced?.p50)), p99 "
+                    + "\(text(paced?.p99)), max \(text(paced?.maximum)) ms; the sort pass on them: p50 "
+                    + "\(text(pass?.p50)), p99 \(text(pass?.p99)), max \(text(pass?.maximum)) ms")
         }
         return lines
     }

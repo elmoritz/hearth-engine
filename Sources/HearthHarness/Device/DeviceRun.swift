@@ -63,6 +63,8 @@ public final class DeviceRun: FrameSource {
     private var awaited: [Awaited] = []
     /// Measured frames the display reported never presented since the frame last on the glass.
     private var dropsSinceGlass = 0
+    /// Warm-up frames described so far: the next one's paced sort sorts `sortFrame(warmupFrames)` (HE-186).
+    private var warmupFrames = 0
 
     /// A measured frame until the display reports it: its engine time, its target interval to the frame before
     /// and, once presented, its CPU sample.
@@ -92,9 +94,10 @@ public final class DeviceRun: FrameSource {
     public var motion: ContentMotion { .still }
 
     /// The playback's frame at the time since the run's first frame, fitted to the view the host laid out.
-    /// After the warm-up each frame is counted, its interval to the frame before recorded and the stopwatch
-    /// started; a measured frame that was never presented before the next one was refused. The first frame at
-    /// or past warm-up plus duration ends the run and is not measured.
+    /// A warm-up frame times the sort pass's frame of its place once (`pace`, HE-186). After the warm-up each frame
+    /// is counted, its interval to the frame before recorded and the stopwatch started; a measured frame that was
+    /// never presented before the next one was refused. The first frame at or past warm-up plus duration ends the
+    /// run and is not measured.
     public func frame(for context: FrameContext) -> FrameDescription {
         let now = context.time.seconds
         let start = first ?? now
@@ -126,9 +129,36 @@ public final class DeviceRun: FrameSource {
             marks.removeAll(keepingCapacity: true)
             marksInOrder = true
             described = stopwatch()
+        } else {
+            pace()
         }
         previous = now
         return frame
+    }
+
+    /// The paced sort (HE-186, E-BENCH-12): warm-up frame k, below `sortFrames`, times `SpriteOrder.sortCost` of
+    /// `sortFrame(k)` between two stopwatch readings, on the loop's thread and right before the loop plans its own
+    /// frame, and keeps the milliseconds in `measurements.pacedSort`: the sort pass's frames sorted in the loop's
+    /// rhythm. A reading below the one before gives no sample, and a frame the sort refuses none (the loop's frame is
+    /// still handed back; the sort pass refuses such a playback before any loop exists). Nothing else of the warm-up
+    /// reads the stopwatch, and no measured frame sorts: the measured window holds no work of the run's.
+    private func pace() {
+        let index = warmupFrames
+        warmupFrames += 1
+        guard index < configuration.sortFrames else { return }
+        let frame = sortFrame(index)
+        let start = stopwatch()
+        guard (try? SpriteOrder.sortCost(of: frame)) != nil else { return }
+        let end = stopwatch()
+        if end >= start {
+            measurements.pacedSort.append(Double(end - start) / 1_000_000)
+        }
+    }
+
+    /// The frame the sort pass sorts at `index`: the playback's at `index` frames of `DeviceBudgets.framesPerSecond`.
+    /// The paced sort takes its frames here too, so the two sort the same frames.
+    func sortFrame(_ index: Int) -> FrameDescription {
+        playback.frame(at: Double(index) / DeviceBudgets.framesPerSecond)
     }
 
     /// The loop handed a frame to the display: the CPU time of a measured frame ends here, and with every phase
@@ -240,7 +270,7 @@ public final class DeviceRun: FrameSource {
         var samples = [Double]()
         var pairTests = 0
         for index in 0..<Swift.max(configuration.sortFrames, 0) {
-            let frame = playback.frame(at: Double(index) / DeviceBudgets.framesPerSecond)
+            let frame = sortFrame(index)
             let start = stopwatch()
             let cost: SortCost
             do {

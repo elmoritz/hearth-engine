@@ -41,7 +41,7 @@ milliseconds.
 | `device` | object | `model` (the model identifier, `hw.machine`), `gpu` (the Metal device's name), `system` (the system's version as it words it), `floor` (the model is `iPad12,1` or `iPad12,2`, the iPad (9th gen) of D2) |
 | `scene` | object | `name`, `frames` (frames of the trace), `ticksPerSecond`, `fullestSortables` (the most movers one frame holds) |
 | `display` | object | The run on the display. `finished` (it reached its duration), `frames` (frames described after the warm-up), `framesRefused`, `framesUnderRate` (frames presented while the loop's content rate preferred under 60), `presentsDropped` (frames built after the warm-up that the display reported never presented), `targetIntervalMs` (1000 / 60), `presentedIntervalMs`, `tickIntervalMs` and `cpuMs`: a summary or `null`; `cpuPhases`: the CPU samples broken down by phase (HE-182), or `null`; `lateFrames`: the presented intervals over 1.5x target, each attributed (HE-183), or `null` |
-| `sort` | object | The sort pass. `timeMs`: a summary or `null`; `pairTestsMax`: the most box pairs one frame's sort tested |
+| `sort` | object | The sort pass. `timeMs`: a summary or `null`; `pairTestsMax`: the most box pairs one frame's sort tested; `paced`: the same frames sorted once per frame of the warm-up, in the loop (HE-186), or `null` |
 | `memory` | object | `textureBytes` (resident bytes of the loop's texture library at the end, or `null`), `footprintBytes` (`phys_footprint` at the end, or `null`) |
 | `checks` | array | One per budget, in a fixed order: `id` (the device row), `measure`, `value` (or `null`), `limit` (the most the value may be), `unit`, `source` (the catalogue row or decision the limit is quoted from), `verdict` |
 
@@ -89,6 +89,16 @@ included, to its target), `cause`, `cpuMs`, `lagMs` (less the median), `presente
 `tickMs` (its target interval), a value the run does not have `null`. The counts are whole; the list is a sample
 that keeps the report one short line when carried. `lateFrames` is `null` without a presented interval. It changes
 no check, so the version stays 3: a version 3 report without the key is from a runner before HE-183.
+
+`sort.paced` (HE-186, E-BENCH-12) is the sort pass's sort in the loop's rhythm. The sort pass sorts frame k of the
+playback (at k / 60 s) for k from 0, back to back, before any loop exists. In the warm-up, the k-th frame the loop asks
+for, while k is below the pass's frame count, also sorts the pass's frame k alone, timed on the same stopwatch, on the
+loop's thread and right before the loop plans its own frame; nothing else of the warm-up is timed, and no measured
+frame sorts. The object holds `timeMs` (a summary of those samples) and `passTimeMs` (a summary of the sort pass's
+first samples, as many as there are paced ones: the same frames sorted back to back, or `null` without a pass). The
+two side by side say whether the sort costs more in the loop than on its own for its code or for the state of the
+thread that runs it. `paced` is `null` without a paced sample (no warm-up, a pass of no frames). It changes no check,
+so the version stays 3: a version 3 report without the key is from a runner before HE-186.
 
 A `verdict` is `within` (the value is at most the limit), `over`, or `notMeasured` (no value; never read as
 within). The checks:

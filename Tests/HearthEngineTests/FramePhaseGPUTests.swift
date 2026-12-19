@@ -8,7 +8,7 @@ import Testing
 @testable import HearthHarness
 
 /// E-BENCH-10 (HE-182): the points the real on-screen frame path passes, and the Mac's profile of its phases on the
-/// pinned trace.
+/// pinned trace; E-BENCH-12 (HE-186): the sort of D-WAVE-2's frames on its own and in the frame path, per frame.
 @MainActor
 @Suite struct FramePhaseGPUTests {
     /// What a hook was told, in order.

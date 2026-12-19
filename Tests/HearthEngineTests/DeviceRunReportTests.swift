@@ -67,7 +67,10 @@ import Testing
                 "targetIntervalMs": .number("16.666666666666668"),
                 "tickIntervalMs": Self.summary(count: 4, max: "17", p50: "16.5", p99: "17"),
             ]),
-            "sort": .object(["pairTestsMax": .int(321), "timeMs": Self.summary(count: 2, max: "0.5", p50: "0.25", p99: "0.5")]),
+            // A run without a paced sort (HE-186): the key is there and null.
+            "sort": .object([
+                "paced": .null, "pairTestsMax": .int(321), "timeMs": Self.summary(count: 2, max: "0.5", p50: "0.25", p99: "0.5"),
+            ]),
             "memory": .object(["footprintBytes": .number("50000000"), "textureBytes": .int(245_760)]),
             "checks": .array([
                 Self.check("D-WAVE-1", "presented interval deviation from target, p99", .double(17.25 - target), limit: "1", unit: "ms", source: "D-PACE-1", "within"),

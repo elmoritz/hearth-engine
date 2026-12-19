@@ -271,6 +271,12 @@ public struct RunMeasurements: Sendable, Hashable {
     public var sort: [Double] = []
     /// The most pair tests the sort made for one frame.
     public var sortPairTests = 0
+    /// Milliseconds of the same sort alone, timed once per frame of the warm-up on the frame loop's thread (HE-186,
+    /// E-BENCH-12): warm-up frame k, below `sortFrames`, sorts the sort pass's frame k (`DeviceRun.sortFrame`) right
+    /// before the loop plans its own frame, in order, so beside the first entries of `sort` these are the same
+    /// frames sorted back to back and paced. A frame whose stopwatch ran backwards or whose sort was refused gives
+    /// no entry.
+    public var pacedSort: [Double] = []
     /// Bytes of the loop's resident textures at the end, `nil` when nobody asked the library.
     public var textureBytes: Int?
     /// The process's `phys_footprint` at the end, `nil` when the kernel refused.
