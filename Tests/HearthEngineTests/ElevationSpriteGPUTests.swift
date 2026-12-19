@@ -309,37 +309,169 @@ import Testing
         }
     }
 
+    /// The id map of `placed` against the scan: per sure pixel inside a sprite's rectangle, whether the sprite owns
+    /// it exactly where the scan shows it.
+    static func ownership(
+        _ renderer: OffscreenRenderer, _ projection: GridProjection, _ placed: [Placed], options: RenderOptions = RenderOptions()
+    ) throws -> (wrong: Int, hidden: Int, shown: Int, renderPasses: Int) {
+        let scan = Self.scan(projection, placed)
+        let capture = try renderer.capture(Self.frame(projection, placed), target: Self.target, options: options)
+        let ids = IDMapGPUTests.ids(capture.idImage)
+        var hidden = 0, shown = 0, wrong = 0
+        for y in 0..<Self.target.height {
+            for x in 0..<Self.target.width {
+                let centre = scan.world(Double(x) + 0.5, Double(y) + 0.5)
+                let here = scan.key(centre)
+                guard Terrace.ring.allSatisfy({ scan.key(scan.world(Double(x) + 0.5 + $0.x, Double(y) + 0.5 + $0.y)) == here }) else { continue }
+                let id = ids[y * Self.target.width + x]
+                var owner: Int?
+                if id > 0, case .sprite(let index) = capture.drawList.drawables[id - 1].source { owner = index }
+                for n in placed.indices where scan.inside(n, centre) {
+                    if here.sprite == n {
+                        shown += 1
+                        if owner != n { wrong += 1 }
+                    } else {
+                        hidden += 1
+                        if owner == n { wrong += 1 }
+                    }
+                }
+            }
+        }
+        return (wrong, hidden, shown, capture.counters.renderPasses)
+    }
+
     @Test(.requiresGPU) func `E-ELEV-5 the id map gives a hidden sprite no pixel`() async throws {
         for (restrictions, passes) in bothPassLayouts {
             let renderer = try await HarnessGPU.makeCapturingRenderer(restrictions: restrictions)
             for kind in CorpusProjection.allCases {
                 let projection = try ElevationGPUTests.stepProjection(kind, ElevationGPUTests.stepCases[3])
                 for placed in [Self.behind(projection), Self.onTop(projection)] {
+                    let owned = try Self.ownership(renderer, projection, placed)
+                    #expect(owned.renderPasses == passes)
+                    #expect(owned.wrong == 0 && owned.hidden > 100 && owned.shown > 100, "\(kind) in \(passes): \(owned)")
+                }
+            }
+        }
+    }
+
+    // MARK: Textured art and a range of several batches
+
+    /// The name of sprite `n`'s page: one opaque colour, `color(n)`.
+    static func page(_ n: Int) -> TextureID {
+        TextureID("elev5-\(n)")
+    }
+
+    /// Installs the six sprites' pages on `renderer`.
+    static func installPages(on renderer: OffscreenRenderer) throws {
+        for n in 0..<6 {
+            try renderer.setTexture(page(n), image: try TextureFixtures.image(width: 4, height: 4) { _, _ in color(n) })
+        }
+    }
+
+    /// One renderer per pass layout with the pages installed, and the passes a frame takes on it.
+    static func texturedRenderers() async throws -> [(renderer: OffscreenRenderer, passes: Int)] {
+        let renderers = try await ElevationLayerGPUTests.renderers()
+        for on in renderers {
+            try installPages(on: on.renderer)
+        }
+        return renderers
+    }
+
+    /// The same sprites with their art on their pages instead of a colour: what the scan sees is unchanged.
+    static func textured(_ placed: [Placed]) throws -> [Placed] {
+        try placed.map { one in
+            var sprite = one.sprite
+            let n = try #require(sprite.order?.id)
+            sprite.stack = [.layer(SpriteLayer(fill: .texture(page(n))))]
+            return Placed(sprite: sprite, model: one.model, color: one.color)
+        }
+    }
+
+    /// Every sprite in a batch of its own: one page per batch, or one instance per draw.
+    static var split: [RenderOptions] {
+        var pages = RenderOptions()
+        pages.controls.batchTextures = 1
+        var instances = RenderOptions()
+        instances.controls.instancesPerDraw = 1
+        return [pages, instances]
+    }
+
+    @Test(.requiresGPU) func `E-ELEV-5 textured sprites behind a step are covered where the scan says`() async throws {
+        let renderers = try await Self.texturedRenderers()
+        for kind in CorpusProjection.allCases {
+            for p in Self.places {
+                let projection = try ElevationGPUTests.stepProjection(kind, ElevationGPUTests.stepCases[p])
+                for placed in [try Self.textured(Self.behind(projection)), try Self.textured(Self.onTop(projection))] {
                     let scan = Self.scan(projection, placed)
-                    let capture = try renderer.capture(Self.frame(projection, placed), target: Self.target)
-                    #expect(capture.counters.renderPasses == passes)
-                    let ids = IDMapGPUTests.ids(capture.idImage)
-                    var hidden = 0, shown = 0, wrong = 0
-                    for y in 0..<Self.target.height {
-                        for x in 0..<Self.target.width {
-                            let centre = scan.world(Double(x) + 0.5, Double(y) + 0.5)
-                            let here = scan.key(centre)
-                            guard Terrace.ring.allSatisfy({ scan.key(scan.world(Double(x) + 0.5 + $0.x, Double(y) + 0.5 + $0.y)) == here }) else { continue }
-                            let id = ids[y * Self.target.width + x]
-                            var owner: Int?
-                            if id > 0, case .sprite(let index) = capture.drawList.drawables[id - 1].source { owner = index }
-                            for n in placed.indices where scan.inside(n, centre) {
-                                if here.sprite == n {
-                                    shown += 1
-                                    if owner != n { wrong += 1 }
-                                } else {
-                                    hidden += 1
-                                    if owner == n { wrong += 1 }
-                                }
-                            }
+                    let frame = Self.frame(projection, placed)
+                    // The sprite range binds the textured stage: its pages are one batch.
+                    let plan = try renderers[0].renderer.plan(frame, target: Self.target)
+                    let ranged = plan.batches.filter(\.fragmentDepth)
+                    #expect(ranged.count == 1 && ranged.allSatisfy { $0.stage == .textured && $0.textures.count == 3 }, "\(kind) \(p): \(ranged)")
+                    var images = [PixelImage]()
+                    for on in renderers {
+                        let image = try ElevationLayerGPUTests.render(frame, on)
+                        images.append(image)
+                        let result = try Self.judge(image, scan)
+                        #expect(result.wrong == 0 && result.strayed == 0, "\(kind) \(p) in \(on.passes): \(result)")
+                        // Frame one's boxed and boxless sprites behind a step, and frame two's box behind one, are cut.
+                        for n in (placed[0].color == Self.color(0) ? [0, 1, 2] : [0]) {
+                            #expect(result.hidden[n] > 20 && result.shown[n] > 20, "\(kind) \(p) sprite \(n): \(result.shown[n]) shown, \(result.hidden[n]) hidden")
                         }
                     }
-                    #expect(wrong == 0 && hidden > 100 && shown > 100, "\(kind) in \(passes): \(wrong) wrong, \(hidden) hidden, \(shown) shown")
+                    #expect(images[0].bytes == images[1].bytes, "\(kind) \(p)")
+                }
+            }
+        }
+    }
+
+    @Test(.requiresGPU) func `E-ELEV-5 the id map gives a hidden textured sprite no pixel`() async throws {
+        for (restrictions, passes) in bothPassLayouts {
+            let renderer = try await HarnessGPU.makeCapturingRenderer(restrictions: restrictions)
+            try Self.installPages(on: renderer)
+            for kind in CorpusProjection.allCases {
+                let projection = try ElevationGPUTests.stepProjection(kind, ElevationGPUTests.stepCases[3])
+                for placed in [try Self.textured(Self.behind(projection)), try Self.textured(Self.onTop(projection))] {
+                    // In one batch, and each sprite in a batch of its own.
+                    for options in [RenderOptions()] + Self.split {
+                        let owned = try Self.ownership(renderer, projection, placed, options: options)
+                        #expect(owned.renderPasses == passes)
+                        #expect(owned.wrong == 0 && owned.hidden > 100 && owned.shown > 100, "\(kind) in \(passes): \(owned)")
+                    }
+                }
+            }
+        }
+    }
+
+    @Test(.requiresGPU) func `E-ELEV-5 a sprite range of several batches reads each batch's own forms`() async throws {
+        let renderers = try await Self.texturedRenderers()
+        for kind in CorpusProjection.allCases {
+            for p in Self.places {
+                let projection = try ElevationGPUTests.stepProjection(kind, ElevationGPUTests.stepCases[p])
+                // Coloured sprites split by instances; textured ones by pages and by instances.
+                let coloured = Self.behind(projection), art = try Self.textured(coloured)
+                for (placed, options) in [(coloured, Self.split[1]), (art, Self.split[0]), (art, Self.split[1])] {
+                    let scan = Self.scan(projection, placed)
+                    let frame = Self.frame(projection, placed)
+                    do {
+                        // Three sprites behind a step, three batches: the second and third start past the range's first draw.
+                        let plan = try renderers[0].renderer.plan(frame, target: Self.target, options: options)
+                        let ranged = plan.batches.filter(\.fragmentDepth)
+                        #expect(ranged.count == 3 && ranged.first?.draws.lowerBound == plan.spriteDepthStart, "\(kind) \(p): \(plan.batches)")
+                        var images = [PixelImage]()
+                        for on in renderers {
+                            let image = try ElevationLayerGPUTests.render(frame, on, options: options)
+                            images.append(image)
+                            let result = try Self.judge(image, scan)
+                            #expect(result.wrong == 0 && result.strayed == 0, "\(kind) \(p) in \(on.passes): \(result)")
+                            for n in [1, 2] {
+                                #expect(result.hidden[n] > 20 && result.shown[n] > 20, "\(kind) \(p) sprite \(n): \(result.shown[n]) shown, \(result.hidden[n]) hidden")
+                            }
+                        }
+                        // The split frame is the one-batch frame's bytes.
+                        let whole = try ElevationLayerGPUTests.render(frame, renderers[0])
+                        #expect(images[0].bytes == images[1].bytes && images[0].bytes == whole.bytes, "\(kind) \(p)")
+                    }
                 }
             }
         }
@@ -385,6 +517,61 @@ import Testing
             let plan = try FramePlan(frame: mixed, target: Self.target, options: RenderOptions(), table: .empty)
             let start = try #require(plan.spriteDepthStart)
             #expect(plan.spriteDepths.filter { $0 == .nearest }.count == 2 && plan.spriteDepths.count == plan.draws.count - start)
+        }
+    }
+
+    /// `count` squares of `side` pixels, apart, whose every pixel centre the scan finds on a cliff face and outside
+    /// every sprite of the scan.
+    static func cliffSquares(_ scan: Scan, count: Int, side: Int) -> [(x: Int, y: Int)] {
+        var found = [(x: Int, y: Int)]()
+        for y in stride(from: 0, to: Self.target.height - side, by: 2) {
+            for x in stride(from: 0, to: Self.target.width - side, by: 2) where found.count < count {
+                guard found.allSatisfy({ abs($0.x - x) > side + 2 || abs($0.y - y) > side + 2 }) else { continue }
+                let onCliff = (0..<side * side).allSatisfy { cell in
+                    let world = scan.world(Double(x + cell % side) + 0.5, Double(y + cell / side) + 0.5)
+                    return scan.map.hit(at: world).surface?.top == false && !scan.placed.indices.contains { scan.inside($0, world) }
+                }
+                if onCliff { found.append((x, y)) }
+            }
+        }
+        return found
+    }
+
+    @Test(.requiresGPU) func `E-ELEV-5 a bar, a sprite without a grid point and a screen sprite in a sprite range stay drawn over a cliff`() async throws {
+        let renderers = try await ElevationLayerGPUTests.renderers()
+        let side = 4
+        for kind in CorpusProjection.allCases {
+            let projection = try ElevationGPUTests.stepProjection(kind, ElevationGPUTests.stepCases[0])
+            // A sprite on the grid behind a step opens the range; the three after it are in it.
+            let grid = [Self.card(0, GridPoint(i: 1.5, j: 0.5), on: projection)]
+            let squares = Self.cliffSquares(Self.scan(projection, grid), count: 3, side: side)
+            try #require(squares.count == 3, "\(kind): \(squares)")
+            func rect(_ n: Int) -> PixelRect {
+                PixelRect(x: Float(squares[n].x), y: Float(squares[n].y), width: Float(side), height: Float(side))
+            }
+            var frame = Self.frame(projection, grid)
+            frame.sprites.append(Sprite(rect: rect(0), layers: [SpriteLayer(fill: .color(.blue))]))
+            frame.sprites.append(Sprite(rect: rect(1), layers: [SpriteLayer(fill: .color(RGBA8(200, 200, 0)))], space: .screen))
+            frame.bars = [Bar(anchor: .world(WorldPoint(x: Double(squares[2].x), y: Double(squares[2].y))), rect: PixelRect(x: 0, y: 0, width: Float(side), height: Float(side)), fraction: 0.5, fill: .green, track: .red)]
+            let plan = try FramePlan(frame: frame, target: Self.target, options: RenderOptions(), table: .empty)
+            let start = try #require(plan.spriteDepthStart)
+            // Every draw of the range but the grid sprite's is at the nearest depth: the shader's kind 0.
+            #expect(start + plan.spriteDepths.count == plan.draws.count && plan.spriteDepths.count >= 4)
+            #expect(plan.spriteDepths.filter { $0 != .nearest }.count == 1, "\(kind): \(plan.spriteDepths)")
+            for on in renderers {
+                let image = try ElevationLayerGPUTests.render(frame, on)
+                let flat = try ElevationLayerGPUTests.render(frame, on, options: ElevationLayerGPUTests.noDepth)
+                for (n, square) in squares.enumerated() {
+                    for cell in 0..<side * side {
+                        let x = square.x + cell % side, y = square.y + cell / side
+                        // Whole over the cliff: the pixels of the render with no depth at all, none the cliff's.
+                        let world = WorldPoint(x: Double(x) + 0.5, y: Double(y) + 0.5)
+                        #expect(image[x, y] == flat[x, y] && image[x, y] != ElevationGPUTests.color(of: Self.scan(projection, grid).map.hit(at: world).surface), "\(kind) \(n) at \(x), \(y) in \(on.passes)")
+                    }
+                }
+                // The grid sprite is hidden where the cliff stands in front of it, so the range is in use.
+                #expect(image.bytes != flat.bytes, "\(kind) in \(on.passes)")
+            }
         }
     }
 
