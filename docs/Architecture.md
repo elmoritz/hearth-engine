@@ -329,7 +329,11 @@ The engine imports nothing of the harness or the host view, and `HearthGrid` not
   hides another by depth. `SpriteDepth.height(at:in:)` and `z(at:in:)` are the CPU statement of the shader,
   in its order; `SpriteDepthFrame` (40 bytes, fragment buffer 5) is the per-frame part (pixel to grid, `a`,
   `b`, the rise per pixel, `zPerDepth`). A batch holds one `fragmentDepth` value, so such a frame gains one
-  batch at most, where its sprites begin (`draws.terraced32_sprites`). The draws use their own pipelines
+  batch at most, where its sprites begin (`draws.terraced32_sprites`); where the range itself splits (more
+  pages than the texture set holds, or `Controls.instancesPerDraw`), each of its batches moves fragment buffer
+  4 to the record of its own first draw (`MetalBackend.offsetSpriteDepth`). `spriteDepths` is reserved once
+  per such frame, one allocation and not one per sprite, which no allocation probe measures yet. Textured
+  art takes the textured depth stages, colour and id alike. The draws use their own pipelines
   (`PipelineKey.fragmentDepth`), so a flat frame keeps the pipelines it had and pays no late depth test.
   CPU picking (D17) does not know the ground's depth: on a raised frame it still answers a sprite the
   render and the id map hide behind a raised tile (E-PICK-1's limit; follow-up). A terraced map
