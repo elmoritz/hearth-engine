@@ -16,6 +16,9 @@ public enum ContentMotion: Sendable, Hashable, CaseIterable {
     case still
     /// Slow ambience moves: sway, smoke, grade drift.
     case ambient
+    /// The content changes on every display frame (a crowd walking): the interaction rate without a touch, and
+    /// never above 60, which stays a touch's (D3, amended by HE-152).
+    case moving
 }
 
 /// A frame-rate request in frames per second, as `CAFrameRateRange` takes it. `minimum <= preferred <= maximum`.
@@ -49,6 +52,7 @@ public struct FrameConditions: Sendable, Hashable {
     public var lowPower: Bool
     public var thermal: ThermalLevel
     /// The host allows above 60 Hz while interacting (ProMotion; on iPhone it also needs the plist key, E-PLIST-1).
+    /// Only a touch reaches it: `.moving` content without one stays at 60 or below.
     public var highRateAllowed: Bool
 
     public init(
@@ -78,6 +82,9 @@ public enum FramePolicy {
         let base: FrameRateRange
         if conditions.interacting {
             base = conditions.highRateAllowed ? highRateInteraction : interaction
+        } else if conditions.motion == .moving {
+            // Every frame changes, nobody touches: 60 at most, and it keeps running at `.critical`.
+            base = interaction
         } else if conditions.motion == .ambient && ambience {
             base = FramePolicy.ambience
         } else {

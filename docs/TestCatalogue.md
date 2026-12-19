@@ -422,7 +422,7 @@ Tested size 256x256 tiles; 4096x4096 must stay possible (E-LAYER-5, -6).
 
 | Id | Requirement | Kind | Pass |
 |---|---|---|---|
-| E-RATE-1 | Policy table: (interacting, animating, low power, thermal) → rate range or paused | P | Static → paused; ambience max 30 (preferred 20); interacting 60 (120 on ProMotion if enabled); Low Power Mode max 30; `.serious` max 30; `.critical` max 15 with ambience off |
+| E-RATE-1 | Policy table: (interacting, motion, low power, thermal, high rate allowed) → rate range or paused | P | Static → paused; ambient → 10...30, preferred 20; moving → 30...60, preferred 60, also when high rate is allowed; interacting → 30...60, preferred 60 (30...120, preferred 120 when allowed); Low Power Mode and `.serious` cap at 30; `.critical` caps at 15 with ambience off, ambient → paused, moving and interacting keep running. The test iterates `ContentMotion.allCases` |
 | E-RATE-2 | Render on demand: nothing visibly changing → zero frames | P | N ticks without change or ambience: 0 frames requested |
 | E-RATE-3 | The engine reports the fastest rate its content needs, so the host can keep overlays from forcing 60 | P | Reported rate equals the policy result |
 | E-RATE-4 | Detect the real delivered rate and pace evenly at it | P | Rate from `targetTimestamp − timestamp` under a fake link at 120, 60, 40, 30 |

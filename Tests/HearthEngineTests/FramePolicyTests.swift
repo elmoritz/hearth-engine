@@ -52,11 +52,32 @@ import Testing
         #expect(Self.rate(interacting: true, highRate: true) == .running(Self.range(30, 120, 120), ambience: true))
     }
 
+    @Test func `E-RATE-1 moving content runs at the interaction rate without a touch and never above 60`() {
+        // Content that changes every frame with nobody touching: the interaction range, with or without high rate.
+        #expect(Self.rate(motion: .moving) == .running(Self.range(30, 60, 60), ambience: true))
+        #expect(Self.rate(motion: .moving, highRate: true) == .running(Self.range(30, 60, 60), ambience: true))
+        // A touch on moving content is a touch: 60, and 120 where allowed.
+        #expect(Self.rate(interacting: true, motion: .moving) == Self.rate(interacting: true))
+        #expect(Self.rate(interacting: true, motion: .moving, highRate: true)
+            == .running(Self.range(30, 120, 120), ambience: true))
+        // Control: the ambience rate is not the moving rate.
+        #expect(Self.rate(motion: .moving) != Self.rate(motion: .ambient))
+        // Never above 60 without a touch, in any condition.
+        for condition in Self.everyCondition where condition.motion == .moving && !condition.interacting {
+            let maximum = Self.maximum(FramePolicy.rate(for: condition))
+            #expect(maximum > 0 && maximum <= 60)
+        }
+    }
+
     @Test func `E-RATE-1 Low Power Mode and serious cap the rate at 30`() {
         for (lowPower, thermal) in [(true, ThermalLevel.nominal), (false, .serious), (true, .serious)] {
             #expect(Self.rate(interacting: true, lowPower: lowPower, thermal: thermal)
                 == .running(Self.range(30, 30, 30), ambience: true))
             #expect(Self.rate(interacting: true, lowPower: lowPower, thermal: thermal, highRate: true)
+                == .running(Self.range(30, 30, 30), ambience: true))
+            #expect(Self.rate(motion: .moving, lowPower: lowPower, thermal: thermal)
+                == .running(Self.range(30, 30, 30), ambience: true))
+            #expect(Self.rate(motion: .moving, lowPower: lowPower, thermal: thermal, highRate: true)
                 == .running(Self.range(30, 30, 30), ambience: true))
             #expect(Self.rate(motion: .ambient, lowPower: lowPower, thermal: thermal)
                 == .running(Self.range(10, 30, 20), ambience: true))
@@ -69,6 +90,10 @@ import Testing
             == .running(Self.range(15, 15, 15), ambience: false))
         #expect(Self.rate(motion: .ambient, thermal: .critical) == .paused)
         #expect(Self.rate(thermal: .critical) == .paused)
+        // Moving content keeps running at critical, ambient effects off.
+        #expect(Self.rate(motion: .moving, thermal: .critical) == .running(Self.range(15, 15, 15), ambience: false))
+        #expect(Self.rate(motion: .moving, lowPower: true, thermal: .critical, highRate: true)
+            == .running(Self.range(15, 15, 15), ambience: false))
     }
 
     @Test func `E-RATE-1 nominal and fair change nothing`() {
@@ -85,7 +110,8 @@ import Testing
     }
 
     @Test func `E-RATE-1 every range is ordered with preferred inside`() {
-        #expect(Self.everyCondition.count == 64)
+        // Every case of ContentMotion is in the table: 2 x 3 x 2 x 4 x 2.
+        #expect(Self.everyCondition.count == 96)
         for condition in Self.everyCondition {
             if case .running(let range, _) = FramePolicy.rate(for: condition) {
                 #expect(range.minimum <= range.preferred && range.preferred <= range.maximum && range.minimum > 0)

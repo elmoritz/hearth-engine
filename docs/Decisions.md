@@ -45,6 +45,11 @@ devices: iPad (9th gen) as the performance and battery floor, iPhone SE (2nd gen
 **D3. Idle frame pacing (owner, 2026-11-25).** The engine may skip frames whenever the skip is not visible: render
 on demand when nothing on screen changes, and lower the rate while only slow ambience moves. Proposed policy in
 `research/performance-and-power.md` section 2; tests E-RATE-1..4.
+Amended 2026-12-19 (supervisor under the owner's grant of 2026-12-02; HE-152): content that changes on every
+display frame with nobody touching (`ContentMotion.moving`, a walking crowd) runs at the interaction range, 30 to
+60, preferred 60, and takes that range's caps: at most 30 under Low Power Mode or thermal `.serious`, at most 15
+under `.critical`, where it keeps running and ambient effects stop. Above 60 Hz stays tied to a touch. A host
+states what its content does; `interacting` means a touch is happening.
 
 **D4. Metal API level (owner, 2026-11-25: "stay up to date, but if there is no improvement, stick with Metal 3").**
 The engine uses the Metal 3-era API and Apple5 features only, behind one small internal GPU protocol. The seam

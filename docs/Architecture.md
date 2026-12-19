@@ -953,7 +953,10 @@ The engine imports nothing of the harness or the host view, and `HearthGrid` not
   callback that frame took, or `gpuFailure("capture: the frame's command buffer failed")`. A texture that is
   still framebuffer-only is not read back: its captures fail once the frame is committed, and the frame is
   presented as ever.
-- **`Loop/`**: the frame loop. Pure parts: `FramePolicy` (D3's table, E-RATE-1), `FrameClock` (time from link
+- **`Loop/`**: the frame loop. Pure parts: `FramePolicy` (D3's table, E-RATE-1: `ContentMotion.still` is paused
+  unless a frame is asked for, `.ambient` 10...30 preferred 20 and paused at `.critical`, `.moving` (HE-152) and
+  `interacting` 30...60 preferred 60, 120 only for a touch where the host allows it; Low Power Mode and `.serious`
+  cap a running range at 30, `.critical` at 15 with ambience off), `FrameClock` (time from link
   targets, absolute, `dt` clamped to 0.1 s, `discontinuity` on a jump; E-TIME-2..4), `RateEstimator` (the delivered
   rate snapped to the display's cadences, E-RATE-4), `LifecycleGate` (E-LIFE-1), `PixelSize` (drawable size from
   layout, E-LIFE-4), `HostChecks` (E-PLIST-1). `FrameLoop` ties them to four seams, each faked in the tests:
@@ -1400,9 +1403,8 @@ Inside `HearthHarness`:
   no check, version 3), so a counted run says whether the sort costs more in the loop for its code or for the
   state of the thread. `attach(to:)` sets the loop's `onPresented`, `onDisplayed`, `onCompleted` and `onPhase`
   (`stop()` clears them) and the host's flag
-  `interacting` for the run: `ContentMotion` has no case for content that always moves, so that is how D3's
-  policy is told to run at 60 without a touch (the run's `motion` is `.still`); the missing case is a
-  follow-up of HE-133, not built. `DeviceRun.start(layer:device:trace:stopwatch:configuration:loop:)` is the
+  `interacting` for the run, so D3's policy runs at 60 without a touch (the run's `motion` is `.still`; HE-152
+  gives it a case of its own). `DeviceRun.start(layer:device:trace:stopwatch:configuration:loop:)` is the
   one entry point a host calls: placeholder sheets, the 2:1 diamond, the sort pass, a `FrameLoop` on the
   layer, every sheet loaded into the loop's library, attached; what the engine refuses is
   `DeviceRunFault.engine`. `DeviceRunReport` is the result: `encoded()` is `hearth.device-run` version 3
@@ -1885,8 +1887,8 @@ with `CompletedFrame` (HE-187, for the device run).
   the description holds the resulting pose. A new kind of motion is a case of `PartMotion` and, when it draws
   differently, of `SpriteLayer.Pose`; a calm variant (E-ANIM-7) or a gust is `scaled(amplitude:)`. Tweens
   and particles (#10) reset cosmetic state on `FrameClock.discontinuity`.
-- **Frame-rate policy**: `FramePolicy.rate(for:)` is the whole table; a new input is a `FrameConditions` field.
-  Content that always moves without a touch has no row: the device run (HE-133) states `interacting` to get 60.
+- **Frame-rate policy**: `FramePolicy.rate(for:)` is the whole table; a new input is a `FrameConditions` field,
+  and a new kind of content a `ContentMotion` case (E-RATE-1 iterates `allCases`, so a case without a row fails).
 - **Device measurements** (HE-133): another scene on the device is another `FrameSource` that records into
   `RunMeasurements`, or `DeviceRun` over another playback; a new measure is a field there, a check in
   `DeviceBudgets.checks(for:)` and a key of the report, which is then a new `DeviceRunReport.version`; a key no

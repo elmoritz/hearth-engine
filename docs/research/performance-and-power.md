@@ -69,6 +69,7 @@ Shader micro-optimisation saves little for a sprite workload. Keep one render pa
   | Nothing visibly changes | 0 (paused) |
   | Slow ambience only (sway, smoke, grade drift) | preferred 20, range 10-30 |
   | Interaction (pan, zoom, tap feedback) | preferred 60, range 30-60; 120 on ProMotion optional |
+  | Content moving every frame without a touch (a crowd walking) | preferred 60, range 30-60; no 120 (D3, amended by HE-152) |
   | Low Power Mode or thermal `.serious` | at most 30 |
   | Thermal `.critical` | 10-15, ambient effects off |
 
