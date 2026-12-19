@@ -80,6 +80,10 @@ struct FramePlan {
         /// Whether the draw writes the depth its place carries (E-PASS-3): a ground top or cliff face of a frame
         /// that plans depth. Every other draw of such a frame is tested against it and writes none.
         var writesDepth = false
+        /// Whether the draw's fragments carry their own depth (E-ELEV-5): a draw of the sprite range of a frame
+        /// that plans depth and holds a sprite on the grid, whose depth form is `spriteDepths` at its place in
+        /// that range.
+        var fragmentDepth = false
     }
 
     /// Where a draw lands: its four corners in target pixels, as they are rasterised, and the uv rectangle
@@ -323,6 +327,8 @@ struct FramePlan {
         var textures: [Int]
         /// Whether the batch's draws write depth (`Draw.writesDepth`): the ground of a frame that plans depth.
         var writesDepth = false
+        /// Whether the batch's draws carry their own depth (`Draw.fragmentDepth`): a sprite range's.
+        var fragmentDepth = false
 
         /// A batch with a page uses the textured stage, where a colour draws as its colour; one without, the solid.
         var stage: PipelineKey.Stage { textures.isEmpty ? .solid : .textured }
@@ -424,6 +430,13 @@ struct FramePlan {
     /// corner depths, its ground writes them and everything after is tested against them. Nil for every other
     /// frame, whose plan is the one it always had and whose encode sets no depth state.
     private(set) var depthRange: DepthRange?
+    /// The depth forms of the draws from `spriteDepthStart` to the last (E-ELEV-5): on a frame that plans depth
+    /// and holds a world sprite with a grid point, one per draw of its sprites, bars and screen sprites, which are
+    /// then tested at the depth of their model's point and not at 0. Empty, with `spriteDepthStart` and
+    /// `spriteDepthFrame` nil, for every other frame, whose plan is the one HE-147 left it.
+    private(set) var spriteDepths: [SpriteDepth] = []
+    private(set) var spriteDepthStart: Int?
+    private(set) var spriteDepthFrame: SpriteDepthFrame?
     /// One per sprite of the frame, in draw order.
     var sprites: [SpriteSpan] = []
     /// The cycles of the box sort's relation the order broke (E-SORT-8), by band and then ids; empty for a
@@ -719,6 +732,17 @@ struct FramePlan {
         }
         phases?(.sorted)
         sprites.reserveCapacity(frame.sprites.count)
+        // On a frame that plans depth a sprite on the grid is hidden where a nearer raised tile stands in front of
+        // its model (E-ELEV-5): from the first sprite draw to the frame's last draw every draw carries a depth
+        // form, the bars and screen sprites theirs at the nearest depth, so the run is one batch. A frame without a
+        // world sprite on the grid takes no step of this and plans what HE-147 left it.
+        if let range = depthRange, let projection = frame.projection, options.controls.spriteDepth,
+            frame.sprites.contains(where: { $0.grid != nil })
+        {
+            spriteDepthStart = draws.count
+            spriteDepthFrame = SpriteDepthFrame(projection: projection, camera: frame.camera, range: range)
+            spriteDepths.reserveCapacity(capacity - draws.count)
+        }
         // Bars are a band between the two (E-SHAPE-3): after the last world sprite, before the first screen
         // sprite. A frame without bars takes no step of this (E-SHAPE-5).
         var barsPending = !frame.bars.isEmpty
@@ -728,6 +752,7 @@ struct FramePlan {
             if barsPending && sprite.space == .screen {
                 barsPending = false
                 try appendBars(frame)
+                fillSpriteDepths(.nearest)
             }
             do throws(SpriteFault) {
                 try sprite.check()
@@ -820,10 +845,27 @@ struct FramePlan {
                 }
                 try append(layer.fill, sprite.rect, style, options)
             }
+            // Every layer of a sprite has its sprite's form: its glow, its parts and its mirror included.
+            if let range = depthRange, let projection = frame.projection, spriteDepthStart != nil {
+                fillSpriteDepths(sprite.grid.map {
+                    .form(grid: $0, box: sprite.box, projection: projection, camera: frame.camera, range: range)
+                } ?? .nearest)
+            }
             sprites.append(SpriteSpan(sprite: index, draws: first..<draws.count))
         }
         if barsPending {
             try appendBars(frame)
+            fillSpriteDepths(.nearest)
+        }
+        if let start = spriteDepthStart {
+            // A range with no draw (sprites without area) is no range: the plan is the one without it.
+            if spriteDepths.isEmpty {
+                spriteDepthStart = nil
+                spriteDepthFrame = nil
+            }
+            for index in start..<draws.count {
+                draws[index].fragmentDepth = true
+            }
         }
         // The tile query reads the walk's own places and order, held as they are (E-PICK-3).
         picking.scale = frame.camera?.pixelsPerPoint ?? 1
@@ -857,9 +899,11 @@ struct FramePlan {
             if index > start {
                 let overflows = page != nil && set.count == limit
                 let state = draw.blend != draws[start].blend || draw.writesDepth != draws[start].writesDepth
+                    || draw.fragmentDepth != draws[start].fragmentDepth
                 if overflows || state || index - start == length {
                     batches.append(Batch(
-                        draws: start..<index, blend: draws[start].blend, textures: set, writesDepth: draws[start].writesDepth))
+                        draws: start..<index, blend: draws[start].blend, textures: set, writesDepth: draws[start].writesDepth,
+                        fragmentDepth: draws[start].fragmentDepth))
                     start = index
                     set.removeAll(keepingCapacity: true)
                     if case .texture(let slot, _) = draw.source {
@@ -873,16 +917,21 @@ struct FramePlan {
         }
         if start < draws.count {
             batches.append(Batch(
-                draws: start..<draws.count, blend: draws[start].blend, textures: set, writesDepth: draws[start].writesDepth))
+                draws: start..<draws.count, blend: draws[start].blend, textures: set, writesDepth: draws[start].writesDepth,
+                fragmentDepth: draws[start].fragmentDepth))
         }
         return batches
     }
 
-    /// The bytes `write(to:)` needs.
-    var instanceBytes: Int { draws.count * MemoryLayout<Instance>.stride }
+    /// Where the depth forms start in the bytes `write(to:)` writes: after the last instance, which is a multiple
+    /// of the 16 bytes a form is aligned to.
+    var spriteDepthOffset: Int { draws.count * MemoryLayout<Instance>.stride }
 
-    /// Writes every draw as an `Instance`, in draw order, each with its place in its batch's set. `memory` holds
-    /// at least `instanceBytes`; a shorter one is left as it is.
+    /// The bytes `write(to:)` needs: the instances, then the depth forms (E-ELEV-5), so one buffer holds both.
+    var instanceBytes: Int { spriteDepthOffset + spriteDepths.count * MemoryLayout<SpriteDepth>.stride }
+
+    /// Writes every draw as an `Instance`, in draw order, each with its place in its batch's set, and then the
+    /// depth forms in order. `memory` holds at least `instanceBytes`; a shorter one is left as it is.
     func write(to memory: UnsafeMutableRawBufferPointer) {
         guard memory.count >= instanceBytes else { return }
         for batch in batches {
@@ -890,6 +939,10 @@ struct FramePlan {
                 memory.storeBytes(
                     of: instance(index, in: batch), toByteOffset: index * MemoryLayout<Instance>.stride, as: Instance.self)
             }
+        }
+        for (index, form) in spriteDepths.enumerated() {
+            memory.storeBytes(
+                of: form, toByteOffset: spriteDepthOffset + index * MemoryLayout<SpriteDepth>.stride, as: SpriteDepth.self)
         }
     }
 
@@ -1072,6 +1125,14 @@ struct FramePlan {
         }
         guard place < layerTiles.count else { return .invalidTile(index: place - layerTiles.count, fault) }
         return .invalidLayerTile(layer: FramePlan.layer(of: place, in: layerEnds), at: layerTiles[place].at, fault)
+    }
+
+    /// Gives every draw appended since the last form `form`, in a plan with a sprite range; nothing in another.
+    private mutating func fillSpriteDepths(_ form: SpriteDepth) {
+        guard let start = spriteDepthStart else { return }
+        while start + spriteDepths.count < draws.count {
+            spriteDepths.append(form)
+        }
     }
 
     /// Records the outcome just decided as the next of the tile at place `place` of the walk, in a plan that

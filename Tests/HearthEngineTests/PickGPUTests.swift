@@ -99,6 +99,38 @@ import Testing
         #expect(clear > 1000)
     }
 
+    @Test(.requiresGPU) func `E-PICK-1 a sprite behind a nearer raised tile is still picked where the id map hides it`() async throws {
+        // The stated limit (HE-155): the render and the id map hide a sprite behind a step, the pick query does not.
+        // A follow-up turns this around; until then it pins the disagreement.
+        for (restrictions, passes) in bothPassLayouts {
+            let renderer = try await HarnessGPU.makeCapturingRenderer(restrictions: restrictions)
+            for kind in CorpusProjection.allCases {
+                let projection = try ElevationGPUTests.stepProjection(kind, ElevationGPUTests.stepCases[3])
+                let placed = [ElevationSpriteGPUTests.card(2, GridPoint(i: 1.5, j: 0.5), on: projection)]
+                let scan = ElevationSpriteGPUTests.scan(projection, placed)
+                let frame = ElevationSpriteGPUTests.frame(projection, placed)
+                let capture = try renderer.capture(frame, target: ElevationGPUTests.target)
+                #expect(capture.counters.renderPasses == passes)
+                let picking = try renderer.plan(frame, target: ElevationGPUTests.target).picking
+                let ids = IDMapGPUTests.ids(capture.idImage)
+                var hidden = 0, picked = 0
+                for y in 0..<ElevationGPUTests.target.height {
+                    for x in 0..<ElevationGPUTests.target.width {
+                        let centre = WorldPoint(x: Double(x) + 0.5, y: Double(y) + 0.5)
+                        let here = scan.key(centre)
+                        guard scan.inside(0, centre), here.sprite == nil, ElevationGPUTests.Terrace.around(centre).allSatisfy({ scan.key($0) == here }) else { continue }
+                        hidden += 1
+                        // Nobody's sprite in the id map, the tile in front's.
+                        let id = ids[y * ElevationGPUTests.target.width + x]
+                        if id > 0, case .sprite = capture.drawList.drawables[id - 1].source { continue }
+                        if picking.hits(at: ViewPoint(x: centre.x, y: centre.y)).first == PickID(102) { picked += 1 }
+                    }
+                }
+                #expect(hidden > 20 && picked == hidden, "\(kind) in \(passes): \(picked) of \(hidden)")
+            }
+        }
+    }
+
     // MARK: E-PICK-5, the real submitter
 
     @Test(.requiresGPU) func `E-PICK-5 the real submitter hands the loop its plan's picking`() async throws {
@@ -125,9 +157,9 @@ import Testing
         let submitter = try #require(loop.submitter as? MetalFrameSubmitter)
         #expect(!submitter.backend.pipelineKeys.isEmpty)
         #expect(!submitter.backend.pipelineKeys.contains { $0.stage.isID })
-        // A renderer that captures is the harness's, and only it holds the two id stages.
+        // A renderer that captures is the harness's, and only it holds the id stages: two, and their sprite range's.
         let capturing = try await HarnessGPU.makeCapturingRenderer()
-        #expect(capturing.backend.pipelineKeys.filter { $0.stage.isID }.count == 2)
+        #expect(capturing.backend.pipelineKeys.filter { $0.stage.isID }.count == 4)
         loop.invalidate()
     }
 }

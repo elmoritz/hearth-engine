@@ -694,6 +694,10 @@ public struct RenderOptions: Sendable, Hashable {
         /// Once a ground tile is raised the layers' tiles and the loose ones are one far to near order (E-LAYER-1,
         /// E-ELEV-4). Off only in E-ELEV-4's control, where each group is ordered in itself and drawn in turn.
         var groundOrderAcrossGroups = true
+        /// On a frame that plans depth a sprite with a grid point is tested at the depth of its model's point
+        /// along each view ray, so a nearer raised tile hides it (E-ELEV-5). Off only in that test's control,
+        /// where every sprite is at the nearest depth and painted over the terrace, as before HE-155.
+        var spriteDepth = true
         /// In a capture, draw `i` writes the id of draw `i + idShift` (E-RPT-8). Not 0 only in the control of
         /// "the id map names the drawable the image shows": every id stays in the legend, on the wrong pixels.
         var idShift = 0

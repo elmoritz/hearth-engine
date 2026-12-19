@@ -388,25 +388,8 @@ import Testing
 
     // MARK: Edges
 
-    @Test(.requiresGPU) func `E-ELEV-4 a quad a sprite and a bar on a raised frame are drawn as before`() async throws {
-        let renderers = try await Self.renderers()
-        for kind in CorpusProjection.allCases {
-            let projection = try ElevationGPUTests.stepProjection(kind, ElevationGPUTests.stepCases[2])
-            var frame = Self.frame(projection, ElevationGPUTests.stepTiles())
-            frame.quads = [
-                Quad(x: 100, y: 40, width: 30, height: 30, color: .red),
-                Quad(x: 120, y: 60, width: 30, height: 30, color: RGBA8(0, 0, 100, 128), blend: .premultipliedOver),
-            ]
-            frame.sprites = [Sprite(rect: PixelRect(x: -8, y: -16, width: 16, height: 16), layers: [SpriteLayer(fill: .color(.green))], grid: GridPoint(i: 1, j: 1))]
-            frame.bars = [Bar(anchor: .grid(GridPoint(i: 2, j: 0)), rect: PixelRect(x: -10, y: -4, width: 20, height: 4), fraction: 0.3, fill: .green, track: .red)]
-            for on in renderers {
-                // Every one of them is nearer than any tile: over the terrace wherever it stands, as before HE-147.
-                let image = try Self.render(frame, on)
-                #expect(image.bytes == (try Self.render(frame, on, options: Self.noDepth)).bytes, "\(kind) in \(on.passes)")
-                #expect(image[115, 50] == .red && image[110, 120] != .red, "\(kind)")
-            }
-        }
-    }
+    // A quad, a bar and a sprite without a grid point on a raised frame: E-ELEV-5's limit, in
+    // `ElevationSpriteGPUTests` (HE-155); a sprite on the grid is hidden there.
 
     @Test(.requiresGPU) func `E-ELEV-4 an overlay tile off the ground, under it and over it`() async throws {
         let color = RGBA8(0, 90, 0, 140)
