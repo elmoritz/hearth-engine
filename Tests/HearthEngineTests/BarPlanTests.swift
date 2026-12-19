@@ -207,8 +207,9 @@ import Testing
         let bar = FramePlan.Source.bar(fill: Self.fill, track: Self.track)
         for layout in [PassLayout.singlePass, .twoPass] {
             let keys = PipelineKey.precompiled(layout: layout, targetFormats: [.bgra8Unorm])
-            // What a loop warms for its drawable: two stages by two blends and the final stage, as before bars.
-            #expect(keys.count == 5)
+            // What a loop warms for its drawable: two stages by two blends, the sprite range's two (HE-155) and the
+            // final stage; bars add none.
+            #expect(keys.count == 7)
             for blend in Quad.Blend.allCases {
                 let key = PipelineKey.scene(bar, blend: blend, layout: layout, targetFormat: .bgra8Unorm)
                 #expect(key == PipelineKey.scene(.color(.clear), blend: blend, layout: layout, targetFormat: .bgra8Unorm) && key.stage == .solid)

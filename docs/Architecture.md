@@ -309,12 +309,30 @@ The engine imports nothing of the harness or the host view, and `HearthGrid` not
   every face of every cliff is drawn, hidden or not, since a loose tile does not know its neighbours (a
   retained layer could and does not: leaving a face out in the chunk would make an edit at a chunk's edge
   rebuild its neighbour too, against E-LAYER-2, so it would be done per frame from the snapshot); and
-  **raised tiles occlude tiles and what tiles blend only.** Every quad, sprite and bar is at `z` 0 and is
-  planned after every tile (`FramePlan.init`: the grounds, the quads, what the tiles blend, then "Sprites
-  after every quad"), so one that stands behind a nearer raised tile is drawn over that tile's cliff and top,
-  as before HE-147. `GridPoint.h` places a sprite on a terrace; nothing hides it behind one. The sprite order
-  (`SpriteOrder`, and the box sort, `BoxSort`) is an order among sprites and knows no tile, so no id of
-  either proves this picture. Quads and sprites tested against the ground's depth are #155's. A terraced map
+  **a quad, a bar and a sprite without a grid point are not hidden by a raised tile**: each is at `z` 0 and
+  planned after every tile, so one that stands behind a nearer raised tile is drawn over its cliff and top (a
+  quad has no grid place, so "behind" is not defined for it). **A sprite behind a nearer raised tile**
+  (HE-155, E-ELEV-5, `FramePlan+SpriteDepth.swift`). On a frame that plans a `DepthRange` and holds a sprite
+  with a grid point (and `Controls.spriteDepth` on, the default; off is E-ELEV-5's control), every draw from
+  the frame's first sprite draw to the end (its sprites, bars and screen sprites) is `Draw.fragmentDepth`,
+  and its record `FramePlan.SpriteDepth` (48 bytes, `plan.spriteDepths`, from `plan.spriteDepthStart`) rides
+  in the instance buffer after the instances (`instanceBytes` counts it; no second buffer). The fragment
+  function writes the depth of the first point of the sprite's model the view ray through the pixel centre
+  meets: the ray's entry into its sort box (slab method), else an L-shaped card (upright, holding the
+  screen's horizontal, through the grid point; for a boxed sprite through its footprint's centre, so the
+  depth is continuous across the box's outline; and a foot on the plane of the grid point or the box's base),
+  `z = anchor z + zPerDepth * (offset along the view)`, the anchor's depth moved `SpriteDepth.bias` (1/64 of a
+  depth unit) toward the viewer so a sprite standing on its own top is not cut by it, every record field
+  clamped to `±2^24`, the output `saturate`d and the depth clip mode `.clamp`. The record of a bar or a
+  sprite without a grid point is `.nearest`, z 0. It is tested `lessEqual` against the ground's depth and
+  writes none, so sprites among sprites keep their order (`SpriteOrder`, `BoxSort`) and one sprite never
+  hides another by depth. `SpriteDepth.height(at:in:)` and `z(at:in:)` are the CPU statement of the shader,
+  in its order; `SpriteDepthFrame` (40 bytes, fragment buffer 5) is the per-frame part (pixel to grid, `a`,
+  `b`, the rise per pixel, `zPerDepth`). A batch holds one `fragmentDepth` value, so such a frame gains one
+  batch at most, where its sprites begin (`draws.terraced32_sprites`). The draws use their own pipelines
+  (`PipelineKey.fragmentDepth`), so a flat frame keeps the pipelines it had and pays no late depth test.
+  CPU picking (D17) does not know the ground's depth: on a raised frame it still answers a sprite the
+  render and the id map hide behind a raised tile (E-PICK-1's limit; follow-up). A terraced map
   costs what its draws cost: `tileOrder` and the faces are reserved per frame, never per tile
   (`plan.allocations_per_1000_terraced_tiles` is 0), and the 32x32 terraced map of the seam tests, 1024 tops
   and 3120 faces, is one draw (`draws.terraced32`).
@@ -828,7 +846,8 @@ The engine imports nothing of the harness or the host view, and `HearthGrid` not
   takes the texture limit from the environment (8192 in the Simulator, 16384 elsewhere: Metal has no query and
   allocating past it trips validation) and builds every pipeline of `PipelineKey.precompiled` for the requested
   target formats concurrently, off the caller's thread, before the renderer exists (E-PSO-3). The on-screen loop
-  warms the drawable's format only (5 pipelines), the harness both (10). The set is then frozen: a key outside it
+  warms the drawable's format only (7 pipelines in the single pass, two of them `fragmentDepth`, HE-155), the
+  harness both (14). The set is then frozen: a key outside it
   is a `gpuFailure`, never a build (E-PSO-1). `build` is the engine's only caller of `makeRenderPipelineState`
   and every build is counted in one place. One `encode` serves the offscreen target (then a blit readback) and a
   drawable, so the goldens prove the on-screen encode; offscreen, `submit` commits and returns and the frame holds
@@ -850,8 +869,9 @@ The engine imports nothing of the harness or the host view, and `HearthGrid` not
   draw owns its whole quad; a blended one owns a pixel where `shade`'s alpha is at least half a framebuffer step
   (0.5/255, below which the target's alpha byte stays 0), so a glow owns nothing and a fade too faint to show
   hides nothing. Two stages, `solidID` and `texturedID` (a function that declares the texture array needs every
-  index bound, and a frame of colours has no page), built only when the warm-up is asked (`idMap`): the harness's
-  capturing renderer asks (12 pipelines in the single pass, 8 in two), nothing on screen does, and a capture on any
+  index bound, and a frame of colours has no page), each also with `fragmentDepth` for a sprite range (HE-155:
+  four id pipelines), built only when the warm-up is asked (`idMap`): the harness's
+  capturing renderer asks (18 pipelines in the single pass, 12 in two), nothing on screen does, and a capture on any
   other renderer is refused by the frozen set. The id pass is the same in both pass layouts and counts nothing in
   `GPUCounters`.
 - **`GPU/PageBackend`** is the texture half of the boundary; **`GPU/MetalPageBackend`** fills private pages from a
@@ -891,9 +911,10 @@ The engine imports nothing of the harness or the host view, and `HearthGrid` not
   the key set is unchanged. The final stage clamps the scene to `0...1` and encodes it (sRGB) through one
   shader function, `final_color`, shared by both layouts and driven by a small uniform block (`FinalStage`: the
   transfer, from `FramePlan.output`); grade and dither join that function and that block (#11).
-- **`GPU/PipelineKey`**: stage (solid, textured, final), blend, layout and target format; each key's attachments
-  (in the single pass, scene stages never write attachment 0 and the final stage never writes attachment 1) and
-  shader functions.
+- **`GPU/PipelineKey`**: stage (solid, textured, final), blend, layout, target format and `fragmentDepth`
+  (HE-155: the sprite range of a raised frame, `premultipliedOver` only, its functions the `_depth_fragment`
+  ones); each key's attachments (in the single pass, scene stages never write attachment 0 and the final stage
+  never writes attachment 1) and shader functions.
 - **`GPU/MetalFrameSubmitter`**: the on-screen half: plans a frame against its own `TextureLibrary`'s pinned
   table (held with the command buffer until it completes), encodes it into the drawable with the shared encoder,
   presents (after the measured interval on the `CADisplayLink` path) and commits; completions mapped to
@@ -1024,7 +1045,11 @@ The engine imports nothing of the harness or the host view, and `HearthGrid` not
   of an instance without a texture, for the solid stages, the textured stages' colour instances and the id
   pass: the instance's colour as it is, or for an instance flagged `bar` `mix(flat, color, saturate(0.5 - u))`,
   the track and the fill mixed by the part of the pixel left of the fill's edge, in premultiplied linear
-  light, before `shade`. It is where a later shape adds its flag. The Metal Toolchain it needs is checked
+  light, before `shade`. It is where a later shape adds its flag. `sprite_depth` (HE-155) is the depth a
+  `fragmentDepth` draw writes (`[[depth(any)]]`) from its `SpriteDepth` record (fragment buffer 4, at the
+  batch's first record) and the frame's `SpriteDepthFrame` (buffer 5): six `*_depth_fragment` functions, the
+  solid and textured scene functions of both layouts and the two id functions, each otherwise the function it
+  shadows, so a pixel's colour is the bytes it was. The Metal Toolchain it needs is checked
   by `scripts/metal-toolchain` before every build (B-TOOL-1).
 
 Texture rules the code holds:
@@ -1781,12 +1806,11 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   holds it to the draw list's own quads, which lists a frame's visible layer tiles as `.layerTile(layer:at:)`.
   Since HE-147 the walk is one far-to-near order across the layers and the loose tiles once one is raised (D2,
   *Elevation*), so the query answers the nearer tile of an earlier group, and what a tile blends is hidden
-  where the query answers a nearer one (the depth attachment, D1). Quads and sprites are the open end (#155):
-  they are drawn after every tile and no raised tile hides one that stands behind it. Whatever puts something on a terraced
-  map (the box sort of HE-24, a retained layer of #25) inherits that: its own ids compare sprites with sprites
-  and layers with loose tiles, and pass with a sprite painted over the cliff in front of it. It needs a row
-  of its own (a sprite behind a cliff, judged by the scan of `ElevationGPUTests.Terrace`) before a consumer
-  stands anything behind a raised tile. Of several faulty tiles a raised frame names the first drawn, not
+  where the query answers a nearer one (the depth attachment, D1). Since HE-155 a sprite with a grid point is
+  hidden where a nearer raised tile covers its model (E-ELEV-5, *Elevation*); quads, bars and sprites without a
+  grid point are the open end, drawn over terraces. Picking is the other: the sprite query (D17) knows no
+  ground depth and still answers a sprite the render hides behind a raised tile (E-PICK-1's limit); it would
+  read `SpriteDepth.z(at:in:)` and the ground's walk to skip it. Of several faulty tiles a raised frame names the first drawn, not
   the lowest index (`EngineError.invalidTile`). Per-corner heights (D13's slopes) are further fields of `Tile`
   and a level per vertex in the corner function, which then no longer shares one level across the outline.
   An outline that is not four vertices needs a draw of its own (a fan per tile), not this
@@ -1802,8 +1826,8 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
 - **The grid** (HE-22): whatever needs the lattice reads `GridProjection` and nothing else. Elevation (HE-23) is
   the `k` vector, `cliffEdges` and `GridPadding.maxHeight`; the box sort (HE-24) reads `Sprite.grid` and the
   projection's three vectors (`BoxSort.View`: the view direction of `depth(of:)` and the screen functionals) inside
-  `SpriteOrder.sorted`, and orders boxes among boxes: a box stands on a raised tile through `GridPoint.h`, and is
-  not hidden by a nearer raised tile (*Elevation*, Not built, #155). Screen-space bucketing (D14, deferred) partitions
+  `SpriteOrder.sorted`, and orders boxes among boxes: a box stands on a raised tile through `GridPoint.h`, and a
+  nearer raised tile hides it by the ground's depth, not by the sort (*Elevation*, HE-155). Screen-space bucketing (D14, deferred) partitions
   the boxes by their `BoxSort.Rect` before the pair loop and changes nothing else; retained tile layers (HE-25)
   walk `eachVisibleRow` of a camera's `WorldRect` and a host's minimum zoom is `minimumScale`; picking (HE-26) is
   `gridPoint(at:height:)` on two height planes and the outline. A tile that is not a

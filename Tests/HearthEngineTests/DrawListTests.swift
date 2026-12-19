@@ -352,11 +352,14 @@ import Testing
             let capturing = PipelineKey.precompiled(layout: layout, idMap: true)
             #expect(frame == PipelineKey.precompiled(layout: layout, idMap: false))
             #expect(frame.allSatisfy { !$0.stage.isID })
-            #expect(capturing.count == frame.count + 2 && Array(capturing.prefix(frame.count)) == frame)
-            #expect(capturing.suffix(2).map(\.description) == ["solidID/opaque/\(layout)/ids", "texturedID/opaque/\(layout)/ids"])
-            #expect(capturing.suffix(2) == [PipelineKey.ids(.solid, layout: layout), .ids(.textured, layout: layout)])
+            #expect(capturing.count == frame.count + 4 && Array(capturing.prefix(frame.count)) == frame)
+            #expect(capturing.suffix(4).prefix(2).map(\.description) == ["solidID/opaque/\(layout)/ids", "texturedID/opaque/\(layout)/ids"])
+            #expect(capturing.suffix(4) == [
+                PipelineKey.ids(.solid, layout: layout), .ids(.textured, layout: layout), .ids(.solid, layout: layout, fragmentDepth: true),
+                .ids(.textured, layout: layout, fragmentDepth: true),
+            ])
             let drawable = PipelineKey.precompiled(layout: layout, targetFormats: [.bgra8Unorm])
-            #expect(drawable.count == 5 && drawable.allSatisfy { !$0.stage.isID })
+            #expect(drawable.count == 7 && drawable.allSatisfy { !$0.stage.isID })
         }
         // One rgba8 attachment, written, blending off, whatever the layout; the textured one samples.
         for key in [PipelineKey.ids(.solid, layout: .singlePass), .ids(.textured, layout: .twoPass)] {

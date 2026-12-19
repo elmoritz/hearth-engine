@@ -178,8 +178,9 @@ import Testing
         let source = FakeSource()
         let loop = try await FrameLoop(layer: layer, device: Self.device(), source: source)
         let submitter = try #require(loop.submitter as? MetalFrameSubmitter)
-        // The drawable's format only: 5 single-pass pipelines, not the harness's 10.
-        #expect(submitter.backend.counters.pipelinesCreated == 5)
+        // The drawable's format only: 7 single-pass pipelines (the sprite range's two since HE-155), not the
+        // harness's 14.
+        #expect(submitter.backend.counters.pipelinesCreated == 7)
         #expect(submitter.backend.pipelineKeys == Set(PipelineKey.precompiled(layout: .singlePass, targetFormats: [.bgra8Unorm])))
         #expect(submitter.backend.counters.pipelinesCreatedOnMainThread == 0)
         #expect(loop.contentRate == .paused)
@@ -202,8 +203,8 @@ import Testing
             let layout = submitter.backend.passLayout
             #expect(layout.passes.count == passCount, "\(restrictions)")
             print("PERF pso.warm.onscreen.\(layout) \(submitter.backend.counters.pipelinesCreated) pipelines count")
-            // Five on either layout.
-            #expect(submitter.backend.counters.pipelinesCreated == 5)
+            // Seven on either layout.
+            #expect(submitter.backend.counters.pipelinesCreated == 7)
             loop.invalidate()
         }
     }

@@ -28,6 +28,9 @@ struct PipelineKey: Sendable, Hashable, CustomStringConvertible {
     var layout: PassLayout
     /// The target's format. Two-pass scene stages draw into the scene texture and do not depend on it (nil).
     var targetFormat: PixelFormat?
+    /// Whether the fragment stage writes the depth of the sprite's model (E-ELEV-5, `FramePlan.SpriteDepth`): a
+    /// blended scene or id stage of a frame's sprite range. Every other key writes the depth it is rasterised at.
+    var fragmentDepth = false
 
     /// The formats a target can have: the drawable's `bgra8Unorm` and the harness's `rgba8Unorm`.
     static let targetFormats: [PixelFormat] = [.rgba8Unorm, .bgra8Unorm]
@@ -43,8 +46,12 @@ struct PipelineKey: Sendable, Hashable, CustomStringConvertible {
     }
 
     /// The key of a scene stage: a batch's.
-    static func scene(_ stage: Stage, blend: Quad.Blend, layout: PassLayout, targetFormat: PixelFormat) -> PipelineKey {
-        PipelineKey(stage: stage, blend: blend, layout: layout, targetFormat: layout == .singlePass ? targetFormat : nil)
+    static func scene(
+        _ stage: Stage, blend: Quad.Blend, layout: PassLayout, targetFormat: PixelFormat, fragmentDepth: Bool = false
+    ) -> PipelineKey {
+        PipelineKey(
+            stage: stage, blend: blend, layout: layout, targetFormat: layout == .singlePass ? targetFormat : nil,
+            fragmentDepth: fragmentDepth)
     }
 
     static func final(layout: PassLayout, targetFormat: PixelFormat) -> PipelineKey {
@@ -53,12 +60,15 @@ struct PipelineKey: Sendable, Hashable, CustomStringConvertible {
 
     /// The id pass's key for a batch of `stage` (`.solid` or `.textured`). The pass has one `rgba8Unorm`
     /// attachment and blending off whatever the layout and the target, so the key names neither.
-    static func ids(_ stage: Stage, layout: PassLayout) -> PipelineKey {
-        PipelineKey(stage: stage == .solid ? .solidID : .texturedID, blend: .opaque, layout: layout, targetFormat: nil)
+    static func ids(_ stage: Stage, layout: PassLayout, fragmentDepth: Bool = false) -> PipelineKey {
+        PipelineKey(
+            stage: stage == .solid ? .solidID : .texturedID, blend: .opaque, layout: layout, targetFormat: nil,
+            fragmentDepth: fragmentDepth)
     }
 
     /// Every pipeline a renderer with this layout and these target formats can use, each once. `idMap` adds the
-    /// id pass's two: the headless harness asks for them, the on-screen loop never does (E-PICK-8).
+    /// id pass's four: the headless harness asks for them, the on-screen loop never does (E-PICK-8). A sprite
+    /// range (E-ELEV-5) is blended, so its stages are the blended solid and textured ones with `fragmentDepth`.
     static func precompiled(
         layout: PassLayout, targetFormats: [PixelFormat] = targetFormats, idMap: Bool = false
     ) -> [PipelineKey] {
@@ -72,11 +82,16 @@ struct PipelineKey: Sendable, Hashable, CustomStringConvertible {
                     add(scene(source, blend: blend, layout: layout, targetFormat: format))
                 }
             }
+            for stage in [Stage.solid, .textured] {
+                add(scene(stage, blend: .premultipliedOver, layout: layout, targetFormat: format, fragmentDepth: true))
+            }
             add(final(layout: layout, targetFormat: format))
         }
         if idMap {
             add(ids(.solid, layout: layout))
             add(ids(.textured, layout: layout))
+            add(ids(.solid, layout: layout, fragmentDepth: true))
+            add(ids(.textured, layout: layout, fragmentDepth: true))
         }
         return keys
     }
@@ -110,21 +125,26 @@ struct PipelineKey: Sendable, Hashable, CustomStringConvertible {
         !(layout == .twoPass && stage == .final)
     }
 
-    /// The shader functions, by name in the target's metallib.
+    /// The shader functions, by name in the target's metallib. A key with `fragmentDepth` has the scene or id
+    /// stage of its own key's functions with `_depth` before `_fragment`.
     var functions: (vertex: String, fragment: String) {
-        switch (layout, stage) {
-        case (_, .solidID): ("quad_vertex", "quad_solid_id_fragment")
-        case (_, .texturedID): ("quad_vertex", "quad_textured_id_fragment")
-        case (.singlePass, .solid): ("quad_vertex", "quad_solid_scene_fragment")
-        case (.singlePass, .textured): ("quad_vertex", "quad_textured_scene_fragment")
-        case (.singlePass, .final): ("final_vertex", "final_fetch_fragment")
-        case (.twoPass, .solid): ("quad_vertex", "quad_solid_fragment")
-        case (.twoPass, .textured): ("quad_vertex", "quad_textured_fragment")
-        case (.twoPass, .final): ("final_vertex", "final_sample_fragment")
-        }
+        let names: (vertex: String, fragment: String) =
+            switch (layout, stage) {
+            case (_, .solidID): ("quad_vertex", "quad_solid_id_fragment")
+            case (_, .texturedID): ("quad_vertex", "quad_textured_id_fragment")
+            case (.singlePass, .solid): ("quad_vertex", "quad_solid_scene_fragment")
+            case (.singlePass, .textured): ("quad_vertex", "quad_textured_scene_fragment")
+            case (.singlePass, .final): ("final_vertex", "final_fetch_fragment")
+            case (.twoPass, .solid): ("quad_vertex", "quad_solid_fragment")
+            case (.twoPass, .textured): ("quad_vertex", "quad_textured_fragment")
+            case (.twoPass, .final): ("final_vertex", "final_sample_fragment")
+            }
+        guard fragmentDepth else { return names }
+        return (names.vertex, String(names.fragment.dropLast("_fragment".count)) + "_depth_fragment")
     }
 
     var description: String {
         "\(stage)/\(blend)/\(layout)/\(targetFormat.map { "\($0)" } ?? (stage.isID ? "ids" : "scene"))"
+            + (fragmentDepth ? "/fragmentDepth" : "")
     }
 }

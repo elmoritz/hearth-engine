@@ -105,14 +105,25 @@ import Testing
         #expect(keys.map(\.description) == [
             "solid/opaque/singlePass/bgra8Unorm", "solid/premultipliedOver/singlePass/bgra8Unorm",
             "textured/opaque/singlePass/bgra8Unorm", "textured/premultipliedOver/singlePass/bgra8Unorm",
+            "solid/premultipliedOver/singlePass/bgra8Unorm/fragmentDepth", "textured/premultipliedOver/singlePass/bgra8Unorm/fragmentDepth",
             "final/opaque/singlePass/bgra8Unorm",
         ])
         #expect(PipelineKey.precompiled(layout: .twoPass).map(\.description) == [
             "solid/opaque/twoPass/scene", "solid/premultipliedOver/twoPass/scene",
             "textured/opaque/twoPass/scene", "textured/premultipliedOver/twoPass/scene",
+            "solid/premultipliedOver/twoPass/scene/fragmentDepth", "textured/premultipliedOver/twoPass/scene/fragmentDepth",
             "final/opaque/twoPass/rgba8Unorm", "final/opaque/twoPass/bgra8Unorm",
         ])
-        #expect(PipelineKey.precompiled(layout: .singlePass).count == 10)
+        #expect(PipelineKey.precompiled(layout: .singlePass).count == 14)
+        // The id map's four: a batch without a page and one with, each also for a sprite range (E-ELEV-5).
+        #expect(PipelineKey.precompiled(layout: .twoPass, idMap: true).suffix(4).map(\.description) == [
+            "solidID/opaque/twoPass/ids", "texturedID/opaque/twoPass/ids", "solidID/opaque/twoPass/ids/fragmentDepth",
+            "texturedID/opaque/twoPass/ids/fragmentDepth",
+        ])
+        // A key with its depth names the stage's functions with `_depth`.
+        #expect(PipelineKey.scene(.solid, blend: .premultipliedOver, layout: .singlePass, targetFormat: .bgra8Unorm, fragmentDepth: true).functions.fragment == "quad_solid_scene_depth_fragment")
+        #expect(PipelineKey.scene(.textured, blend: .premultipliedOver, layout: .twoPass, targetFormat: .bgra8Unorm, fragmentDepth: true).functions.fragment == "quad_textured_depth_fragment")
+        #expect(PipelineKey.ids(.textured, layout: .twoPass, fragmentDepth: true).functions == ("quad_vertex", "quad_textured_id_depth_fragment"))
     }
 
     @Test(.requiresGPU) func `E-PSO-2 the warmed set equals the precompiled set`() async throws {
@@ -162,9 +173,10 @@ import Testing
         let library = try await MetalBackend.warm(device: Self.device(), restrictions: .floor).library
         var named = 0
         for layout in PassLayout.allCases {
-            // The set is the set it was: ten keys on the single pass, six on the fallback, with the id stages two more.
+            // Fourteen keys on the single pass, eight on the fallback (HE-155: the sprite range's two per format),
+            // with the id stages four more.
             let keys = PipelineKey.precompiled(layout: layout, idMap: true)
-            #expect(keys.count == (layout == .singlePass ? 12 : 8))
+            #expect(keys.count == (layout == .singlePass ? 18 : 12))
             for key in keys {
                 let descriptor = try MetalBackend.describe(key, library: library)
                 // The scene's pass and the id pass have the depth attachment; the fallback's final pass has none.
@@ -174,7 +186,7 @@ import Testing
                 named += expected == .depth32Float ? 1 : 0
             }
         }
-        #expect(named == 12 + 6)
+        #expect(named == 18 + 10)
         // The two states: the ground writes whatever is there, everything else is tested and writes nothing.
         let ground = MetalBackend.depthState(writes: true), tested = MetalBackend.depthState(writes: false)
         #expect(ground.depthCompareFunction == .always && ground.isDepthWriteEnabled)

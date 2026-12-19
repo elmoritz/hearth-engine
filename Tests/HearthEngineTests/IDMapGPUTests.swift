@@ -207,7 +207,7 @@ import Testing
         let single = try await HarnessGPU.makeCapturingRenderer()
         let two = try await HarnessGPU.makeCapturingRenderer(restrictions: .floor)
         #expect(single.capabilities.passLayout == .singlePass && two.capabilities.passLayout == .twoPass)
-        #expect(single.counters.pipelinesCreated == 12 && two.counters.pipelinesCreated == 8)
+        #expect(single.counters.pipelinesCreated == 18 && two.counters.pipelinesCreated == 12)
         #expect(single.backend.pipelineKeys == Set(PipelineKey.precompiled(layout: .singlePass, idMap: true)))
         #expect(two.backend.pipelineKeys == Set(PipelineKey.precompiled(layout: .twoPass, idMap: true)))
         for scene in try HarnessScene.catalogue() {
@@ -221,7 +221,7 @@ import Testing
                 #expect(Set(Self.ids(a.idImage)).count > 1, "\(scene.name) at \(time)")
             }
         }
-        #expect(single.counters.pipelinesCreated == 12 && two.counters.pipelinesCreated == 8)
+        #expect(single.counters.pipelinesCreated == 18 && two.counters.pipelinesCreated == 12)
     }
 
     @Test(.requiresGPU) func `E-RPT-8 a capture leaves the frame as it was`() async throws {

@@ -122,11 +122,87 @@ vertex QuadVertexOut quad_vertex(uint vid [[vertex_id]], uint iid [[instance_id]
     return out;
 }
 
+// The depth form of a draw of a frame's sprite range (FramePlan.SpriteDepth, 48 bytes; E-ELEV-5), bound at
+// index 4 at the batch's first form, beside its instance; the frame's numbers (FramePlan.SpriteDepthFrame,
+// 40 bytes) at index 5. Kind 0 is the nearest depth, 1 the L-shaped card, 2 the box and the card around it.
+struct SpriteDepth {
+    float2 anchor;  // the grid point in target pixels
+    float z;        // its depth in the frame's range, moved toward the viewer by the bias
+    uint kind;
+    float4 low;     // the box's minimum i, j, h relative to the grid point; w the card's foot
+    float4 high;    // the box's maximum; w the card's foot line, target pixels below the anchor
+};
+
+struct SpriteDepthFrame {
+    float2 gridX;   // the grid offset of one target pixel along x
+    float2 gridY;   // and along y
+    float2 view;    // a and b of k = a*i + b*j
+    float rise;     // height units per target pixel down the card
+    float zPerDepth;
+    float along;    // 1 + a^2 + b^2
+};
+
+// Narrows low...high to the heights at which the ray, at `ground` on the grid point's plane and moving by -step per
+// height unit, lies in from...to on one axis; without a step the axis is a test of `ground` (SpriteDepth.clip).
+static void clip_axis(float ground, float step, float from, float to, thread float &low, thread float &high,
+                      thread bool &hit) {
+    if (step == 0.0) {
+        if (ground < from || ground > to) {
+            hit = false;
+        }
+        return;
+    }
+    float first = (ground - from) / step;
+    float second = (ground - to) / step;
+    low = max(low, min(first, second));
+    high = min(high, max(first, second));
+}
+
+// The depth of the first point of the sprite's model the view ray through `pixel` meets (FramePlan.SpriteDepth.z,
+// the CPU statement of this function): the box's entry where the ray meets the box, else the L-card's height, and
+// the depth along the ray at that height. A depth past the range is held in 0...1.
+static float sprite_depth(float2 pixel, const device SpriteDepth &form, constant SpriteDepthFrame &frame) {
+    if (form.kind == 0) {
+        return 0.0;
+    }
+    float2 d = pixel - form.anchor;
+    float2 g = d.x * frame.gridX + d.y * frame.gridY;
+    float t = max(form.low.w + (d.y - form.high.w) * frame.rise, form.low.w);
+    if (form.kind == 2) {
+        float from = form.low.z;
+        float to = form.high.z;
+        bool hit = true;
+        clip_axis(g.x, frame.view.x, form.low.x, form.high.x, from, to, hit);
+        clip_axis(g.y, frame.view.y, form.low.y, form.high.y, from, to, hit);
+        if (hit && from <= to) {
+            t = to;
+        }
+    }
+    float offset = -frame.view.x * g.x - frame.view.y * g.y + t * frame.along;
+    return saturate(form.z + frame.zPerDepth * offset);
+}
+
 // Two-pass scene stages: the scene texture is attachment 0.
 
 fragment float4 quad_solid_fragment(QuadVertexOut in [[stage_in]], const device Instance *instances [[buffer(0)]]) {
     const device Instance &instance = instances[in.instance];
     return shade(flat_source(in.uv, instance), instance);
+}
+
+// The sprite range's stages (E-ELEV-5): the colour of the stages they stand beside, bit for bit, and the depth of
+// the sprite's model.
+struct ColorDepthOut {
+    float4 color [[color(0)]];
+    float depth [[depth(any)]];
+};
+
+fragment ColorDepthOut quad_solid_depth_fragment(QuadVertexOut in [[stage_in]],
+                                                 const device Instance *instances [[buffer(0)]],
+                                                 const device SpriteDepth *forms [[buffer(4)]],
+                                                 constant SpriteDepthFrame &frame [[buffer(5)]]) {
+    const device Instance &instance = instances[in.instance];
+    return ColorDepthOut{shade(flat_source(in.uv, instance), instance),
+                         sprite_depth(in.position.xy, forms[in.instance], frame)};
 }
 
 // The one textured path. Sampling is clamped inside the region (FramePlan.clampInset: half a texel of the coarsest
@@ -160,11 +236,49 @@ fragment float4 quad_textured_fragment(QuadVertexOut in [[stage_in]],
     return shade(sample_textured(in.uv, sources, nearest, filtered, instance), instance);
 }
 
+fragment ColorDepthOut quad_textured_depth_fragment(QuadVertexOut in [[stage_in]],
+                                                    array<texture2d<float>, TEXTURE_SET_CAPACITY> sources [[texture(0)]],
+                                                    sampler nearest [[sampler(0)]],
+                                                    sampler filtered [[sampler(1)]],
+                                                    const device Instance *instances [[buffer(0)]],
+                                                    const device SpriteDepth *forms [[buffer(4)]],
+                                                    constant SpriteDepthFrame &frame [[buffer(5)]]) {
+    const device Instance &instance = instances[in.instance];
+    return ColorDepthOut{shade(sample_textured(in.uv, sources, nearest, filtered, instance), instance),
+                         sprite_depth(in.position.xy, forms[in.instance], frame)};
+}
+
 // Single-pass scene stages: the scene is attachment 1; attachment 0 (the target) is not written.
 
 struct SceneOut {
     float4 scene [[color(1)]];
 };
+
+struct SceneDepthOut {
+    float4 scene [[color(1)]];
+    float depth [[depth(any)]];
+};
+
+fragment SceneDepthOut quad_solid_scene_depth_fragment(QuadVertexOut in [[stage_in]],
+                                                       const device Instance *instances [[buffer(0)]],
+                                                       const device SpriteDepth *forms [[buffer(4)]],
+                                                       constant SpriteDepthFrame &frame [[buffer(5)]]) {
+    const device Instance &instance = instances[in.instance];
+    return SceneDepthOut{shade(flat_source(in.uv, instance), instance),
+                         sprite_depth(in.position.xy, forms[in.instance], frame)};
+}
+
+fragment SceneDepthOut quad_textured_scene_depth_fragment(QuadVertexOut in [[stage_in]],
+                                                          array<texture2d<float>, TEXTURE_SET_CAPACITY> sources [[texture(0)]],
+                                                          sampler nearest [[sampler(0)]],
+                                                          sampler filtered [[sampler(1)]],
+                                                          const device Instance *instances [[buffer(0)]],
+                                                          const device SpriteDepth *forms [[buffer(4)]],
+                                                          constant SpriteDepthFrame &frame [[buffer(5)]]) {
+    const device Instance &instance = instances[in.instance];
+    return SceneDepthOut{shade(sample_textured(in.uv, sources, nearest, filtered, instance), instance),
+                         sprite_depth(in.position.xy, forms[in.instance], frame)};
+}
 
 fragment SceneOut quad_solid_scene_fragment(QuadVertexOut in [[stage_in]],
                                             const device Instance *instances [[buffer(0)]]) {
@@ -221,6 +335,37 @@ fragment float4 quad_textured_id_fragment(QuadVertexOut in [[stage_in]],
         discard_fragment();
     }
     return id_color(ids[in.instance]);
+}
+
+// The id stages of a sprite range (E-ELEV-5): a sprite a nearer raised tile hides owns no id pixel.
+fragment ColorDepthOut quad_solid_id_depth_fragment(QuadVertexOut in [[stage_in]],
+                                                    const device Instance *instances [[buffer(0)]],
+                                                    const device uint *ids [[buffer(2)]],
+                                                    constant IDStage &stage [[buffer(3)]],
+                                                    const device SpriteDepth *forms [[buffer(4)]],
+                                                    constant SpriteDepthFrame &frame [[buffer(5)]]) {
+    const device Instance &instance = instances[in.instance];
+    if (stage.blended != 0 && shade(flat_source(in.uv, instance), instance).a < id_coverage) {
+        discard_fragment();
+    }
+    return ColorDepthOut{id_color(ids[in.instance]), sprite_depth(in.position.xy, forms[in.instance], frame)};
+}
+
+fragment ColorDepthOut quad_textured_id_depth_fragment(QuadVertexOut in [[stage_in]],
+                                                       array<texture2d<float>, TEXTURE_SET_CAPACITY> sources [[texture(0)]],
+                                                       sampler nearest [[sampler(0)]],
+                                                       sampler filtered [[sampler(1)]],
+                                                       const device Instance *instances [[buffer(0)]],
+                                                       const device uint *ids [[buffer(2)]],
+                                                       constant IDStage &stage [[buffer(3)]],
+                                                       const device SpriteDepth *forms [[buffer(4)]],
+                                                       constant SpriteDepthFrame &frame [[buffer(5)]]) {
+    const device Instance &instance = instances[in.instance];
+    if (stage.blended != 0
+        && shade(sample_textured(in.uv, sources, nearest, filtered, instance), instance).a < id_coverage) {
+        discard_fragment();
+    }
+    return ColorDepthOut{id_color(ids[in.instance]), sprite_depth(in.position.xy, forms[in.instance], frame)};
 }
 
 // The final stage: one triangle covering the whole target, so every target pixel is written.

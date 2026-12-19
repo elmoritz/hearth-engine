@@ -307,9 +307,10 @@ final class MetalBackend: GPUBackend {
 
     /// A frame and its id image, from one plan and one command buffer (E-RPT-8): the frame as `submit` encodes
     /// it, then the id pass, in which draw `i` writes `ids[i]` (24 bits, `IDColor`) wherever it owns the pixel.
-    /// The id pass is the same in both pass layouts and leaves `counters` as the frame set them. Both id
-    /// pipelines are looked up before anything is encoded: a renderer that was not asked for the id stage
-    /// refuses here, by the frozen set (E-PSO-1). `ids` holds one id per draw of the plan.
+    /// The id pass is the same in both pass layouts and leaves `counters` as the frame set them. The four id
+    /// pipelines (a batch without a page and one with, each also for a sprite range, E-ELEV-5) are looked up
+    /// before anything is encoded: a renderer that was not asked for the id stage refuses here, by the frozen set
+    /// (E-PSO-1). `ids` holds one id per draw of the plan.
     func capture(
         _ plan: FramePlan, ids: [UInt32], target: RenderTarget
     ) throws(EngineError) -> (image: PixelImage, ids: PixelImage) {
@@ -321,6 +322,8 @@ final class MetalBackend: GPUBackend {
             let queue = self.queue
             let solid = try pipeline(.ids(.solid, layout: passLayout))
             let textured = try pipeline(.ids(.textured, layout: passLayout))
+            let solidDepth = try pipeline(.ids(.solid, layout: passLayout, fragmentDepth: true))
+            let texturedDepth = try pipeline(.ids(.textured, layout: passLayout, fragmentDepth: true))
             let idTarget = RenderTarget(width: target.width, height: target.height, format: .rgba8Unorm)
             let texture = try door.make(TexturePolicy.target(target), label: "render target")
             let idTexture = try door.make(TexturePolicy.target(idTarget), label: "id target")
@@ -357,8 +360,14 @@ final class MetalBackend: GPUBackend {
                 if plan.depthRange != nil, clampsDepth {
                     encoder.setDepthClipMode(.clamp)
                 }
+                MetalBackend.bindSpriteDepth(of: plan, instances: instances, on: encoder)
                 for batch in plan.batches {
-                    encoder.setRenderPipelineState(batch.textures.isEmpty ? solid : textured)
+                    if batch.fragmentDepth {
+                        encoder.setRenderPipelineState(batch.textures.isEmpty ? solidDepth : texturedDepth)
+                        MetalBackend.offsetSpriteDepth(of: batch, in: plan, on: encoder)
+                    } else {
+                        encoder.setRenderPipelineState(batch.textures.isEmpty ? solid : textured)
+                    }
                     if let state = depthState(of: batch, in: plan) {
                         encoder.setDepthStencilState(state)
                     }
@@ -453,8 +462,12 @@ final class MetalBackend: GPUBackend {
                 // A depth past the range is clamped per fragment, not clipped (`FramePlan.DepthRange.z`).
                 encoder.setDepthClipMode(.clamp)
             }
+            MetalBackend.bindSpriteDepth(of: plan, instances: instances, on: encoder)
             for batch in plan.batches {
-                try bind(.scene(batch.stage, blend: batch.blend, layout: layout, targetFormat: format), on: encoder)
+                try bind(
+                    .scene(batch.stage, blend: batch.blend, layout: layout, targetFormat: format, fragmentDepth: batch.fragmentDepth),
+                    on: encoder)
+                MetalBackend.offsetSpriteDepth(of: batch, in: plan, on: encoder)
                 // A plan without depth sets no state; one with it changes the state where a batch changes it.
                 if let state = self.depthState(of: batch, in: plan), state !== depthState {
                     encoder.setDepthStencilState(state)
@@ -508,6 +521,23 @@ final class MetalBackend: GPUBackend {
         }
         finalEncoder.endEncoding()
         counters = frame
+    }
+
+    /// Binds what a plan's sprite range reads (E-ELEV-5): the depth forms, which follow the instances in
+    /// `instances` (`FramePlan.spriteDepthOffset`), at index 4, and the frame's numbers at index 5. A plan
+    /// without a sprite range binds nothing.
+    static func bindSpriteDepth(of plan: FramePlan, instances: MTLBuffer, on encoder: MTLRenderCommandEncoder) {
+        guard var frame = plan.spriteDepthFrame else { return }
+        encoder.setFragmentBuffer(instances, offset: plan.spriteDepthOffset, index: 4)
+        encoder.setFragmentBytes(&frame, length: MemoryLayout<FramePlan.SpriteDepthFrame>.stride, index: 5)
+    }
+
+    /// Moves index 4 to the form of `batch`'s first draw, for a batch of the sprite range: its forms count from
+    /// the range's first draw, as its instances count from the batch's.
+    static func offsetSpriteDepth(of batch: FramePlan.Batch, in plan: FramePlan, on encoder: MTLRenderCommandEncoder) {
+        guard batch.fragmentDepth, let start = plan.spriteDepthStart else { return }
+        let offset = plan.spriteDepthOffset + (batch.draws.lowerBound - start) * MemoryLayout<FramePlan.SpriteDepth>.stride
+        encoder.setFragmentBufferOffset(offset, index: 4)
     }
 
     /// The pipeline the warm-up built for `key`. The set is frozen: anything else is an error, never a build.
