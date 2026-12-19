@@ -40,7 +40,7 @@ milliseconds.
 | `evidence` | boolean | Derived: `device.floor` and `display.finished`. Only a report with `true` is a measurement of the device rows; any other is a rehearsal, whatever its numbers |
 | `device` | object | `model` (the model identifier, `hw.machine`), `gpu` (the Metal device's name), `system` (the system's version as it words it), `floor` (the model is `iPad12,1` or `iPad12,2`, the iPad (9th gen) of D2) |
 | `scene` | object | `name`, `frames` (frames of the trace), `ticksPerSecond`, `fullestSortables` (the most movers one frame holds) |
-| `display` | object | The run on the display. `finished` (it reached its duration), `frames` (frames described after the warm-up), `framesRefused`, `framesUnderRate` (frames presented while the loop's content rate preferred under 60), `presentsDropped` (frames built after the warm-up that the display reported never presented), `targetIntervalMs` (1000 / 60), `presentedIntervalMs`, `tickIntervalMs` and `cpuMs`: a summary or `null`; `cpuPhases`: the CPU samples broken down by phase (HE-182), or `null` |
+| `display` | object | The run on the display. `finished` (it reached its duration), `frames` (frames described after the warm-up), `framesRefused`, `framesUnderRate` (frames presented while the loop's content rate preferred under 60), `presentsDropped` (frames built after the warm-up that the display reported never presented), `targetIntervalMs` (1000 / 60), `presentedIntervalMs`, `tickIntervalMs` and `cpuMs`: a summary or `null`; `cpuPhases`: the CPU samples broken down by phase (HE-182), or `null`; `lateFrames`: the presented intervals over 1.5x target, each attributed (HE-183), or `null` |
 | `sort` | object | The sort pass. `timeMs`: a summary or `null`; `pairTestsMax`: the most box pairs one frame's sort tested |
 | `memory` | object | `textureBytes` (resident bytes of the loop's texture library at the end, or `null`), `footprintBytes` (`phys_footprint` at the end, or `null`) |
 | `checks` | array | One per budget, in a fixed order: `id` (the device row), `measure`, `value` (or `null`), `limit` (the most the value may be), `unit`, `source` (the catalogue row or decision the limit is quoted from), `verdict` |
@@ -70,6 +70,25 @@ and `slowest`: the frames whose total is at or above the totals' p99 by nearest 
 `meanMs` (per phase, its mean over them), or `null` when a total is not finite. The p99 of a phase alone does not
 say what the frames at the p99 are made of; `slowest` does. `cpuPhases` is `null` when no frame was broken down.
 It changes no check, so the version stays 3: a version 3 report without the key is from a runner before HE-182.
+
+`lateFrames` (HE-183, E-BENCH-11) says what each late frame on the glass coincided with. A frame is late when its
+presented interval is over 1.5x target: the frames the check "presented intervals over 1.5x target" counts. For
+every frame that ends a presented interval the run keeps its lag, its `presentedTime` less its engine time: the
+time from its link target (the display link's target presentation time) to the glass, plus one constant of the run,
+since engine time starts at the loop's start and not at host time. Less the median lag of every such frame (nearest
+rank) the constant cancels. Each late frame gets one cause, the first that holds: `dropped` (a present was dropped
+since the frame on the glass before it, so the interval spans the drop), `linkSkipped` (its target came more than
+1.5x target after that of the frame described before it: the link skipped a tick and the frame was built late),
+`lateToGlass` (its lag is more than half a target interval above the median: built for an on-time target, it
+reached the glass late, so the frame path after its target, the CPU, the GPU, the drawable or the present, missed
+the deadline), else `unattributed`. The object holds `frames` (the late frames), `causes` (each of the four by its
+name, 0 included; they add up to `frames`), `lagMs` (a summary of every such frame's lag less the median, so its
+`p50` is 0), `cpuMs` (a summary of the late frames' `cpuMs` samples, `null` when none has one) and `listed`: the
+first 32 late frames in the order the display reported them, each `atMs` (from the run's first frame, warm-up
+included, to its target), `cause`, `cpuMs`, `lagMs` (less the median), `presentedMs` (its presented interval) and
+`tickMs` (its target interval), a value the run does not have `null`. The counts are whole; the list is a sample
+that keeps the report one short line when carried. `lateFrames` is `null` without a presented interval. It changes
+no check, so the version stays 3: a version 3 report without the key is from a runner before HE-183.
 
 A `verdict` is `within` (the value is at most the limit), `over`, or `notMeasured` (no value; never read as
 within). The checks:

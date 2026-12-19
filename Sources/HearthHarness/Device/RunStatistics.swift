@@ -121,23 +121,29 @@ public enum DeviceBudgets {
         ]
     }
 
-    /// The ticks the display link skipped between frames: for each target interval over `hitchFactor` x target
-    /// (D-HITCH-1), the periods it spans, to the nearest, less one. `nil` without intervals or with one that is not
-    /// finite. Counted in `Double`, so no interval is too long to count. An interval over 1.5x target is at least
-    /// 1.5 periods after the division too (rounding is monotonic and 1.5 is exact), so it skips at least one.
     /// The frames that stayed on the glass too long (D-HITCH-1, HE-177): the presented intervals over `hitchFactor` x
     /// target, one each however many periods it spans. `nil` without intervals or with one that is not finite.
     /// The interval after a dropped present spans it, so a drop whose next interval is over 1.5x target is counted
     /// here as well as in the presents dropped.
     static func presentedHitches(_ intervals: [Double]) -> Double? {
         guard !intervals.isEmpty, intervals.allSatisfy(\.isFinite) else { return nil }
-        return Double(intervals.filter { $0 > hitchFactor * targetInterval }.count)
+        return Double(intervals.filter(isHitch).count)
     }
 
+    /// Whether an interval in milliseconds is over `hitchFactor` x target (D-HITCH-1): exactly 1.5x is not. The one
+    /// comparison the hitch counts and the late-frame attribution (HE-183) share.
+    static func isHitch(_ interval: Double) -> Bool {
+        interval > hitchFactor * targetInterval
+    }
+
+    /// The ticks the display link skipped between frames: for each target interval over `hitchFactor` x target
+    /// (D-HITCH-1), the periods it spans, to the nearest, less one. `nil` without intervals or with one that is not
+    /// finite. Counted in `Double`, so no interval is too long to count. An interval over 1.5x target is at least
+    /// 1.5 periods after the division too (rounding is monotonic and 1.5 is exact), so it skips at least one.
     static func ticksSkipped(_ intervals: [Double]) -> Double? {
         guard !intervals.isEmpty, intervals.allSatisfy(\.isFinite) else { return nil }
         return intervals.reduce(0) { skipped, interval in
-            guard interval > hitchFactor * targetInterval else { return skipped }
+            guard isHitch(interval) else { return skipped }
             return skipped + (interval / targetInterval).rounded() - 1
         }
     }
@@ -205,6 +211,35 @@ public struct CPUBreakdown: Sendable, Hashable {
     }
 }
 
+/// A measured frame on the glass that ended a presented interval (HE-183, E-BENCH-11): what the run knows of it
+/// without a clock of its own. Times are milliseconds.
+public struct GlassFrame: Sendable, Hashable {
+    /// From the run's first frame (warm-up included) to this frame's engine time, its link target.
+    public var at: Double
+    /// The presented interval it ended: its `presentedTime` less that of the frame on the glass before it.
+    public var interval: Double
+    /// Its `presentedTime` less its engine time: the time from its target to the glass, plus one constant of the run
+    /// (engine time starts at the configured start, not at host time), so only differences between frames mean
+    /// anything.
+    public var lag: Double
+    /// Its target interval to the frame described before it; `nil` when none was, or when the run no longer
+    /// awaited it.
+    public var tick: Double?
+    /// Its CPU sample; `nil` when it has none.
+    public var cpu: Double?
+    /// Measured frames the display reported never presented since the frame on the glass before it.
+    public var dropsBefore: Int
+
+    public init(at: Double, interval: Double, lag: Double, tick: Double?, cpu: Double?, dropsBefore: Int) {
+        self.at = at
+        self.interval = interval
+        self.lag = lag
+        self.tick = tick
+        self.cpu = cpu
+        self.dropsBefore = dropsBefore
+    }
+}
+
 /// What a run measured, as plain numbers: the input of its report.
 public struct RunMeasurements: Sendable, Hashable {
     /// The run reached its duration.
@@ -217,6 +252,9 @@ public struct RunMeasurements: Sendable, Hashable {
     /// Milliseconds between consecutive frames' `presentedTime`s, the time each reached the glass (D-PACE-1,
     /// HE-162), per frame built after the warm-up that the display reported presented while the run measured.
     public var presentedIntervals: [Double] = []
+    /// The frame that ended each presented interval, entry n of it ending entry n of `presentedIntervals` (HE-183,
+    /// E-BENCH-11): what `LateFrames` attributes the late ones by.
+    public var glassFrames: [GlassFrame] = []
     /// Frames built after the warm-up that the display reported never presented (`presentedTime` 0).
     public var presentsDropped = 0
     /// Milliseconds from the end of the frame's description to `onPresented`, per presented frame.

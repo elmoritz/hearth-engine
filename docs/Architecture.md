@@ -1335,6 +1335,15 @@ Inside `HearthHarness`:
   breakdown keeps its CPU sample, and a refused frame's marks are dropped. `CPUBreakdown` is what the report
   writes of them (`display.cpuPhases`): the frames, a summary per phase and `slowest`, the frames whose total is
   at or above the totals' p99 with each phase's mean over them; no check reads it, so the report stays version 3.
+  Each presented interval also gives a `GlassFrame` (HE-183, E-BENCH-11; `RunMeasurements.glassFrames`, parallel
+  to `presentedIntervals`): the frame that ended it, with its time from the run's first frame, its lag
+  (`presentedTime` less engine time: target to glass plus one constant of the run), and, from the measured frames
+  the run awaits (at most 16, by engine time; a refused frame's entry goes with it), its target interval and CPU
+  sample, and the drops since the frame on the glass before it. `LateFrames` (pure) is what the report writes of
+  them (`display.lateFrames`): the frames over 1.5x target (`DeviceBudgets.isHitch`, the comparison the hitch
+  counts share), each given the first cause that holds, `dropped`, `linkSkipped` (its target interval over 1.5x
+  target), `lateToGlass` (its lag over half a period above the median lag, which cancels the constant) or
+  `unattributed`, the lags less the median, the late frames' CPU, and the first 32 listed; no check reads it either.
   The first frame at or past warm-up plus duration ends it:
   texture bytes from `FrameLoop.textures.usage`, the footprint, `interacting` taken back, `onFinished` once.
   **The run reads no clock** (invariant 1): `DeviceRun.Stopwatch` is injected by the host and only measures; a
@@ -1687,7 +1696,8 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   `Stopwatch`, `playback`, `measurements`, `onFinished`, `loop`, `sortPass()`, `attach(to:)`,
   `layoutChanged(size:scale:)`, `stop()`, `report(name:device:)`), `PeakWavePlayback` with `Position` and
   `PlaybackView`, `MoverLooks` and `MoverSheet`, `SampleSummary`, `BudgetCheck`, `DeviceBudgets`,
-  `RunMeasurements` (since HE-182 `cpuPhases`) with `CPUPhase` and `CPUBreakdown` (HE-182), `DeviceRunReport`
+  `RunMeasurements` (since HE-182 `cpuPhases`, since HE-183 `glassFrames`) with `CPUPhase` and `CPUBreakdown`
+  (HE-182), `GlassFrame` and `LateFrames` with `Cause` and `Late` (HE-183), `DeviceRunReport`
   with `Scene` (and since HE-158 `consoleLines`, `consoleBegin`, `consoleTag`, `consoleEnd`; since HE-176
   `carrierMessage`), `DeviceIdentity`, `DeviceRunFault`.
 - The oracle tier (HE-35): `OracleTier` (`vendor(export:tier:views:)`, `container(_:)`, `reference(_:pages:)`,
@@ -1825,7 +1835,9 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   Content that always moves without a touch has no row: the device run (HE-133) states `interacting` to get 60.
 - **Device measurements** (HE-133): another scene on the device is another `FrameSource` that records into
   `RunMeasurements`, or `DeviceRun` over another playback; a new measure is a field there, a check in
-  `DeviceBudgets.checks(for:)` and a key of the report, which is then a new `DeviceRunReport.version`. The shell
+  `DeviceBudgets.checks(for:)` and a key of the report, which is then a new `DeviceRunReport.version`; a key no
+  check reads (`cpuPhases`, HE-182; `lateFrames`, HE-183) leaves the version, and the schema names the ticket a
+  report without it predates. A finer cause of a late frame is a field of `GlassFrame` and a `LateFrames.Cause`. The shell
   stays a shell: what a test can hold belongs in `HearthHarness/Device`.
 - **Scenes**: a new subsystem adds a `HarnessScene` to `catalogue()` and its parts to `postcard`, or to `overlay`
   when they are blended (blended quads come last, and tests add opaque quads to the postcard). `overlay` holds

@@ -110,6 +110,7 @@ public struct DeviceRunReport: Sendable, Hashable {
                 "frames": .int(measurements.frames),
                 "framesRefused": .int(measurements.refusedFrames),
                 "framesUnderRate": .int(measurements.framesUnderRate),
+                "lateFrames": Self.late(LateFrames(measurements.glassFrames)),
                 "presentedIntervalMs": summary(measurements.presentedIntervals),
                 "presentsDropped": .int(measurements.presentsDropped),
                 "targetIntervalMs": .double(DeviceBudgets.targetInterval),
@@ -154,6 +155,35 @@ public struct DeviceRunReport: Sendable, Hashable {
             "frames": .int(breakdown.frames),
             "ms": .object(ms),
             "slowest": breakdown.slowestFrames.map { .object(["frames": .int($0), "meanMs": .object(means)]) } ?? .null,
+        ])
+    }
+
+    /// `display.lateFrames` (HE-183): `null` without an analysis; else `frames`, `causes` (every cause by its name),
+    /// `lagMs` and `cpuMs` (summaries, `cpuMs` `null` without one) and `listed`, one object per listed late frame:
+    /// `atMs`, `cause`, `cpuMs`, `lagMs` (less the median), `presentedMs`, `tickMs`, a value missing or not finite
+    /// `null` (`LateFrames` has refused the others not finite).
+    static func late(_ late: LateFrames?) -> SceneJSON {
+        guard let late else { return .null }
+        func finite(_ value: Double?) -> SceneJSON {
+            guard let value, value.isFinite else { return .null }
+            return .double(value)
+        }
+        var causes = [String: SceneJSON]()
+        for cause in LateFrames.Cause.allCases {
+            causes[cause.rawValue] = .int(late.count(cause))
+        }
+        return .object([
+            "causes": .object(causes),
+            "cpuMs": json(late.cpu),
+            "frames": .int(late.frames),
+            "lagMs": json(late.lag),
+            "listed": .array(late.listed.map { listed in
+                .object([
+                    "atMs": .double(listed.frame.at), "cause": .string(listed.cause.rawValue),
+                    "cpuMs": finite(listed.frame.cpu), "lagMs": .double(listed.lag),
+                    "presentedMs": .double(listed.frame.interval), "tickMs": finite(listed.frame.tick),
+                ])
+            }),
         ])
     }
 
@@ -206,6 +236,16 @@ public struct DeviceRunReport: Sendable, Hashable {
                         + "max \(text(summary?.maximum)) ms; mean \(text(breakdown.slowestMeans[phase])) ms in the "
                         + "\(breakdown.slowestFrames.map { String($0) } ?? "-") slowest")
             }
+        }
+        // The late frames' causes, when the run has an analysis (HE-183).
+        if let late = LateFrames(measurements.glassFrames) {
+            func text(_ value: Double?) -> String { value.map { Self.text($0) } ?? "-" }
+            lines.append(
+                "late frames on the glass: \(late.frames) (dropped \(late.count(.dropped)), link skipped "
+                    + "\(late.count(.linkSkipped)), late to the glass \(late.count(.lateToGlass)), unattributed "
+                    + "\(late.count(.unattributed))); lag above the "
+                    + "median p99 \(text(late.lag.p99)), max \(text(late.lag.maximum)) ms; CPU of the late p50 "
+                    + "\(text(late.cpu?.p50)), p99 \(text(late.cpu?.p99)) ms")
         }
         return lines
     }

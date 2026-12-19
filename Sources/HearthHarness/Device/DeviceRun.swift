@@ -59,12 +59,32 @@ public final class DeviceRun: FrameSource {
     private var marksInOrder = true
     /// The `presentedTime` of the frame last reported on the glass.
     private var lastPresented: Double?
+    /// Measured frames described and not yet reported by the display, oldest first, at most `awaitedMost` (HE-183).
+    private var awaited: [Awaited] = []
+    /// Measured frames the display reported never presented since the frame last on the glass.
+    private var dropsSinceGlass = 0
+
+    /// A measured frame until the display reports it: its engine time, its target interval to the frame before
+    /// and, once presented, its CPU sample.
+    private struct Awaited {
+        var time: Double
+        var tick: Double?
+        var cpu: Double?
+    }
+
+    /// The most frames awaited: the loop waits for at most 2 x 3 + 1 reports (`FrameLoop.maximumInFlight`), so an
+    /// older frame is one the display will not report.
+    static let awaitedMost = 16
+
+    /// The measured frames the run still awaits a report for (HE-183), for the tests.
+    var framesAwaited: Int { awaited.count }
 
     public init(playback: PeakWavePlayback, configuration: Configuration = Configuration(), stopwatch: @escaping Stopwatch) {
         self.playback = playback
         self.configuration = configuration
         self.stopwatch = stopwatch
         marks.reserveCapacity(FramePhase.allCases.count)
+        awaited.reserveCapacity(Self.awaitedMost)
     }
 
     /// Nothing is ambient: the run states `interacting` while it measures (`attach`), which is how D3's policy
@@ -86,15 +106,22 @@ public final class DeviceRun: FrameSource {
         if described != nil {
             measurements.refusedFrames += 1
             described = nil
+            // Refused, the frame is never reported: it is awaited no longer.
+            _ = awaited.popLast()
         }
         let warmup = Configuration.seconds(configuration.warmupSeconds)
         if elapsed >= warmup + Configuration.seconds(configuration.displaySeconds) {
             finish()
         } else if elapsed >= warmup {
             measurements.frames += 1
-            if let previous {
-                measurements.intervals.append((now - previous) * 1000)
+            let tick = previous.map { (now - $0) * 1000 }
+            if let tick {
+                measurements.intervals.append(tick)
             }
+            if awaited.count == Self.awaitedMost {
+                awaited.removeFirst()
+            }
+            awaited.append(Awaited(time: now, tick: tick))
             // A refused frame's marks go with it: this frame's are its own.
             marks.removeAll(keepingCapacity: true)
             marksInOrder = true
@@ -111,7 +138,10 @@ public final class DeviceRun: FrameSource {
         described = nil
         let end = stopwatch()
         if end >= start {
-            measurements.cpu.append(Double(end - start) / 1_000_000)
+            let cpu = Double(end - start) / 1_000_000
+            measurements.cpu.append(cpu)
+            // The frame just described is the newest awaited.
+            awaited[awaited.count - 1].cpu = cpu
         }
         if marksInOrder, let phases = Self.breakdown(start: start, marks: marks, end: end) {
             for (phase, milliseconds) in zip(CPUPhase.allCases, phases) {
@@ -157,22 +187,34 @@ public final class DeviceRun: FrameSource {
     /// Nothing is recorded before the first frame or once the run has finished. A report that arrives out of order,
     /// with a `presentedTime` not after the latest on the glass, gives no interval and leaves the latest: the next
     /// interval is taken from it, so none is negative and the gap is spanned once.
+    ///
+    /// Each presented interval comes with its `GlassFrame` (HE-183): the frame is looked up among the awaited by its
+    /// engine time for its target interval and CPU sample, and the drops since the frame last on the glass are
+    /// counted on it. A report out of order keeps those drops for the next.
     func displayed(_ frame: DisplayedFrame) {
         guard !measurements.finished, let first else { return }
-        let measured = frame.time.seconds - first >= Configuration.seconds(configuration.warmupSeconds)
+        let time = frame.time.seconds
+        let measured = time - first >= Configuration.seconds(configuration.warmupSeconds)
+        let entry = awaited.lastIndex { $0.time == time }.map { awaited.remove(at: $0) }
         guard frame.presented else {
             if measured {
                 measurements.presentsDropped += 1
+                dropsSinceGlass += 1
             }
             return
         }
         if let lastPresented {
             guard frame.presentedTime > lastPresented else { return }
             if measured {
-                measurements.presentedIntervals.append((frame.presentedTime - lastPresented) * 1000)
+                let interval = (frame.presentedTime - lastPresented) * 1000
+                measurements.presentedIntervals.append(interval)
+                measurements.glassFrames.append(GlassFrame(
+                    at: (time - first) * 1000, interval: interval, lag: (frame.presentedTime - time) * 1000,
+                    tick: entry?.tick, cpu: entry?.cpu, dropsBefore: dropsSinceGlass))
             }
         }
         lastPresented = frame.presentedTime
+        dropsSinceGlass = 0
     }
 
     /// The rate a content rate prefers, 0 when paused.

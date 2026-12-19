@@ -60,6 +60,8 @@ import Testing
                 "frames": .int(4),
                 "framesRefused": .int(0),
                 "framesUnderRate": .int(0),
+                // A run without glass frames (HE-183): the key is there and null.
+                "lateFrames": .null,
                 "presentedIntervalMs": Self.summary(count: 3, max: "17.25", p50: "16.75", p99: "17.25"),
                 "presentsDropped": .int(0),
                 "targetIntervalMs": .number("16.666666666666668"),
