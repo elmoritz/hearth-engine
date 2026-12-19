@@ -122,6 +122,32 @@ import Testing
         }
     }
 
+    /// The PERF probes' stopwatch, as a device run's host injects one: nanoseconds on the machine's clock since the
+    /// stopwatch was made. Read per frame and phase (E-BENCH-10) and per frame and way of sorting (E-BENCH-12).
+    static func stopwatch() -> DeviceRun.Stopwatch {
+        // lint:allow time-probe - a least per frame and phase or per frame and way of sorting, not one number
+        let clock = ContinuousClock()  // lint:allow clock - a PERF time probe: printed for the perf step, never asserted
+        let origin = clock.now
+        return {
+            let (seconds, attoseconds) = (clock.now - origin).components
+            return UInt64(seconds) * 1_000_000_000 + UInt64(attoseconds / 1_000_000_000)
+        }
+    }
+
+    /// The profile of a build: written to `.build/profile/<name>-<debug or release>.txt` and printed, since the perf
+    /// step keeps no test output.
+    static func writeProfile(_ lines: [String], name: String) throws {
+        for line in lines { print("profile \(line)") }
+        #if DEBUG
+        let build = "debug"
+        #else
+        let build = "release"
+        #endif
+        let folder = Repo.root.appendingPathComponent(".build/profile")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data((lines.joined(separator: "\n") + "\n").utf8).write(to: folder.appendingPathComponent("\(name)-\(build).txt"))
+    }
+
     @Test(.requiresGPU) func `E-BENCH-10 Perf the frame path of the pinned trace by phase`() async throws {
         let device = try LoopGPUTests.device()
         let warmup = try await MetalBackend.warm(device: device, restrictions: .none, targetFormats: [MetalFrameSubmitter.drawableFormat])
@@ -143,13 +169,7 @@ import Testing
         var leastTotal = [Double](repeating: .infinity, count: frames.count)
         var marks: [UInt64] = []
         marks.reserveCapacity(FramePhase.allCases.count)
-        // lint:allow time-probe - a least per frame and phase of the 90, the frames through one submitter: not one number
-        let clock = ContinuousClock()  // lint:allow clock - a PERF time probe: printed for the perf step, never asserted
-        let origin = clock.now
-        func reading() -> UInt64 {
-            let (seconds, attoseconds) = (clock.now - origin).components
-            return UInt64(seconds) * 1_000_000_000 + UInt64(attoseconds / 1_000_000_000)
-        }
+        let reading = Self.stopwatch()
         submitter.onPhase = { _ in marks.append(reading()) }
         var broken = 0
         for _ in 0..<5 {
@@ -178,15 +198,112 @@ import Testing
             let summary = try #require(SampleSummary(least.map { $0[position] }))
             profile.append("frame.peak_trace_cpu \(phase.rawValue) p50 \(summary.p50) ms p99 \(summary.p99) ms")
         }
-        for line in profile { print("profile \(line)") }
+        try Self.writeProfile(profile, name: "frame-phases")
+    }
+
+    /// The ways E-BENCH-12 sorts each frame of the playback, from D-WAVE-2's to the frame loop's.
+    enum SortWay: String, CaseIterable {
+        /// `DeviceRun.sortPass`: `SpriteOrder.sortCost` of each frame, back to back, before any frame is drawn.
+        case isolated
+        /// The same sort of the same frames through one `BoxSort.Cache`, back to back, as the submitter holds one.
+        case cached
+        /// The plan's sort phase (`sortBegins` to `sorted`) of the frames fitted to the view, through one cache, the
+        /// plan built alone, back to back.
+        case planned
+        /// The same phase on the frame path: each frame submitted through one Metal submitter and its completion
+        /// waited for before the next, as the loop draws them.
+        case loop
+    }
+
+    @Test(.requiresGPU) func `E-BENCH-12 Perf the sprite sort of the playback both ways per frame`() async throws {
+        let device = try LoopGPUTests.device()
+        let warmup = try await MetalBackend.warm(device: device, restrictions: .none, targetFormats: [MetalFrameSubmitter.drawableFormat])
+        let submitter = try MetalFrameSubmitter(backend: MetalBackend(device: device, warmup: warmup), options: RenderOptions())
+        let completions = Completions(submitter)
+        let pinned = try PlaybackFixture.pinned()
+        for sheet in pinned.sheets {
+            _ = try await submitter.textures.load(sheet.texture, from: .bytes(sheet.container))
+        }
+        let playback = pinned.playback
+        let reading = Self.stopwatch()
+        // D-WAVE-2's frames: as many as the run's sort pass takes, at its rate, over five passes. A debug build's
+        // unoptimised sort is some fifty times the release's and says nothing of it (E-BENCH-10's profile): it
+        // runs the first 30 frames twice, so that the test step keeps its time and every path is still run.
         #if DEBUG
-        let build = "debug"
+        let (count, passes) = (30, 2)
         #else
-        let build = "release"
+        let (count, passes) = (DeviceRun.Configuration().sortFrames, 5)
         #endif
-        let folder = Repo.root.appendingPathComponent(".build/profile")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try Data((profile.joined(separator: "\n") + "\n").utf8).write(to: folder.appendingPathComponent("frame-phases-\(build).txt"))
+        let times = (0..<count).map { Double($0) / DeviceBudgets.framesPerSecond }
+        let bare = times.map { playback.frame(at: $0) }
+        let view = PlaybackView(width: 1080, height: 810, pixelsPerPoint: 2)
+        let fitted = times.map { playback.frame(at: $0, view: view) }
+        let target = RenderTarget(width: 2160, height: 1620, format: MetalFrameSubmitter.drawableFormat)
+        let texture = try submitter.backend.door.make(TexturePolicy.target(target), label: "sort both ways")
+        var marks: [UInt64] = []
+        marks.reserveCapacity(FramePhase.allCases.count)
+        let mark: FramePhaseMark = { _ in marks.append(reading()) }
+        submitter.onPhase = mark
+        // The sort phase of the marks just read; nil unless all of the frame's were.
+        func sortPhase() -> Double? {
+            guard marks.count >= 2, marks[1] >= marks[0] else { return nil }
+            return Double(marks[1] - marks[0]) / 1_000_000
+        }
+        // Per way and frame, every pass's sample, the ways taking turns pass by pass so that each meets the machine
+        // as the others do.
+        var samples = [SortWay: [[Double]]]()
+        for way in SortWay.allCases {
+            samples[way] = [[Double]](repeating: [], count: count)
+        }
+        for _ in 0..<passes {
+            let run = DeviceRun(playback: playback, configuration: DeviceRun.Configuration(sortFrames: count), stopwatch: reading)
+            try run.sortPass()
+            #expect(run.measurements.sort.count == count)
+            for (index, sample) in run.measurements.sort.enumerated() {
+                samples[.isolated]![index].append(sample)
+            }
+            let cache = BoxSort.Cache()
+            for (index, frame) in bare.enumerated() {
+                let start = reading()
+                _ = try SpriteOrder.sorted(of: frame.sprites, projection: frame.projection, cache: cache)
+                let end = reading()
+                samples[.cached]![index].append(Double(end - start) / 1_000_000)
+            }
+            let planCache = BoxSort.Cache()
+            for (index, frame) in fitted.enumerated() {
+                marks.removeAll(keepingCapacity: true)
+                let table = submitter.textures.pin()
+                _ = try FramePlan(
+                    frame: frame, target: target, options: submitter.options, maxTextureSide: submitter.maxTextureSide,
+                    table: table, sortCache: planCache, phases: mark)
+                samples[.planned]![index].append(try #require(sortPhase()))
+            }
+            for (index, frame) in fitted.enumerated() {
+                marks.removeAll(keepingCapacity: true)
+                let id = try submitter.submit(frame, into: texture) { _, _ in }
+                await completions.wait(for: id)
+                samples[.loop]![index].append(try #require(sortPhase()))
+            }
+        }
+        var profile = [String]()
+        var least = [SortWay: SampleSummary]()
+        for way in SortWay.allCases {
+            let perFrame = try #require(samples[way])
+            #expect(perFrame.allSatisfy { $0.count == passes })
+            let leastOf = try #require(SampleSummary(perFrame.map { $0.min() ?? .infinity }))
+            let every = try #require(SampleSummary(perFrame.flatMap { $0 }))
+            least[way] = leastOf
+            profile.append(
+                "bench.sort \(way.rawValue) least p50 \(leastOf.p50) p99 \(leastOf.p99) ms; every pass p50 \(every.p50) p99 \(every.p99) max \(every.maximum) ms")
+        }
+        let isolated = try #require(least[.isolated])
+        let loop = try #require(least[.loop])
+        profile.append("bench.sort loop over isolated p50 \(loop.p50 / isolated.p50) p99 \(loop.p99 / isolated.p99)")
+        try Self.writeProfile(profile, name: "sort-both-ways")
+        print("PERF bench.sort_isolated_p50 \(isolated.p50) ms time")
+        print("PERF bench.sort_isolated_p99 \(isolated.p99) ms time")
+        print("PERF bench.sort_in_loop_p50 \(loop.p50) ms time")
+        print("PERF bench.sort_in_loop_p99 \(loop.p99) ms time")
     }
 }
 #endif
