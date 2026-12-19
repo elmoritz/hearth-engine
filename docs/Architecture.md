@@ -998,7 +998,11 @@ The engine imports nothing of the harness or the host view, and `HearthGrid` not
   with the submission id, and the loop, which kept each submitted frame's engine time until then, counts it in
   `FrameLoopStats` (`framesDisplayed`; `presentsDropped` for a `presentedTime` of 0, a drawable never on the glass;
   `lastPresentedTime`) and calls `onDisplayed` (package, for the device run) with a `DisplayedFrame`, the frame's
-  engine time and its `presentedTime`; `onPhase` (package, HE-182, the submitter's hook, above) is called at each
+  engine time and its `presentedTime`. When a frame's command buffer completes, the submitter hands its
+  `gpuStartTime` and `gpuEndTime` with the id (`FrameSubmitter.onGPUTimes`, HE-187), before the completion and
+  only for a buffer that completed, and the loop, which keeps each frame in flight's engine time beside its
+  activation, calls `onCompleted` (package, for the device run) with a `CompletedFrame`, the frame's engine time and
+  the two times as Metal gave them; an id not in flight is ignored. `onPhase` (package, HE-182, the submitter's hook, above) is called at each
   point of the frame path between the host's `frame(for:)` and `onPresented`. An id reported twice or never submitted is ignored; a refused frame
   registers no handler. The frames awaited are bounded, so a drawable that never reports (a layer on no
   display) leaks nothing: when a frame completes, every frame more than `maximumInFlight` submissions older is
@@ -1375,6 +1379,15 @@ Inside `HearthHarness`:
   counts share), each given the first cause that holds, `dropped`, `linkSkipped` (its target interval over 1.5x
   target), `lateToGlass` (its lag over half a period above the median lag, which cancels the constant) or
   `unattributed`, the lags less the median, the late frames' CPU, and the first 32 listed; no check reads it either.
+  GPU time per frame (HE-187, E-BENCH-13): from the loop's `onCompleted` (set by `attach(to:)`, cleared by
+  `stop()`), a frame built after the warm-up, before the end, whose command buffer times are finite with a start
+  above 0 and an end not below it, gives a sample (`RunMeasurements.gpu`, `gpuEndTime` less `gpuStartTime`;
+  `DeviceRun.gpuTime(start:end:)`) and its GPU end (`gpuEndTime` less engine time, the lag's construction), which go
+  onto the frame awaited or, when the display reported it first, onto its glass frame among the last 16
+  (`GlassFrame.gpu`, `gpuEnd`). `LateFrames.gpu` is the late frames' GPU times, and `Late.gpuEnd` a listed frame's
+  GPU end less the median GPU end, on the lag's scale: a late frame whose GPU end is at the median and whose lag is
+  not was late after the GPU. The report writes `display.gpuMs` and the late frames' `gpuMs` and `gpuEndMs`; no
+  check reads them.
   The first frame at or past warm-up plus duration ends it:
   texture bytes from `FrameLoop.textures.usage`, the footprint, `interacting` taken back, `onFinished` once.
   **The run reads no clock** (invariant 1): `DeviceRun.Stopwatch` is injected by the host and only measures; a
@@ -1385,8 +1398,8 @@ Inside `HearthHarness`:
   refused sort or a reading below the one before gives no sample); nothing else of the warm-up reads the stopwatch
   and no measured frame sorts. The report writes it beside the pass's samples of the same frames (`sort.paced`,
   no check, version 3), so a counted run says whether the sort costs more in the loop for its code or for the
-  state of the thread. `attach(to:)` sets the loop's `onPresented` and `onDisplayed`
-  (`stop()` clears both) and the host's flag
+  state of the thread. `attach(to:)` sets the loop's `onPresented`, `onDisplayed`, `onCompleted` and `onPhase`
+  (`stop()` clears them) and the host's flag
   `interacting` for the run: `ContentMotion` has no case for content that always moves, so that is how D3's
   policy is told to run at 60 without a touch (the run's `motion` is `.still`); the missing case is a
   follow-up of HE-133, not built. `DeviceRun.start(layer:device:trace:stopwatch:configuration:loop:)` is the
@@ -1686,8 +1699,9 @@ Inside `HearthHarness`:
 At `package` access, for the harness and not for a consumer (HE-27): `DrawList`, `IDColor`, `FrameCapture` and
 `OffscreenRenderer.capture(_:target:options:)` with `OffscreenRenderer.init(device:restrictions:textureBudget:idMap:)`,
 `TextureLibrary.described(budget:)` and `install(_:image:)`, `SceneJSON`, `SceneValue`, `SceneMembers`,
-`SceneSpelling`, and `FrameLoop.onDisplayed` with `DisplayedFrame` (HE-162, for the device run), and
-`FrameLoop.onPhase` with `FramePhase` and `FramePhaseMark` (HE-182, for the device run).
+`SceneSpelling`, and `FrameLoop.onDisplayed` with `DisplayedFrame` (HE-162, for the device run),
+`FrameLoop.onPhase` with `FramePhase` and `FramePhaseMark` (HE-182, for the device run), and `FrameLoop.onCompleted`
+with `CompletedFrame` (HE-187, for the device run).
 
 `HearthHost` (macOS):
 
@@ -1735,8 +1749,10 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
   `Stopwatch`, `playback`, `measurements`, `onFinished`, `loop`, `sortPass()`, `attach(to:)`,
   `layoutChanged(size:scale:)`, `stop()`, `report(name:device:)`), `PeakWavePlayback` with `Position` and
   `PlaybackView`, `MoverLooks` and `MoverSheet`, `SampleSummary`, `BudgetCheck`, `DeviceBudgets`,
-  `RunMeasurements` (since HE-182 `cpuPhases`, since HE-183 `glassFrames`, since HE-186 `pacedSort`) with `CPUPhase` and `CPUBreakdown`
-  (HE-182), `GlassFrame` and `LateFrames` with `Cause` and `Late` (HE-183), `DeviceRunReport`
+  `RunMeasurements` (since HE-182 `cpuPhases`, since HE-183 `glassFrames`, since HE-186 `pacedSort`, since HE-187
+  `gpu`) with `CPUPhase` and `CPUBreakdown`
+  (HE-182), `GlassFrame` (since HE-187 `gpu` and `gpuEnd`) and `LateFrames` with `Cause` and `Late` (HE-183; since
+  HE-187 `LateFrames.gpu` and `Late.gpuEnd`), `DeviceRunReport`
   with `Scene` (and since HE-158 `consoleLines`, `consoleBegin`, `consoleTag`, `consoleEnd`; since HE-176
   `carrierMessage`), `DeviceIdentity`, `DeviceRunFault`.
 - The oracle tier (HE-35): `OracleTier` (`vendor(export:tier:views:)`, `container(_:)`, `reference(_:pages:)`,
@@ -1874,7 +1890,8 @@ At `package` access, for the harness and not for a consumer (HE-27): `DrawList`,
 - **Device measurements** (HE-133): another scene on the device is another `FrameSource` that records into
   `RunMeasurements`, or `DeviceRun` over another playback; a new measure is a field there, a check in
   `DeviceBudgets.checks(for:)` and a key of the report, which is then a new `DeviceRunReport.version`; a key no
-  check reads (`cpuPhases`, HE-182; `lateFrames`, HE-183; `sort.paced`, HE-186) leaves the version, and the schema names the ticket a
+  check reads (`cpuPhases`, HE-182; `lateFrames`, HE-183; `sort.paced`, HE-186; `gpuMs` and the late frames'
+  `gpuMs` and `gpuEndMs`, HE-187) leaves the version, and the schema names the ticket a
   report without it predates. A finer cause of a late frame is a field of `GlassFrame` and a `LateFrames.Cause`. The shell
   stays a shell: what a test can hold belongs in `HearthHarness/Device`.
 - **Scenes**: a new subsystem adds a `HarnessScene` to `catalogue()` and its parts to `postcard`, or to `overlay`

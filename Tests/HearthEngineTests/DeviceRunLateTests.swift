@@ -336,15 +336,17 @@ import Testing
             "causes": .object(["dropped": .int(1), "lateToGlass": .int(1), "linkSkipped": .int(0), "unattributed": .int(0)]),
             "cpuMs": DeviceRunReportTests.summary(count: 1, max: "1.5", p50: "1.5", p99: "1.5"),
             "frames": .int(2),
+            // Glass frames without GPU values (HE-187): the keys are there and null.
+            "gpuMs": .null,
             "lagMs": DeviceRunReportTests.summary(count: 5, max: "16.5", p50: "0", p99: "16.5"),
             "listed": .array([
                 .object([
-                    "atMs": .number("100"), "cause": .string("lateToGlass"), "cpuMs": .number("1.5"), "lagMs": .number("16.5"),
-                    "presentedMs": .number("33.5"), "tickMs": .number("16.75"),
+                    "atMs": .number("100"), "cause": .string("lateToGlass"), "cpuMs": .number("1.5"), "gpuEndMs": .null,
+                    "gpuMs": .null, "lagMs": .number("16.5"), "presentedMs": .number("33.5"), "tickMs": .number("16.75"),
                 ]),
                 .object([
-                    "atMs": .number("200.5"), "cause": .string("dropped"), "cpuMs": .null, "lagMs": .number("0"),
-                    "presentedMs": .number("33"), "tickMs": .null,
+                    "atMs": .number("200.5"), "cause": .string("dropped"), "cpuMs": .null, "gpuEndMs": .null, "gpuMs": .null,
+                    "lagMs": .number("0"), "presentedMs": .number("33"), "tickMs": .null,
                 ]),
             ]),
         ])

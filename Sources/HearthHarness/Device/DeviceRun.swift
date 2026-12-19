@@ -9,7 +9,8 @@ import QuartzCore
 ///
 /// The run reads no clock (invariant 1). Frame intervals are differences of the frames' engine times, which
 /// the loop takes from the display link's targets; presented intervals are differences of the times the display
-/// reports each frame reached the glass (`presentedTime`, HE-162). CPU and sort time need a stopwatch, and the
+/// reports each frame reached the glass (`presentedTime`, HE-162); GPU times are those Metal reports for each frame's
+/// command buffer (`gpuStartTime`, `gpuEndTime`, HE-187). CPU and sort time need a stopwatch, and the
 /// host injects it: it measures, and nothing it returns reaches a frame.
 @MainActor
 public final class DeviceRun: FrameSource {
@@ -66,12 +67,14 @@ public final class DeviceRun: FrameSource {
     /// Warm-up frames described so far: the next one's paced sort sorts `sortFrame(warmupFrames)` (HE-186).
     private var warmupFrames = 0
 
-    /// A measured frame until the display reports it: its engine time, its target interval to the frame before
-    /// and, once presented, its CPU sample.
+    /// A measured frame until the display reports it: its engine time, its target interval to the frame before,
+    /// once presented its CPU sample, and once its command buffer completed its GPU time and GPU end (HE-187).
     private struct Awaited {
         var time: Double
         var tick: Double?
         var cpu: Double?
+        var gpu: Double?
+        var gpuEnd: Double?
     }
 
     /// The most frames awaited: the loop waits for at most 2 x 3 + 1 reports (`FrameLoop.maximumInFlight`), so an
@@ -240,11 +243,46 @@ public final class DeviceRun: FrameSource {
                 measurements.presentedIntervals.append(interval)
                 measurements.glassFrames.append(GlassFrame(
                     at: (time - first) * 1000, interval: interval, lag: (frame.presentedTime - time) * 1000,
-                    tick: entry?.tick, cpu: entry?.cpu, dropsBefore: dropsSinceGlass))
+                    tick: entry?.tick, cpu: entry?.cpu, dropsBefore: dropsSinceGlass, gpu: entry?.gpu,
+                    gpuEnd: entry?.gpuEnd))
             }
         }
         lastPresented = frame.presentedTime
         dropsSinceGlass = 0
+    }
+
+    /// A frame's command buffer completed (HE-187, E-BENCH-13). A frame built after the warm-up, by its engine time,
+    /// whose times are finite with a start above 0 and an end not below it, gives a GPU sample, `gpuEndTime` less
+    /// `gpuStartTime` in milliseconds, and its GPU end, `gpuEndTime` less its engine time; other times give none.
+    /// Both go onto the frame awaited with that engine time or, when the display reported it first, onto its glass
+    /// frame among the last `awaitedMost`: either order gives the same glass frame. Nothing is recorded before the
+    /// first frame or once the run has finished.
+    func completed(_ frame: CompletedFrame) {
+        guard !measurements.finished, let first else { return }
+        let time = frame.time.seconds
+        guard time - first >= Configuration.seconds(configuration.warmupSeconds),
+            let gpu = Self.gpuTime(start: frame.gpuStartTime, end: frame.gpuEndTime)
+        else { return }
+        let end = (frame.gpuEndTime - time) * 1000
+        measurements.gpu.append(gpu)
+        if let index = awaited.lastIndex(where: { $0.time == time }) {
+            awaited[index].gpu = gpu
+            awaited[index].gpuEnd = end
+            return
+        }
+        let at = (time - first) * 1000
+        let recent = measurements.glassFrames.indices.suffix(Self.awaitedMost)
+        if let index = recent.last(where: { measurements.glassFrames[$0].at == at }) {
+            measurements.glassFrames[index].gpu = gpu
+            measurements.glassFrames[index].gpuEnd = end
+        }
+    }
+
+    /// The GPU time of a command buffer in milliseconds, `nil` unless both times are finite, the start is above 0
+    /// (Metal reports 0 for a buffer it has no times for) and the end is not below the start.
+    static func gpuTime(start: Double, end: Double) -> Double? {
+        guard start.isFinite, end.isFinite, start > 0, end >= start else { return nil }
+        return (end - start) * 1000
     }
 
     /// The rate a content rate prefers, 0 when paused.
@@ -295,6 +333,7 @@ public final class DeviceRun: FrameSource {
         self.loop = loop
         loop.onPresented = { [weak self] _ in self?.presented() }
         loop.onDisplayed = { [weak self] frame in self?.displayed(frame) }
+        loop.onCompleted = { [weak self] frame in self?.completed(frame) }
         loop.onPhase = { [weak self] phase in self?.passed(phase) }
         loop.interacting = !measurements.finished
     }
@@ -310,6 +349,7 @@ public final class DeviceRun: FrameSource {
         loop?.interacting = false
         loop?.onPresented = nil
         loop?.onDisplayed = nil
+        loop?.onCompleted = nil
         loop?.onPhase = nil
         loop?.invalidate()
         loop = nil

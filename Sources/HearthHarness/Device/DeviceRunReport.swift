@@ -110,6 +110,7 @@ public struct DeviceRunReport: Sendable, Hashable {
                 "frames": .int(measurements.frames),
                 "framesRefused": .int(measurements.refusedFrames),
                 "framesUnderRate": .int(measurements.framesUnderRate),
+                "gpuMs": summary(measurements.gpu),
                 "lateFrames": Self.late(LateFrames(measurements.glassFrames)),
                 "presentedIntervalMs": summary(measurements.presentedIntervals),
                 "presentsDropped": .int(measurements.presentsDropped),
@@ -176,9 +177,10 @@ public struct DeviceRunReport: Sendable, Hashable {
     }
 
     /// `display.lateFrames` (HE-183): `null` without an analysis; else `frames`, `causes` (every cause by its name),
-    /// `lagMs` and `cpuMs` (summaries, `cpuMs` `null` without one) and `listed`, one object per listed late frame:
-    /// `atMs`, `cause`, `cpuMs`, `lagMs` (less the median), `presentedMs`, `tickMs`, a value missing or not finite
-    /// `null` (`LateFrames` has refused the others not finite).
+    /// `lagMs`, `cpuMs` and `gpuMs` (summaries, `cpuMs` and `gpuMs` `null` without one) and `listed`, one object per
+    /// listed late frame: `atMs`, `cause`, `cpuMs`, `gpuEndMs` (less the median, HE-187), `gpuMs` (HE-187), `lagMs`
+    /// (less the median), `presentedMs`, `tickMs`, a value missing or not finite `null` (`LateFrames` has refused
+    /// the others not finite).
     static func late(_ late: LateFrames?) -> SceneJSON {
         guard let late else { return .null }
         func finite(_ value: Double?) -> SceneJSON {
@@ -193,11 +195,13 @@ public struct DeviceRunReport: Sendable, Hashable {
             "causes": .object(causes),
             "cpuMs": json(late.cpu),
             "frames": .int(late.frames),
+            "gpuMs": json(late.gpu),
             "lagMs": json(late.lag),
             "listed": .array(late.listed.map { listed in
                 .object([
                     "atMs": .double(listed.frame.at), "cause": .string(listed.cause.rawValue),
-                    "cpuMs": finite(listed.frame.cpu), "lagMs": .double(listed.lag),
+                    "cpuMs": finite(listed.frame.cpu), "gpuEndMs": finite(listed.gpuEnd), "gpuMs": finite(listed.frame.gpu),
+                    "lagMs": .double(listed.lag),
                     "presentedMs": .double(listed.frame.interval), "tickMs": finite(listed.frame.tick),
                 ])
             }),
@@ -271,6 +275,14 @@ public struct DeviceRunReport: Sendable, Hashable {
                 "sort paced in the warm-up, \(measurements.pacedSort.count) frames: p50 \(text(paced?.p50)), p99 "
                     + "\(text(paced?.p99)), max \(text(paced?.maximum)) ms; the sort pass on them: p50 "
                     + "\(text(pass?.p50)), p99 \(text(pass?.p99)), max \(text(pass?.maximum)) ms")
+        }
+        // The GPU time per frame, when the run has samples (HE-187), and that of the late frames.
+        if let gpu = SampleSummary(measurements.gpu) {
+            func text(_ value: Double?) -> String { value.map { Self.text($0) } ?? "-" }
+            let late = LateFrames(measurements.glassFrames)?.gpu
+            lines.append(
+                "GPU per frame, \(gpu.count) frames: p50 \(text(gpu.p50)), p99 \(text(gpu.p99)), max "
+                    + "\(text(gpu.maximum)) ms; of the late p50 \(text(late?.p50)), p99 \(text(late?.p99)) ms")
         }
         return lines
     }

@@ -21,6 +21,7 @@ final class MetalFrameSubmitter: FrameSubmitter {
     let textures: TextureLibrary
     var onCompletion: ((SubmissionID, CommandBufferOutcome) -> Void)?
     var onPresentation: ((SubmissionID, Double) -> Void)?
+    var onGPUTimes: ((SubmissionID, Double, Double) -> Void)?
     /// Told each `FramePhase` a submit passes (HE-182): `sortBegins` and `sorted` by the plan, the rest here.
     var onPhase: FramePhaseMark?
     /// The box sort's cycles in the frame last submitted.
@@ -156,7 +157,9 @@ final class MetalFrameSubmitter: FrameSubmitter {
         next += 1
         commands.addCompletedHandler { [weak self] buffer in
             let outcome = CommandBufferOutcome(status: buffer.status, error: buffer.error)
-            Task { @MainActor in self?.finished(id, outcome) }
+            // Metal's times for the buffer (HE-187): read here, where they are final, and handed on with the outcome.
+            let gpu = (start: buffer.gpuStartTime, end: buffer.gpuEndTime)
+            Task { @MainActor in self?.finished(id, outcome, gpu: gpu) }
         }
         buffers[id] = (commands, plan)
         slots.hold(slot, for: id)
@@ -177,7 +180,12 @@ final class MetalFrameSubmitter: FrameSubmitter {
         buffers[id]?.commands.waitUntilScheduled()
     }
 
-    private func finished(_ id: SubmissionID, _ outcome: CommandBufferOutcome) {
+    /// A frame's command buffer ended: a completed one's GPU times go to `onGPUTimes` first, while the loop still has
+    /// the frame in flight (HE-187), then the slot is released and `onCompletion` told.
+    private func finished(_ id: SubmissionID, _ outcome: CommandBufferOutcome, gpu: (start: Double, end: Double)) {
+        if outcome == .completed {
+            onGPUTimes?(id, gpu.start, gpu.end)
+        }
         buffers[id] = nil
         slots.release(id)
         #if HEARTH_DEBUG_REPORT

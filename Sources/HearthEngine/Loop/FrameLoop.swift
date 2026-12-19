@@ -148,6 +148,17 @@ package struct DisplayedFrame: Sendable, Hashable {
     package var presented: Bool { presentedTime > 0 }
 }
 
+/// A submitted frame whose command buffer completed (HE-187, E-BENCH-13): the engine time it was built for and the
+/// times Metal reports for its command buffer. For the harness's device run, which tells a frame late on the GPU
+/// from one late after it. The times are Metal's, as `presentedTime` is the drawable's: no clock is read.
+package struct CompletedFrame: Sendable, Hashable {
+    /// The engine time the frame was built for (its link target).
+    package let time: EngineTime
+    /// Host seconds, `MTLCommandBuffer.gpuStartTime` and `gpuEndTime`, as Metal gave them (0 when it has none).
+    package let gpuStartTime: Double
+    package let gpuEndTime: Double
+}
+
 /// A point the on-screen frame path passes, once each per frame it submits and in this order (HE-182, E-BENCH-10):
 /// what a host's stopwatch reads to break the CPU time of a frame into phases. The engine reads no clock
 /// (invariant 1); it calls the hook it is handed and nothing else, and the hook sees no value of the frame. A frame
@@ -228,6 +239,9 @@ protocol FrameSubmitter: AnyObject {
     /// (0 when it never reached the glass). The submitter registers the drawable's presented handler before the
     /// present (HE-162).
     var onPresentation: ((SubmissionID, Double) -> Void)? { get set }
+    /// Called on the main actor for a submitted frame whose command buffer completed, right before `onCompletion`:
+    /// its id and the buffer's `gpuStartTime` and `gpuEndTime` (HE-187). A failed buffer gives none.
+    var onGPUTimes: ((SubmissionID, Double, Double) -> Void)? { get set }
     /// Called at each `FramePhase` a submit passes, in order, on the main actor (HE-182).
     var onPhase: FramePhaseMark? { get set }
     var maxTextureSide: Int { get }
@@ -341,6 +355,11 @@ public final class FrameLoop {
     /// frame's engine time and its `presentedTime` (HE-162). Reports come in the order the display gives them.
     package var onDisplayed: ((DisplayedFrame) -> Void)?
 
+    /// Called once per submitted frame whose command buffer completed, on the main actor, before the loop's own
+    /// completion bookkeeping: the frame's engine time and its command buffer's GPU times (HE-187, E-BENCH-13).
+    /// Completions come in the order Metal gives them; a failed buffer gives none.
+    package var onCompleted: ((CompletedFrame) -> Void)?
+
     /// Called at each `FramePhase` the frame path passes, in order, inside the link's callback between the host's
     /// `frame(for:)` and `onPresented` (HE-182, E-BENCH-10): for the harness's device run, whose stopwatch breaks the
     /// frame's CPU time into phases. The submitter's own hook; nil, the frame path calls nothing.
@@ -372,8 +391,9 @@ public final class FrameLoop {
     private var pixelsPerPoint = 1.0
     private var inFlight = 0
     private var lastSubmission: SubmissionID?
-    /// The activation each frame in flight was submitted in (`LifecycleGate.activation`).
-    private var submittedIn: [SubmissionID: Int] = [:]
+    /// The activation each frame in flight was submitted in (`LifecycleGate.activation`) and the engine time it was
+    /// built for (HE-187).
+    private var submittedIn: [SubmissionID: (activation: Int, time: EngineTime)] = [:]
     /// The engine time of each submitted frame whose presentation the display has not reported yet, and may still:
     /// bounded by `forgetPresentations(before:)`, so a drawable that never reports leaks nothing.
     private var awaitingPresentation: [SubmissionID: EngineTime] = [:]
@@ -431,6 +451,7 @@ public final class FrameLoop {
         link.onTick = { [weak self] tick in self?.tick(tick) }
         submitter.onCompletion = { [weak self] id, outcome in self?.completed(id, outcome) }
         submitter.onPresentation = { [weak self] id, presentedTime in self?.displayed(id, presentedTime) }
+        submitter.onGPUTimes = { [weak self] id, start, end in self?.gpuTimed(id, start: start, end: end) }
         systemConditions?.onChange = { [weak self] lowPower, thermal in self?.setSystem(lowPower: lowPower, thermal: thermal) }
         memoryWarnings?.onWarning = { [weak self] level in self?.memoryWarning(level) }
         if let systemConditions {
@@ -624,7 +645,7 @@ public final class FrameLoop {
             #if HEARTH_DEBUG_REPORT
             debugFrame = submitter.recorded.map { DebugFrame(time: clock.time, recorded: $0) }
             #endif
-            submittedIn[id] = gate.activation
+            submittedIn[id] = (gate.activation, clock.time)
             awaitingPresentation[id] = clock.time
             inFlight += 1
             stats.framesEncoded += 1
@@ -651,7 +672,7 @@ public final class FrameLoop {
 
     private func completed(_ id: SubmissionID, _ outcome: CommandBufferOutcome) {
         inFlight = Swift.max(0, inFlight - 1)
-        let activation = submittedIn.removeValue(forKey: id)
+        let activation = submittedIn.removeValue(forKey: id)?.activation
         forgetPresentations(before: id.value - FrameLoop.maximumInFlight)
         guard case .failed(let failure) = outcome else { return }
         // A frame whose command buffer failed is not waited for on the glass.
@@ -664,6 +685,14 @@ public final class FrameLoop {
         case .other:
             break
         }
+    }
+
+    /// A frame in flight's command buffer completed with these GPU times (HE-187): handed to `onCompleted` with the
+    /// frame's engine time. The submitter tells it before the completion, while the frame is still in flight; an
+    /// id that is not (never submitted, completed before) is ignored.
+    func gpuTimed(_ id: SubmissionID, start: Double, end: Double) {
+        guard let time = submittedIn[id]?.time else { return }
+        onCompleted?(CompletedFrame(time: time, gpuStartTime: start, gpuEndTime: end))
     }
 
     /// Stops waiting for the presentation of every frame with an id below `floor` (HE-162). Called with the id of

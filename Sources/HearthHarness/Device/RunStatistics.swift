@@ -229,14 +229,25 @@ public struct GlassFrame: Sendable, Hashable {
     public var cpu: Double?
     /// Measured frames the display reported never presented since the frame on the glass before it.
     public var dropsBefore: Int
+    /// Its GPU time (HE-187, E-BENCH-13), its command buffer's `gpuEndTime` less `gpuStartTime`; `nil` without a
+    /// usable reading (`DeviceRun` keeps none but finite times, a start above 0 and an end not below it).
+    public var gpu: Double?
+    /// Its command buffer's `gpuEndTime` less its engine time: the time from its target to the GPU's end, plus the
+    /// constant `lag` has, so only differences between frames mean anything; `nil` when `gpu` is.
+    public var gpuEnd: Double?
 
-    public init(at: Double, interval: Double, lag: Double, tick: Double?, cpu: Double?, dropsBefore: Int) {
+    public init(
+        at: Double, interval: Double, lag: Double, tick: Double?, cpu: Double?, dropsBefore: Int, gpu: Double? = nil,
+        gpuEnd: Double? = nil
+    ) {
         self.at = at
         self.interval = interval
         self.lag = lag
         self.tick = tick
         self.cpu = cpu
         self.dropsBefore = dropsBefore
+        self.gpu = gpu
+        self.gpuEnd = gpuEnd
     }
 }
 
@@ -264,6 +275,10 @@ public struct RunMeasurements: Sendable, Hashable {
     /// frame's CPU sample. A frame without a full breakdown has its CPU sample and no entry here. Empty, or every
     /// phase with the same count.
     public var cpuPhases: [CPUPhase: [Double]] = [:]
+    /// Milliseconds of GPU time, `gpuEndTime` less `gpuStartTime` of the command buffer, per frame built after the
+    /// warm-up whose buffer completed with a usable reading while the run measured (HE-187, E-BENCH-13), in the
+    /// order Metal reported them; a frame never on the glass included.
+    public var gpu: [Double] = []
     public var refusedFrames = 0
     /// Frames presented while the loop's content rate preferred less than `DeviceBudgets.framesPerSecond`.
     public var framesUnderRate = 0

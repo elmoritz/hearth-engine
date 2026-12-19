@@ -40,7 +40,7 @@ milliseconds.
 | `evidence` | boolean | Derived: `device.floor` and `display.finished`. Only a report with `true` is a measurement of the device rows; any other is a rehearsal, whatever its numbers |
 | `device` | object | `model` (the model identifier, `hw.machine`), `gpu` (the Metal device's name), `system` (the system's version as it words it), `floor` (the model is `iPad12,1` or `iPad12,2`, the iPad (9th gen) of D2) |
 | `scene` | object | `name`, `frames` (frames of the trace), `ticksPerSecond`, `fullestSortables` (the most movers one frame holds) |
-| `display` | object | The run on the display. `finished` (it reached its duration), `frames` (frames described after the warm-up), `framesRefused`, `framesUnderRate` (frames presented while the loop's content rate preferred under 60), `presentsDropped` (frames built after the warm-up that the display reported never presented), `targetIntervalMs` (1000 / 60), `presentedIntervalMs`, `tickIntervalMs` and `cpuMs`: a summary or `null`; `cpuPhases`: the CPU samples broken down by phase (HE-182), or `null`; `lateFrames`: the presented intervals over 1.5x target, each attributed (HE-183), or `null` |
+| `display` | object | The run on the display. `finished` (it reached its duration), `frames` (frames described after the warm-up), `framesRefused`, `framesUnderRate` (frames presented while the loop's content rate preferred under 60), `presentsDropped` (frames built after the warm-up that the display reported never presented), `targetIntervalMs` (1000 / 60), `presentedIntervalMs`, `tickIntervalMs` and `cpuMs`: a summary or `null`; `gpuMs`: the GPU time per frame (HE-187), a summary or `null`; `cpuPhases`: the CPU samples broken down by phase (HE-182), or `null`; `lateFrames`: the presented intervals over 1.5x target, each attributed (HE-183), or `null` |
 | `sort` | object | The sort pass. `timeMs`: a summary or `null`; `pairTestsMax`: the most box pairs one frame's sort tested; `paced`: the same frames sorted once per frame of the warm-up, in the loop (HE-186), or `null` |
 | `memory` | object | `textureBytes` (resident bytes of the loop's texture library at the end, or `null`), `footprintBytes` (`phys_footprint` at the end, or `null`) |
 | `checks` | array | One per budget, in a fixed order: `id` (the device row), `measure`, `value` (or `null`), `limit` (the most the value may be), `unit`, `source` (the catalogue row or decision the limit is quoted from), `verdict` |
@@ -89,6 +89,21 @@ included, to its target), `cause`, `cpuMs`, `lagMs` (less the median), `presente
 `tickMs` (its target interval), a value the run does not have `null`. The counts are whole; the list is a sample
 that keeps the report one short line when carried. `lateFrames` is `null` without a presented interval. It changes
 no check, so the version stays 3: a version 3 report without the key is from a runner before HE-183.
+
+`gpuMs` (HE-187, E-BENCH-13) summarises the GPU time of each frame built after the warm-up whose command buffer
+completed while the run measured: the buffer's `gpuEndTime` less its `gpuStartTime`, the times Metal reports for it,
+in milliseconds; a frame the display never presented included. A reading with a time not finite, a start of 0
+(Metal has no times for the buffer) or an end below the start gives none; a failed buffer gives none. `lateFrames`
+then holds `gpuMs` too, the summary of the late frames' GPU times (`null` when none has one), and each listed frame
+`gpuMs` (its GPU time) and `gpuEndMs`: its `gpuEndTime` less its engine time, less the median of that over every
+frame that ends a presented interval and has one. Like `lagMs`, it is measured from the frame's link target and the
+run's constant cancels in the median, so the two read on one scale: how much later than the run's usual frame the
+GPU finished it, and how much later it reached the glass. A late frame whose `gpuEndMs` is near 0 while its `lagMs`
+is a period or more was late after the GPU (the drawable, the present, the display); one whose `gpuEndMs` moved with
+its `lagMs` was late on the GPU, by its own work when its `gpuMs` grew too, or waiting for a GPU busy with other work
+when it did not. That `gpuEndTime`, `presentedTime` and the link's target share the host time base is taken from
+Apple's documentation of the three and is not confirmed on a device. A value the run does not have is `null`. The
+keys change no check, so the version stays 3: a version 3 report without them is from a runner before HE-187.
 
 `sort.paced` (HE-186, E-BENCH-12) is the sort pass's sort in the loop's rhythm. The sort pass sorts frame k of the
 playback (at k / 60 s) for k from 0, back to back, before any loop exists. In the warm-up, the k-th frame the loop asks

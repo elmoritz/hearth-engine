@@ -84,6 +84,7 @@ final class FakeLayer: DrawableLayer {
 final class FakeSubmitter: FrameSubmitter {
     var onCompletion: ((SubmissionID, CommandBufferOutcome) -> Void)?
     var onPresentation: ((SubmissionID, Double) -> Void)?
+    var onGPUTimes: ((SubmissionID, Double, Double) -> Void)?
     var onPhase: FramePhaseMark?
     /// The phases a submit tells `onPhase`, in the order given: none unless a test says (HE-182). A refused submit
     /// tells the first `phasesBeforeRefusal` of them and then throws.
@@ -171,7 +172,12 @@ final class FakeSubmitter: FrameSubmitter {
         waits.append(id)
     }
 
-    func complete(_ id: SubmissionID, _ outcome: CommandBufferOutcome = .completed) {
+    /// The frame's command buffer ended. With `gpu`, its GPU times are handed to `onGPUTimes` first, as the real
+    /// submitter hands Metal's for a buffer that completed (HE-187); without, none are, as for a failed buffer.
+    func complete(_ id: SubmissionID, _ outcome: CommandBufferOutcome = .completed, gpu: (start: Double, end: Double)? = nil) {
+        if let gpu {
+            onGPUTimes?(id, gpu.start, gpu.end)
+        }
         pending.removeAll { $0 == id }
         #if HEARTH_DEBUG_REPORT
         for done in taken.removeValue(forKey: id) ?? [] {
