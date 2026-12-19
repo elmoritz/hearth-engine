@@ -1392,7 +1392,7 @@ Inside `HearthHarness`:
   not was late after the GPU. The report writes `display.gpuMs` and the late frames' `gpuMs` and `gpuEndMs`; no
   check reads them.
   The first frame at or past warm-up plus duration ends it:
-  texture bytes from `FrameLoop.textures.usage`, the footprint, `interacting` taken back, `onFinished` once.
+  texture bytes from `FrameLoop.textures.usage`, the footprint, `motion` back to `.still`, `onFinished` once.
   **The run reads no clock** (invariant 1): `DeviceRun.Stopwatch` is injected by the host and only measures; a
   reading below the one before gives no sample. `sortPass()` times `SpriteOrder.sortCost` once per playback
   frame at 60 per second (`sortFrame(_:)`), off the frame path, before any loop exists. The paced sort (HE-186,
@@ -1402,9 +1402,9 @@ Inside `HearthHarness`:
   and no measured frame sorts. The report writes it beside the pass's samples of the same frames (`sort.paced`,
   no check, version 3), so a counted run says whether the sort costs more in the loop for its code or for the
   state of the thread. `attach(to:)` sets the loop's `onPresented`, `onDisplayed`, `onCompleted` and `onPhase`
-  (`stop()` clears them) and the host's flag
-  `interacting` for the run, so D3's policy runs at 60 without a touch (the run's `motion` is `.still`; HE-152
-  gives it a case of its own). `DeviceRun.start(layer:device:trace:stopwatch:configuration:loop:)` is the
+  (`stop()` clears them). The run's `motion` is `.moving` until it has finished and `.still` after (HE-152), so
+  D3's policy runs the display at 60 without a touch while it measures and the tick that ends it pauses the loop;
+  the run never writes the host's flag `interacting`. `DeviceRun.start(layer:device:trace:stopwatch:configuration:loop:)` is the
   one entry point a host calls: placeholder sheets, the 2:1 diamond, the sort pass, a `FrameLoop` on the
   layer, every sheet loaded into the loop's library, attached; what the engine refuses is
   `DeviceRunFault.engine`. `DeviceRunReport` is the result: `encoded()` is `hearth.device-run` version 3

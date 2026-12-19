@@ -7,7 +7,7 @@ import os
 @MainActor
 public protocol FrameSource: AnyObject {
     /// Whether anything moves without the host saying so. Read on every tick and on every input change; a change
-    /// from `.still` to `.ambient` needs a `setNeedsFrame` to wake a paused loop.
+    /// away from `.still` needs a `setNeedsFrame` to wake a paused loop.
     var motion: ContentMotion { get }
     /// The frame for this moment, as an immutable value: the encode reads only it.
     func frame(for context: FrameContext) -> FrameDescription

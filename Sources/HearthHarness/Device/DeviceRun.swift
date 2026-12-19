@@ -92,9 +92,10 @@ public final class DeviceRun: FrameSource {
         awaited.reserveCapacity(Self.awaitedMost)
     }
 
-    /// Nothing is ambient: the run states `interacting` while it measures (`attach`), which is how D3's policy
-    /// is told that the content moves.
-    public var motion: ContentMotion { .still }
+    /// The wave walks on every frame with nobody touching: `.moving` until the run has finished, so D3's policy
+    /// runs the display at its interaction rate (HE-152), and `.still` after, so the loop pauses. The run never
+    /// writes the host's `interacting`.
+    public var motion: ContentMotion { measurements.finished ? .still : .moving }
 
     /// The playback's frame at the time since the run's first frame, fitted to the view the host laid out.
     /// A warm-up frame times the sort pass's frame of its place once (`pace`, HE-186). After the warm-up each frame
@@ -297,7 +298,7 @@ public final class DeviceRun: FrameSource {
         measurements.finished = true
         measurements.textureBytes = loop?.textures.usage.bytes
         measurements.footprintBytes = Footprint.current()
-        loop?.interacting = false
+        // `motion` is `.still` from here: the tick that called this applies the rate as it ends.
         onFinished?()
     }
 
@@ -326,16 +327,14 @@ public final class DeviceRun: FrameSource {
         measurements.sortPairTests = pairTests
     }
 
-    /// Makes the run the one `loop` reports its presented frames and its frame path's phases to, and states
-    /// `interacting` until the run has finished, so the policy runs the display at its interaction rate without a
-    /// touch (D3).
+    /// Makes the run the one `loop` reports its presented frames and its frame path's phases to. The rate is the
+    /// run's `motion`, which the loop reads as its source; `interacting` stays the host's.
     public func attach(to loop: FrameLoop) {
         self.loop = loop
         loop.onPresented = { [weak self] _ in self?.presented() }
         loop.onDisplayed = { [weak self] frame in self?.displayed(frame) }
         loop.onCompleted = { [weak self] frame in self?.completed(frame) }
         loop.onPhase = { [weak self] phase in self?.passed(phase) }
-        loop.interacting = !measurements.finished
     }
 
     /// The host's view changed size or scale: the frames are fitted to it and the loop is told.
@@ -346,7 +345,6 @@ public final class DeviceRun: FrameSource {
 
     /// Ends the run's hold on its loop: the loop stops for good and is let go.
     public func stop() {
-        loop?.interacting = false
         loop?.onPresented = nil
         loop?.onDisplayed = nil
         loop?.onCompleted = nil

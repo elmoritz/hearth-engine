@@ -88,7 +88,7 @@ struct RunRig {
         #expect(rig.submitter.submitted[3].frame.camera == rig.run.playback.camera(fitting: view))
         #expect(rig.submitter.submitted[3].frame.camera != nil)
         #expect(rig.submitter.submitted[3].frame != rig.submitter.submitted[2].frame)
-        #expect(rig.run.motion == .still)
+        #expect(rig.run.motion == .moving)
     }
 
     @Test func `E-BENCH-3 the run ends at the first frame at or past its duration and records nothing after`() throws {
@@ -122,30 +122,41 @@ struct RunRig {
         #expect(rig.run.measurements == done && finished == 1 && rig.watch.readings == readings)
     }
 
-    @Test func `E-BENCH-3 attach states interacting and the end takes it back`() throws {
+    @Test func `E-BENCH-3 the run states moving content and the end takes it back`() throws {
         let rig = try RunRig()
         #expect(rig.run.loop === rig.loop)
-        #expect(rig.loop.interacting)
+        // The content moves on every frame and nobody touches it: the interaction rate, no touch stated.
+        #expect(rig.run.motion == .moving)
+        #expect(!rig.loop.interacting)
         #expect(rig.loop.contentRate == .running(FramePolicy.interaction, ambience: true))
         #expect(!rig.link.isPaused)
-        for _ in 0..<7 { rig.fire() }
+        for _ in 0..<6 {
+            rig.fire()
+            #expect(!rig.loop.interacting && rig.run.motion == .moving)
+            #expect(rig.loop.contentRate == .running(FramePolicy.interaction, ambience: true))
+        }
+        // The frame that ends the run takes it back: nothing moves, the loop pauses.
+        rig.fire()
         #expect(rig.run.measurements.finished)
+        #expect(rig.run.motion == .still)
         #expect(!rig.loop.interacting)
         #expect(rig.loop.contentRate == .paused)
         #expect(rig.link.isPaused)
-        // A finished run attached again states nothing.
+        // A finished run attached again states nothing, and leaves the host's flag as the host set it.
         rig.loop.interacting = true
         rig.run.attach(to: rig.loop)
-        #expect(!rig.loop.interacting)
+        #expect(rig.loop.interacting)
+        #expect(rig.run.motion == .still)
+        rig.loop.interacting = false
         // The rate a content rate prefers: nothing when paused.
         #expect(DeviceRun.preferred(.paused) == 0)
         #expect(DeviceRun.preferred(.running(FramePolicy.interaction, ambience: true)) == 60)
         #expect(DeviceRun.preferred(.running(FramePolicy.ambience, ambience: true)) == 20)
-        // Stopped, the run lets its loop go and the loop is over.
+        // Stopped, the run lets its loop go and the loop is over; the host's flag is not the run's to write.
         rig.loop.interacting = true
         rig.run.stop()
         #expect(rig.run.loop == nil)
-        #expect(rig.link.invalidated && rig.loop.onPresented == nil && !rig.loop.interacting)
+        #expect(rig.link.invalidated && rig.loop.onPresented == nil && rig.loop.interacting)
         rig.run.stop()
         rig.run.layoutChanged(size: CGSize(width: 10, height: 10), scale: 1)
     }
@@ -501,8 +512,8 @@ struct RunRig {
         #expect(run.measurements.sortPairTests > 0)
         #expect(watch.readings == 8)
         #expect(run.measurements.frames == 0 && !run.measurements.finished)
-        // Attached: the policy runs at 60 without a touch, on the 2:1 diamond.
-        #expect(loop.interacting)
+        // Attached: the content moves, so the policy runs at 60 without a touch, on the 2:1 diamond.
+        #expect(!loop.interacting && run.motion == .moving)
         #expect(loop.contentRate == .running(FramePolicy.interaction, ambience: true))
         #expect(run.playback.frames.count == 90)
         #expect(run.playback.frames[0].projection == (try CorpusProjection.diamond2to1.grid()))
