@@ -689,10 +689,10 @@ public final class FrameLoop {
 
     /// A frame in flight's command buffer completed with these GPU times (HE-187): handed to `onCompleted` with the
     /// frame's engine time. The submitter tells it before the completion, while the frame is still in flight; an
-    /// id that is not (never submitted, completed before) is ignored.
+    /// id that is not (never submitted, completed before) is ignored, and nothing is looked up while nobody listens.
     func gpuTimed(_ id: SubmissionID, start: Double, end: Double) {
-        guard let time = submittedIn[id]?.time else { return }
-        onCompleted?(CompletedFrame(time: time, gpuStartTime: start, gpuEndTime: end))
+        guard let onCompleted, let time = submittedIn[id]?.time else { return }
+        onCompleted(CompletedFrame(time: time, gpuStartTime: start, gpuEndTime: end))
     }
 
     /// Stops waiting for the presentation of every frame with an id below `floor` (HE-162). Called with the id of
