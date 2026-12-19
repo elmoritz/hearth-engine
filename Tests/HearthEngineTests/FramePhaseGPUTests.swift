@@ -227,7 +227,7 @@ import Testing
         let playback = pinned.playback
         let reading = Self.stopwatch()
         // D-WAVE-2's frames: as many as the run's sort pass takes, at its rate, over five passes. A debug build's
-        // unoptimised sort is some fifty times the release's and says nothing of it (E-BENCH-10's profile): it
+        // unoptimised sort is some seventy times the release's and says nothing of it (E-BENCH-10's profile): it
         // runs the first 30 frames twice, so that the test step keeps its time and every path is still run.
         #if DEBUG
         let (count, passes) = (30, 2)

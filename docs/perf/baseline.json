@@ -26,6 +26,26 @@
    "unit": "bytes",
    "value": 245760.0
   },
+  "bench.sort_in_loop_p50": {
+   "kind": "time",
+   "unit": "ms",
+   "value": 0.181125
+  },
+  "bench.sort_in_loop_p99": {
+   "kind": "time",
+   "unit": "ms",
+   "value": 0.215459
+  },
+  "bench.sort_isolated_p50": {
+   "kind": "time",
+   "unit": "ms",
+   "value": 0.174458
+  },
+  "bench.sort_isolated_p99": {
+   "kind": "time",
+   "unit": "ms",
+   "value": 0.208333
+  },
   "draws.ground_and_two_overlay_layers": {
    "kind": "count",
    "unit": "draws",
