@@ -63,6 +63,43 @@ import Testing
         #expect(rig.loop.presented?.picking.hits(at: ViewPoint(x: 45, y: 15)).isEmpty == true)
     }
 
+    @Test func `E-LAYER-7 E-PICK-5 the loop keeps the last frame on a refused camera and draws the next`() throws {
+        let rig = LoopRig()
+        rig.submitter.options = RenderOptions(visibleTileLimit: 64)
+        rig.submitter.refusesWhatThePlanRefuses = true
+        // Cells of 4 points under a camera at scale 1 on the @2x display: 25 by 12.5 cells, so a layer of 8 by 8
+        // shows whole. 64 tiles is exactly the ceiling.
+        rig.source.quads = []
+        rig.source.projection = try GridProjection.orthogonal(cell: 4)
+        rig.source.camera = try Camera(scale: 1, translation: .zero, pixelsPerPoint: 2)
+        let tiles = (0..<64).map { Tile(at: LatticePoint(i: $0 % 8, j: $0 / 8), fill: .color(.green)) }
+        let atCeiling = try TileLayer(bounds: GridBounds(i: 0...15, j: 0...15)).edit(setting: tiles)
+        let past = try TileLayer(bounds: GridBounds(i: 0...15, j: 0...15)).edit(setting: tiles + [Tile(at: LatticePoint(i: 8, j: 0), fill: .color(.green))])
+        rig.source.tileLayers = [atCeiling]
+        rig.source.sprites = [Self.sprite(at: 0, id: 1)]
+        rig.settle()
+        #expect(rig.frames == 1 && rig.events.isEmpty)
+        let shown = try #require(rig.loop.presented)
+        // One tile past the ceiling, on three ticks: refused before anything is submitted, reported once, and the
+        // frame on the glass is still the last one, picking and all.
+        rig.source.tileLayers = [past]
+        rig.source.sprites = [Self.sprite(at: 40, id: 2)]
+        for _ in 0..<3 {
+            rig.loop.setNeedsFrame()
+            rig.link.fire()
+        }
+        #expect(rig.frames == 1 && rig.events == [.frameRefused(.tooManyVisibleTiles(count: 65, limit: 64))])
+        #expect(rig.loop.presented?.time == shown.time && rig.loop.presented?.picking == shown.picking)
+        #expect(rig.loop.presented?.picking.hits(at: ViewPoint(x: 5, y: 15)) == [PickID(1)])
+        // Back at the ceiling: the next frame draws and is the one presented.
+        rig.source.tileLayers = [atCeiling]
+        rig.loop.setNeedsFrame()
+        rig.link.fire()
+        #expect(rig.frames == 2 && rig.events.count == 1)
+        let next = try #require(rig.loop.presented)
+        #expect(next.time > shown.time && next.picking.hits(at: ViewPoint(x: 45, y: 15)) == [PickID(2)])
+    }
+
     @Test func `E-PICK-5 a query on a paused scene requests no frame`() throws {
         let rig = LoopRig()
         rig.source.quads = []

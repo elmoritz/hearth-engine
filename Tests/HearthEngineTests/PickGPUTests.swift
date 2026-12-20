@@ -150,6 +150,38 @@ import Testing
         submitter.waitUntilScheduled(id)
     }
 
+    @Test(.requiresGPU) func `E-LAYER-7 E-PICK-5 the real submitter refuses past the ceiling before its instance buffer`() async throws {
+        let device = try LoopGPUTests.device()
+        let (layer, surface) = try LoopGPUTests.surface()
+        layer.drawableSize = CGSize(width: 64, height: 32)
+        let warmup = try await MetalBackend.warm(device: device, restrictions: .none, targetFormats: [.bgra8Unorm])
+        let submitter = try MetalFrameSubmitter(
+            backend: MetalBackend(device: device, warmup: warmup), options: RenderOptions(visibleTileLimit: 64))
+        // Cells of 4 pixels: the 64x32 drawable shows lattice points 0...15 by 0...7, so a layer of 8 by 8 shows
+        // whole, exactly the ceiling; one more tile is past it.
+        let projection = try GridProjection.orthogonal(cell: 4)
+        let tiles = (0..<64).map { Tile(at: LatticePoint(i: $0 % 8, j: $0 / 8), fill: .color(.green)) }
+        let atCeiling = try TileLayer(bounds: GridBounds(i: 0...15, j: 0...15)).edit(setting: tiles)
+        let past = try TileLayer(bounds: GridBounds(i: 0...15, j: 0...15)).edit(setting: tiles + [Tile(at: LatticePoint(i: 8, j: 0), fill: .color(.green))])
+        func frame(_ ground: TileLayer.Snapshot, hit: UInt64) -> FrameDescription {
+            let sprite = Sprite(rect: PixelRect(x: 4, y: 4, width: 8, height: 8), layers: [SpriteLayer(fill: .color(.red))], hit: Hit(id: PickID(hit)))
+            return FrameDescription(sprites: [sprite], projection: projection, tileLayers: [ground])
+        }
+        let first = try submitter.submit(frame(atCeiling, hit: 1), to: try #require(surface.nextDrawable()), presentAfter: nil)
+        let (allocations, lengths, picking) = (submitter.instanceBufferAllocations, submitter.ringLengths, submitter.picking)
+        #expect(picking.hits(at: ViewPoint(x: 8, y: 8)) == [PickID(1)] && allocations >= 1)
+        let refused = try #require(surface.nextDrawable())
+        #expect(throws: EngineError.tooManyVisibleTiles(count: 65, limit: 64)) {
+            try submitter.submit(frame(past, hit: 2), to: refused, presentAfter: nil)
+        }
+        // Refused in the plan: no instance buffer made or grown, and the picking of the frame before.
+        #expect(submitter.instanceBufferAllocations == allocations && submitter.ringLengths == lengths && submitter.picking == picking)
+        submitter.waitUntilScheduled(first)
+        let next = try submitter.submit(frame(atCeiling, hit: 3), to: try #require(surface.nextDrawable()), presentAfter: nil)
+        #expect(next.value == first.value + 1 && submitter.picking.hits(at: ViewPoint(x: 8, y: 8)) == [PickID(3)])
+        submitter.waitUntilScheduled(next)
+    }
+
     // MARK: E-PICK-8
 
     @Test(.requiresGPU) func `E-PICK-8 the frame loop warms no id stage and picking needs no GPU`() async throws {

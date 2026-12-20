@@ -96,6 +96,11 @@ final class FakeSubmitter: FrameSubmitter {
     var submitted: [(frame: FrameDescription, presentAfter: Double?)] = []
     var waits: [SubmissionID] = []
     var refusal: EngineError?
+    /// What the fake plans with, as the real submitter plans with the loop's options.
+    var options = RenderOptions()
+    /// Whether a frame the plan refuses is refused, thrown as the real submitter throws it, before anything is
+    /// submitted (E-LAYER-7). Off by default: the fake then refuses only what `refusal` says.
+    var refusesWhatThePlanRefuses = false
     /// What the engine's sort finds in the frame last submitted: the real plan's cycles, without a plan.
     private(set) var sortCycles: [SortCycle] = []
     /// The picking of the frame last submitted: the real plan's.
@@ -121,6 +126,10 @@ final class FakeSubmitter: FrameSubmitter {
             for phase in phases.prefix(phasesBeforeRefusal) { onPhase?(phase) }
             throw refusal
         }
+        if refusesWhatThePlanRefuses {
+            let target = RenderTarget(width: max(drawable.pixelWidth, 1), height: max(drawable.pixelHeight, 1))
+            _ = try FramePlan(frame: frame, target: target, options: options, table: textures.pin())
+        }
         for phase in phases { onPhase?(phase) }
         duringSubmit?()
         let encoded = encodesFrom.map { FrameDescription(clearColor: .black, quads: $0.quads) } ?? frame
@@ -137,7 +146,7 @@ final class FakeSubmitter: FrameSubmitter {
         #else
         let records = false
         #endif
-        if let plan = try? FramePlan(frame: frame, target: target, options: RenderOptions(), table: table, recording: records) {
+        if let plan = try? FramePlan(frame: frame, target: target, options: options, table: table, recording: records) {
             textures.recordUse(plan.used, of: table)
             picking = plan.picking
             #if HEARTH_DEBUG_REPORT
@@ -232,11 +241,14 @@ final class FakeSource: FrameSource {
     var projection: GridProjection?
     /// The host's camera at this moment; a frame is built with the one it has when it is asked.
     var camera: Camera?
+    /// The host's ground layers, as pinned snapshots.
+    var tileLayers: [TileLayer.Snapshot] = []
     var contexts: [FrameContext] = []
 
     func frame(for context: FrameContext) -> FrameDescription {
         contexts.append(context)
-        return FrameDescription(clearColor: .black, quads: quads, sprites: sprites, projection: projection, camera: camera)
+        return FrameDescription(
+            clearColor: .black, quads: quads, sprites: sprites, projection: projection, tileLayers: tileLayers, camera: camera)
     }
 }
 
