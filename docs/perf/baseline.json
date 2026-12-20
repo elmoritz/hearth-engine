@@ -614,7 +614,7 @@
   "sort.time_300_boxes_one_mover_cached": {
    "kind": "time",
    "unit": "ms",
-   "value": 0.06525
+   "value": 0.0696875
   },
   "sort.time_300_movers": {
    "kind": "time",
