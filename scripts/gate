@@ -47,7 +47,11 @@ full (once per review round, started by the loop) adds:
               defined for debug builds only), the debug objects every one, so a scan that sees nothing
               fails; a library without objects fails (E-DBG-4, HE-89)
   diffcov    changed lines under Sources/ that no test executed (needs --base; below GATE_DIFFCOV_MIN,
-              default 90, the step fails; `// cov:allow - why` exempts a line)
+              default 90, the step fails; `// cov:allow - why` exempts its line and the next). A changed file
+              the coverage report does not list (a file without a function has no coverage mapping) fails
+              the step only when a changed line in it could execute: blank lines, comments, imports, lines of
+              attributes only and the lines cov:allow exempts cannot; a declaration (a protocol, an enum and
+              its cases) can, and needs the marker (E-GATE-9)
   mutation    scripts/mutate.py over the changed lines (needs --base); survivors are evidence for the
               reviewer, never a failure by themselves. When the unmutated tests are red the step names
               the tests that failed and RUN_DIR/mutation-baseline.log holds the whole output (E-GATE-2).
@@ -738,6 +742,92 @@ def ranges(nums):
     return ",".join(out)
 
 
+def allowed_lines(src):
+    """The lines `// cov:allow - why` exempts from diffcov: each line that carries it, and the line after."""
+    marked = {n for n, l in enumerate(src, 1) if "cov:allow" in l}
+    return marked | {n + 1 for n in marked}
+
+
+# A whole line that is an import: attributes (`@_exported`, `@testable`), an access modifier, a kind
+# (`import struct M.T`), the module path, and a trailing line comment, each optional but the path.
+IMPORT_LINE = re.compile(r"^(@\w+(\([^()]*\))?\s+)*((public|package|internal|fileprivate|private)\s+)?import\s+"
+                         r"((typealias|struct|class|enum|protocol|let|var|func)\s+)?[\w.]+\s*(//.*)?$")
+# A whole line of attributes and nothing else (`@MainActor`, `@available(macOS 14, *)`), a trailing comment allowed.
+ATTRIBUTE_LINE = re.compile(r"^@\w+(\([^()]*\))?(\s+@\w+(\([^()]*\))?)*\s*(//.*)?$")
+
+
+def after_block(text, depth):
+    """(what follows the block comment open at `depth` in `text`, the depth left at its end). Swift's block
+    comments nest, so a `/*` inside one opens another."""
+    i = 0
+    while depth and i < len(text):
+        if text.startswith("/*", i):
+            depth, i = depth + 1, i + 2
+        elif text.startswith("*/", i):
+            depth, i = depth - 1, i + 2
+        else:
+            i += 1
+    return ("" if depth else text[i:].strip()), depth
+
+
+def quiet_lines(src):
+    """E-GATE-9 (HE-165): the lines of a Swift source that cannot execute: blank, a comment (a line comment, or a
+    line inside or closing a block comment with nothing after it), an import, a line of attributes only, and the
+    lines `cov:allow` exempts. A block comment opens only on a line that starts with `/*`, so a `/*` in a string
+    literal never hides the code after it. A declaration (a protocol, an enum and its cases, a typealias, a lone
+    brace) is not quiet: llvm-cov maps the file once it holds a default body, so it needs the marker."""
+    quiet, depth = allowed_lines(src), 0
+    for n, line in enumerate(src, 1):
+        text = line.strip()
+        if depth:
+            text, depth = after_block(text, depth)
+        while not depth and text.startswith("/*"):
+            text, depth = after_block(text[2:], 1)
+        if not text or text.startswith("//") or IMPORT_LINE.match(text) or ATTRIBUTE_LINE.match(text):
+            quiet.add(n)
+    return quiet
+
+
+def diffcov_note(changed, cov, read, floor):
+    """(status, detail, lines, summary) of the diffcov step. `changed` maps a path to its changed line numbers,
+    `cov` is lcov_lines()'s map, `read(path)` gives a file's lines or None when it cannot be read. A file the
+    report lists counts its changed lines that the report maps and `cov:allow` does not exempt. A file it does not
+    list (a file without a function has no coverage mapping) fails the step when a changed line in it could
+    execute (E-GATE-9), and its line names those lines; one whose changed lines are all quiet passes."""
+    total, missed, lines = 0, 0, []
+    for path, nums in sorted(changed.items()):
+        src = read(path)
+        if src is None:
+            continue
+        allowed = allowed_lines(src)
+        da = cov.get(path, {})
+        execd = [n for n in nums if n in da and n not in allowed]
+        miss = [n for n in execd if da[n] == 0]
+        total += len(execd)
+        missed += len(miss)
+        if miss:
+            lines.append("%s:%s" % (path, ranges(miss)))
+        if path not in cov:
+            quiet = quiet_lines(src)
+            loud = [n for n in nums if n <= len(src) and n not in quiet]
+            if loud:
+                lines.append("%s: not in the coverage report (no test reaches the file); lines that could execute: %s"
+                             % (path, ranges(loud)))
+    pct = 100.0 if total == 0 else 100.0 * (total - missed) / total
+    status = "ok" if pct >= floor and not any("not in the coverage" in l for l in lines) else "FAIL"
+    return (status, "%.1f%% of %d changed executable lines (floor %g%%)" % (pct, total, floor), lines,
+            {"percent": round(pct, 1), "uncovered": lines})
+
+
+def read_lines(path):
+    """A checkout file's lines for diffcov_note, or None when it cannot be read (deleted by the diff)."""
+    try:
+        with open(os.path.join(ROOT, path), encoding="utf-8") as f:
+            return f.read().split("\n")
+    except OSError:
+        return None
+
+
 def step_diffcov(r):
     if not r.base:
         r.note("diffcov", "skip", "no --base")
@@ -750,28 +840,9 @@ def step_diffcov(r):
     if cov is None:
         r.note("diffcov", "FAIL", "no coverage data from the test step")
         return
-    total, missed, lines = 0, 0, []
-    for path, nums in sorted(changed.items()):
-        try:
-            with open(os.path.join(ROOT, path), encoding="utf-8") as f:
-                src = f.read().split("\n")
-        except OSError:
-            continue
-        allowed = {n for n, l in enumerate(src, 1) if "cov:allow" in l} | {n + 1 for n, l in enumerate(src, 1) if "cov:allow" in l}
-        da = cov.get(path, {})
-        execd = [n for n in nums if n in da and n not in allowed]
-        miss = [n for n in execd if da[n] == 0]
-        total += len(execd)
-        missed += len(miss)
-        if miss:
-            lines.append("%s:%s" % (path, ranges(miss)))
-        if path not in cov and any(src[n - 1].strip() for n in nums if n <= len(src)):
-            lines.append("%s: not in the coverage report (no test reaches the file)" % path)
-    pct = 100.0 if total == 0 else 100.0 * (total - missed) / total
-    floor = float(os.environ.get("GATE_DIFFCOV_MIN", "90"))
-    r.summary["diffcov"] = {"percent": round(pct, 1), "uncovered": lines}
-    r.note("diffcov", "ok" if pct >= floor and not any("not in the coverage" in l for l in lines) else "FAIL",
-           "%.1f%% of %d changed executable lines (floor %g%%)" % (pct, total, floor), lines)
+    status, detail, lines, summary = diffcov_note(changed, cov, read_lines, float(os.environ.get("GATE_DIFFCOV_MIN", "90")))
+    r.summary["diffcov"] = summary
+    r.note("diffcov", status, detail, lines)
 
 
 def step_mutation(r):
@@ -1224,6 +1295,62 @@ def process_checks(tmp, Noted):
                    stubborn.notes == [("orphans", "warn", "stopped 1 process(es) left in this checkout, at the run's end: "
                                        "pid 7 (x, helper)", ["still alive after SIGKILL: 7"])]))
     return checks
+
+
+def diffcov_checks():
+    """E-GATE-9 (HE-165): the diffcov step's decision over changed lines, a coverage map and sources of its own. A
+    file llvm-cov does not list fails only when a changed line in it could execute."""
+    path = "Sources/E/A.swift"
+    regrid = ["// The grid's vocabulary lives in its own module.", "// The engine re-exports it here.",
+              "@_exported import HearthGrid", ""]
+    allowed = ["// cov:allow - declarations only, no body to map", "public protocol P {}",
+               "public protocol Q {} // cov:allow - the same", ""]
+    body = ["func a(_ x: Int) -> Int {", "    // the answer", "    return x", "}", ""]
+    enum = ["/// The kinds.", "enum E {", "    case a", "}", ""]
+    nested = ["/* one", "   /* two */", "   still one */", "/** doc", " * line", " */", ""]
+    loud = ["/* note */ let x = 1", "@MainActor func f() {", "let s = \"/*\"", "f()", "importantThing()",
+            "/* open", "*/ g()", ""]
+    imports = ["@testable import HearthEngine", "public import Foundation", "import struct Foundation.Date",
+               "@preconcurrency import Metal // its types are not Sendable yet", "@MainActor", "@available(macOS 14, *)",
+               "  @inlinable @usableFromInline  ", ""]
+
+    def note(src, nums, cov=None):
+        return diffcov_note({path: nums}, cov if cov is not None else {}, lambda p: src if p == path else None, 90.0)
+
+    def everything(src):
+        return list(range(1, len(src) + 1))
+
+    old_rule = lambda src, nums: any(src[n - 1].strip() for n in nums if n <= len(src))
+    unlisted = "%s: not in the coverage report (no test reaches the file); lines that could execute: " % path
+    return [
+        ("E-GATE-9 a file of comments and a re-export that no report lists passes",
+         note(regrid, everything(regrid))[:3] == ("ok", "100.0% of 0 changed executable lines (floor 90%)", [])),
+        ("E-GATE-9 a declaration marked cov:allow passes, on its line or the line after the marker",
+         note(allowed, everything(allowed))[:3] == ("ok", "100.0% of 0 changed executable lines (floor 90%)", [])),
+        ("E-GATE-9 a function body line in a file no report lists fails and is named",
+         note(body, [3])[0] == "FAIL" and note(body, [3])[2] == [unlisted + "3"]
+         and note(body, everything(body))[2] == [unlisted + "1,3-4"] and note(body, [2, 5])[0] == "ok"),
+        ("E-GATE-9 a declaration without the marker still fails: an enum case could hold a body",
+         note(enum, everything(enum))[:3] == ("FAIL", "100.0% of 0 changed executable lines (floor 90%)", [unlisted + "2-4"])),
+        ("E-GATE-9 code after a closing block comment and a line with an attribute and a declaration can execute",
+         quiet_lines(loud) == {6, 8} and note(loud, everything(loud))[2] == [unlisted + "1-5,7"]),
+        ("E-GATE-9 block comments nest and cover their lines; a /* inside a line does not open one",
+         quiet_lines(nested) == set(everything(nested)) and not {3, 4} & quiet_lines(loud)),
+        ("E-GATE-9 imports with attributes, modifiers, kinds and trailing comments are quiet, importantThing is not",
+         quiet_lines(imports) == set(everything(imports)) and 5 not in quiet_lines(loud)),
+        ("E-GATE-9 changed lines past the end of the file and an empty change pass",
+         note(body, [40, 41])[0] == "ok" and note(body, [])[0] == "ok" and note(body, [3, 40])[2] == [unlisted + "3"]),
+        ("E-GATE-9 a file the report lists is judged by its counts as before, with cov:allow lines left out",
+         note(["func a() {", "    b()", "    c() // cov:allow - unreachable", "    d()", "    e()", "}"],
+              [1, 2, 3, 4, 5, 6], {path: {1: 1, 2: 0, 3: 0, 4: 0, 5: 1, 6: 1}})[:4]
+         == ("FAIL", "75.0% of 4 changed executable lines (floor 90%)", [path + ":2"],
+             {"percent": 75.0, "uncovered": [path + ":2"]})
+         and note(body, [1, 3], {path: {1: 1, 3: 1}})[:3] == ("ok", "100.0% of 2 changed executable lines (floor 90%)", [])),
+        ("E-GATE-9 a file that cannot be read is left out", diffcov_note({path: [3]}, {}, lambda p: None, 90.0)[:3]
+         == ("ok", "100.0% of 0 changed executable lines (floor 90%)", [])),
+        ("E-GATE-9 control the old rule fails the comment-and-import file and the cov:allow file",
+         old_rule(regrid, everything(regrid)) and old_rule(allowed, everything(allowed))),
+    ]
 
 
 def self_test():
@@ -1808,6 +1935,7 @@ def self_test():
         ("each one becomes an escaped --skip", tsan_skips(["a-b c", "x"]) == ["--skip", re.escape("a-b c"), "--skip", "x"]),
         ("no child-process tests, no skips", tsan_skips(child_process_tests(os.path.join(tmp, "none"))) == []),
     ]
+    checks += diffcov_checks()
     failed = [n for n, ok in checks if not ok]
     for n in failed:
         print("FAIL " + n)
