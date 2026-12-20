@@ -77,13 +77,41 @@ static float4 shade(float4 color, const device Instance &instance) {
     return color * instance.multiplier;
 }
 
+// A bar of rounded, soft ends at the pixel centre `p`, in device pixels from its top-left (FramePlan.BarShape).
+// Its coverage is a ramp `edgeWidth` wide across the signed distance to its rounded rectangle (at edge width 0,
+// inside or not). The fill's share of the pixel is counted over the pixel's footprint clamped into the bar's
+// extent, so at the bar's first and last pixel it is the part of the bar's own piece of that pixel the fill
+// covers: 0 at the start, 1 at the end, rising with the edge and never jumping (E-SHAPE-8). Away from the ends
+// it is `saturate(0.5 - u)`, the square bar's. Track and fill are mixed by that share and scaled by the coverage,
+// all premultiplied linear light.
+static float4 bar_shape(float2 p, const device Instance &instance) {
+    float2 size = instance.clampRect.xy;
+    float edge = instance.clampRect.z;
+    float radius = instance.clampRect.w;
+    float ramp = instance.lod;
+    float2 half_size = size * 0.5;
+    float2 q = abs(p - half_size) - (half_size - radius);
+    float outside = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
+    float coverage = ramp > 0.0 ? saturate(0.5 - outside / ramp) : (outside <= 0.0 ? 1.0 : 0.0);
+    float reach = max(0.5, ramp * 0.5);
+    float low = clamp(p.x - reach, 0.0, size.x);
+    float high = clamp(p.x + reach, 0.0, size.x);
+    float share = high > low ? saturate((edge - low) / (high - low)) : 0.0;
+    return mix(instance.flat, instance.color, share) * coverage;
+}
+
 // The source of an instance without a texture: its colour, as it always was. A bar (E-SHAPE-2) is the one
 // branch: `color` is its fill and `flat` its track, and uv.x counts device pixels from the fill's edge to the
 // pixel's centre (FramePlan.appendBars), so `0.5 - uv.x` is the part of the pixel the fill covers. Both colours
 // are premultiplied linear light and so is their mix. An instance that is no bar returns its colour bit for bit.
+// A bar with a shape (E-SHAPE-6, -7) carries its width, height, edge and radius in `clampRect`, whose x a square
+// bar leaves at 0, and its edge width in `lod`; its uv are the pixel centre's place in the bar (`bar_shape`).
 static float4 flat_source(float2 uv, const device Instance &instance) {
     if ((instance.flags & instance_bar) == 0) {
         return instance.color;
+    }
+    if (instance.clampRect.x > 0.0) {
+        return bar_shape(uv, instance);
     }
     return mix(instance.flat, instance.color, saturate(0.5 - uv.x));
 }
