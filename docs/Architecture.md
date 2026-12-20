@@ -970,7 +970,15 @@ The engine imports nothing of the harness or the host view, and `HearthGrid` not
   those before its refusal only. The hook sees no value of the frame and the engine reads no clock for it: the
   device run's injected stopwatch reads at each mark. Without a hook (every plan but the on-screen one's, unless a
   host sets it) the frame path checks an optional six times and does nothing else. Instances go through a ring of
-  `FrameLoop.maximumInFlight` (three) shared buffers. A buffer is its frame's from the commit until the completion
+  `FrameLoop.maximumInFlight` (three) shared buffers. A slot's buffer grows geometrically and never shrinks
+  (HE-161): **`GPU/RingGrowth`** (pure) gives the length, the slot's first buffer exactly the frame's instance
+  bytes, and a frame that needs more than the slot holds half again of its length, rounded up, or the need when
+  that is more, the growth clamped to the device's `maxBufferLength` but never below the need. So a need that
+  rises frame by frame (a zoom-out, a wave) allocates at most 1 + ceil(log1.5(largest / first)) buffers per slot,
+  and a buffer is under 1.5x the frame that grew it. `instanceBufferAllocations` counts the buffers made and
+  `ringLengths` gives each slot's length (E-API-4's PERF count, `ring.instance_allocations_zoom_out_120`);
+  `growsExactly` is that row's control, the exact-length growth of before, and nothing else. Instance buffers
+  are not texture memory and are not in the library's usage (D-MEM-1, E-MEM-1). A buffer is its frame's from the commit until the completion
   is reported, since the command buffer reads it when it runs: **`GPU/FrameSlots`** (HE-72, pure) is that rule,
   who holds which slot, and a frame takes the lowest slot nobody holds, so nothing depends on the order
   completions arrive in. A submit that finds every slot held is refused (`framesInFlight`) before the table is
@@ -1825,7 +1833,8 @@ with `CompletedFrame` (HE-187, for the device run).
     `MTLTexture`, an `MTLCommandBuffer` and an `MTLBuffer`; the submitter makes the command buffer on its own
     `MTLCommandQueue` and presents a `CAMetalDrawable`;
   - the **instance ring** (HE-6, HE-72): `MetalFrameSubmitter`'s three `MTLBuffer`s and `instanceBuffer(for:slot:)`
-    (`GPU/MetalFrameSubmitter.swift:35`, `:121`); `FrameSlots`, who holds which slot, is pure and would carry over;
+    (`GPU/MetalFrameSubmitter.swift:70`, `:259`); `FrameSlots`, who holds which slot, and `RingGrowth`, how long
+    a slot's buffer is, are pure and would carry over;
   - the **page binding**: `encode` casts each slot's page to `MetalPage` and binds its texture
     (`GPU/MetalBackend.swift:408`), and both holders make their `TextureLibrary` over a `MetalPageBackend` from
     the back end's `door`. `PageBackend` and `TexturePage` are protocols already; which one a library is made

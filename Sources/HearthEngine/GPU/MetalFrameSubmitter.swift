@@ -59,6 +59,11 @@ final class MetalFrameSubmitter: FrameSubmitter {
     /// Test hook for the negative control of E-API-4: the ring without its rule, each frame taking the next slot
     /// in turn whether or not a frame in flight holds it.
     var reusesSlotsInFlight = false
+    /// Test hook for the control of E-API-4's allocation count (HE-161): the ring before HE-161, each buffer grown
+    /// to exactly the frame's need instead of by `RingGrowth`.
+    var growsExactly = false
+    /// How many instance buffers the ring has made since the submitter was made: what E-API-4's PERF count reads.
+    private(set) var instanceBufferAllocations = 0
 
     /// The queue every frame is committed to, in order.
     let queue: MTLCommandQueue
@@ -66,6 +71,8 @@ final class MetalFrameSubmitter: FrameSubmitter {
     /// Which frame in flight holds which buffer of `ring`: as many slots as the loop allows frames in flight.
     private(set) var slots = FrameSlots(count: FrameLoop.maximumInFlight)
     private var next = 0
+    /// Per slot, the length of its buffer, 0 for none.
+    var ringLengths: [Int] { ring.map { $0?.length ?? 0 } }
     private var buffers: [SubmissionID: (commands: MTLCommandBuffer, plan: FramePlan)] = [:]
 
     var maxTextureSide: Int { backend.capabilities.maxTextureSide }
@@ -247,13 +254,17 @@ final class MetalFrameSubmitter: FrameSubmitter {
     }
     #endif
 
-    /// The ring slot's buffer, grown when the plan needs more, with the plan's instances written into it.
+    /// The ring slot's buffer, grown when the plan needs more, with the plan's instances written into it. A buffer
+    /// grows by `RingGrowth` (half again, or the need) and never shrinks (HE-161).
     private func instanceBuffer(for plan: FramePlan, slot: Int) throws(EngineError) -> MTLBuffer? {
         guard !plan.draws.isEmpty else { return nil }
-        let length = plan.instanceBytes
-        if (ring[slot]?.length ?? 0) < length {
+        let needed = plan.instanceBytes
+        let current = ring[slot]?.length ?? 0
+        if current < needed {
             let device = backend.device
+            let length = growsExactly ? needed : RingGrowth.length(needed: needed, current: current, limit: device.maxBufferLength)
             ring[slot] = try requireGPU("instance buffer") { device.makeBuffer(length: length, options: .storageModeShared) }
+            instanceBufferAllocations += 1
         }
         if let buffer = ring[slot] {
             plan.write(to: UnsafeMutableRawBufferPointer(start: buffer.contents(), count: buffer.length))

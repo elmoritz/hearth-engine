@@ -61,8 +61,8 @@ import Testing
             submitter.onCompletion = { [weak self] id, outcome in self?.completed(id, outcome) }
         }
 
-        func texture(_ format: PixelFormat = .bgra8Unorm) throws -> MTLTexture {
-            let target = RenderTarget(width: RingGPUTests.target.width, height: RingGPUTests.target.height, format: format)
+        func texture(_ format: PixelFormat = .bgra8Unorm, size: RenderTarget = RingGPUTests.target) throws -> MTLTexture {
+            let target = RenderTarget(width: size.width, height: size.height, format: format)
             return try submitter.backend.door.make(TexturePolicy.target(target), label: "ring target")
         }
 
@@ -259,5 +259,123 @@ import Testing
         for id in kept {
             #expect(try rig.drewItsOwn(id), "frame \(id.value)")
         }
+    }
+
+    // MARK: E-API-4, the ring's growth (HE-161)
+
+    static let zoomTarget = RenderTarget(width: 320, height: 240, format: .bgra8Unorm)
+
+    /// The zoom-out of E-API-4: the terraced 256x256 retained layer, centred, the camera's scale falling
+    /// geometrically from 1 to the minimum scale of a 4,000-tile budget at 320x240 over 120 frames.
+    static func zoomOut() throws -> [FrameDescription] {
+        let snapshot = try LayerPlanTests.terraced()
+        let projection = try CorpusProjection.diamond48x28.grid()
+        let minimum = try projection.minimumScale(visibleTileBudget: 4000, viewWidth: 320, viewHeight: 240, padding: GridPadding(maxHeight: 3))
+        #expect(minimum < 1)
+        let centre = projection.worldPoint(of: GridPoint(i: 128, j: 128))
+        return try (0..<120).map { (n: Int) throws -> FrameDescription in
+            let scale = n == 119 ? minimum : pow(minimum, Double(n) / 119)
+            let camera = try Camera(scale: scale, translation: ViewPoint(x: 160 - centre.x * scale, y: 120 - centre.y * scale))
+            return FrameDescription(projection: projection, tileLayers: [snapshot], camera: camera)
+        }
+    }
+
+    /// The geometric bound on the zoom-out's allocations, from the frames' own instance bytes: frame n takes slot
+    /// n % 3 (three in flight per round), and each slot allocates at most 1 + ceil(log1.5(largest / first)) times.
+    /// -> k and the largest need of each slot.
+    static func allocationBound(_ frames: [FrameDescription]) throws -> (k: Int, largest: [Int]) {
+        let bytes = try frames.map { try LayerCacheTests.plan($0, cache: nil, target: zoomTarget, recording: false).instanceBytes }
+        var k = 0
+        var largest: [Int] = []
+        for slot in 0..<FrameLoop.maximumInFlight {
+            let needs = stride(from: slot, to: bytes.count, by: FrameLoop.maximumInFlight).map { bytes[$0] }
+            let first = try #require(needs.first { $0 > 0 })
+            let most = try #require(needs.max())
+            // The need rises on the way out: what makes the exact-length ring allocate on most frames.
+            #expect(most > first * 10, "slot \(slot): \(first) to \(most)")
+            k += FrameSlotsTests.growthBound(first: first, largest: most)
+            largest.append(most)
+        }
+        return (k, largest)
+    }
+
+    /// Submits `frames` three at a time and waits for each round, so frame n takes slot n % 3.
+    static func run(_ frames: [FrameDescription], on rig: Rig) async throws {
+        let texture = try rig.texture(size: zoomTarget)
+        for round in stride(from: 0, to: frames.count, by: FrameLoop.maximumInFlight) {
+            let ids = try frames[round..<min(round + FrameLoop.maximumInFlight, frames.count)].map {
+                try rig.submitter.submit($0, into: texture) { _, _ in }
+            }
+            #expect(rig.submitter.slots.holders == ids.map { Optional($0) })
+            await rig.wait(for: ids)
+        }
+        #expect(rig.outcomes.count == frames.count && rig.outcomes.values.allSatisfy { $0 == .completed })
+    }
+
+    @Test(.requiresGPU) func `Perf E-API-4 a zoom-out over 120 frames allocates at most k instance buffers`() async throws {
+        let frames = try Self.zoomOut()
+        let bound = try Self.allocationBound(frames)
+        let rig = try await Rig()
+        #expect(rig.submitter.instanceBufferAllocations == 0)
+        try await Self.run(frames, on: rig)
+        let allocations = rig.submitter.instanceBufferAllocations
+        #expect(allocations <= bound.k, "\(allocations) allocations, k \(bound.k)")
+        #expect(allocations >= FrameLoop.maximumInFlight)
+        // Every slot holds its largest frame, and less than half again more than it.
+        for (length, most) in zip(rig.submitter.ringLengths, bound.largest) {
+            #expect(length >= most && length * 2 < most * 3, "\(length) for \(most)")
+        }
+        print("PERF ring.instance_allocations_zoom_out_120 \(allocations) buffers count")
+    }
+
+    @Test(.requiresGPU) func `E-API-4 control exact-length growth allocates more than k on the zoom-out`() async throws {
+        let frames = try Self.zoomOut()
+        let bound = try Self.allocationBound(frames)
+        let rig = try await Rig()
+        rig.submitter.growsExactly = true
+        try await Self.run(frames, on: rig)
+        let allocations = rig.submitter.instanceBufferAllocations
+        // Today's ring, each buffer exactly the need: the bound catches it.
+        #expect(allocations > bound.k, "\(allocations) allocations, k \(bound.k)")
+        #expect(zip(rig.submitter.ringLengths, bound.largest).allSatisfy { $0 == $1 })
+    }
+
+    /// `count` red quads of one pixel, all at the origin.
+    static func stack(_ count: Int) -> FrameDescription {
+        FrameDescription(quads: Array(repeating: Quad(x: 0, y: 0, width: 1, height: 1, color: RGBA8(255, 0, 0)), count: count))
+    }
+
+    @Test(.requiresGPU) func `E-API-4 a slot's buffer never shrinks and grows at the boundary`() async throws {
+        let rig = try await Rig()
+        let usage = rig.submitter.textures.usage
+        let texture = try rig.texture()
+        let instance = 128
+        for count in [1, 200, 201, 300, 301] {
+            let bytes = try LayerCacheTests.plan(Self.stack(count), cache: nil, target: Self.target, recording: false).instanceBytes
+            #expect(bytes == count * instance, "\(count) quads")
+        }
+        // One frame at a time, each on slot 0: -> the ring's allocations and slot 0's length after it.
+        func submit(_ count: Int) async throws -> (allocations: Int, length: Int) {
+            let id = try rig.submitter.submit(Self.stack(count), into: texture) { _, _ in }
+            #expect(rig.submitter.slots.holders == [id, nil, nil])
+            await rig.wait(for: [id])
+            return (rig.submitter.instanceBufferAllocations, rig.submitter.ringLengths[0])
+        }
+        #expect(rig.submitter.ringLengths == [0, 0, 0])
+        // The first buffer is the need.
+        #expect(try await submit(200) == (1, 200 * instance))
+        // Fewer, none, and the same again: nothing allocated, nothing shrunk.
+        #expect(try await submit(1) == (1, 200 * instance))
+        #expect(try await submit(0) == (1, 200 * instance))
+        #expect(try await submit(200) == (1, 200 * instance))
+        // One instance more: half again.
+        #expect(try await submit(201) == (2, 300 * instance))
+        // Exactly what it holds: nothing; one more: half again of that.
+        #expect(try await submit(300) == (2, 300 * instance))
+        #expect(try await submit(301) == (3, 450 * instance))
+        #expect(rig.submitter.ringLengths == [450 * instance, 0, 0])
+        // Instance buffers are not texture memory (E-MEM-1): the library's usage is what it was.
+        #expect(rig.submitter.textures.usage == usage)
+        #expect(rig.outcomes.values.allSatisfy { $0 == .completed })
     }
 }
