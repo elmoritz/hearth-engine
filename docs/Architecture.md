@@ -656,8 +656,9 @@ The engine imports nothing of the harness or the host view, and `HearthGrid` not
   **Retained layers** (HE-25, D16, E-LAYER-1, -4, -6). `FrameDescription.tileLayers` names pinned
   `TileLayer.Snapshot`s; the plan reads them once, in `gather`, and from then on a layer's visible tiles
   are tiles of the one tile walk: `layerTiles` (layer by layer, `layerEnds` where each ends) are the walk's first
-  places and the loose tiles follow them, each place through the same check, `corners`, `appendCliff` and
-  `appendTileLayers`, so a layer's pixels are those of the same tiles loose by construction. A refusal of a
+  places and the loose tiles follow them, each place through the same `corners`, `appendCliff` and
+  `appendTileLayers` (and `Tile.check()`, which a layer tile passed when it was set), so a layer's pixels are
+  those of the same tiles loose by construction. A refusal of a
   layer tile is `invalidLayerTile(layer:at:)` (`refusal`); a layer on a frame without a usable projection names
   its first tile row by row. A layer is walked by `FramePlan.walk`: the rows and runs of
   `GridProjection.eachVisibleRow` over the target's rectangle in the world (`Camera.visibleWorld` of the target in
@@ -665,10 +666,26 @@ The engine imports nothing of the harness or the host view, and `HearthGrid` not
   rows and columns the layer's chunks span; per run one table lookup per chunk it crosses and one cell read per
   tile, so a chunk no visible row reaches is never looked up and a frame costs what it shows, whatever the map's
   size. The tiles are counted in a first pass and the array made once (`plan.allocations_layer_frame_more_visible_tiles`
-  is 0). Accepted cost: the walk runs twice (count, then fill), and a chunk is looked up once per visible row it
-  crosses, so up to 16 times per chunk row, not once; both are bounded by the visible-tile budget (D10), not by
-  the map. Caching a chunk row across runs whose columns shift row by row on a diamond waits until
-  `layer.plan_time_256_terraced_min_zoom`, the probe that would show the lookups, asks for it. The groups are ordered each in itself by `tileOrder(layers:ends:raised:loose:on:)`: a layer far to near
+  is 0). On a frame that moves the camera the walk runs twice (count, then fill), and a chunk is looked up once
+  per visible row it crosses, so up to 16 times per chunk row, not once; both are bounded by the visible-tile
+  budget (D10), not by the map, and that cold path's limit is HE-189's (E-LAYER-11 there).
+  **The walk's cache** (HE-159, E-LAYER-12). A still camera repeats none of it: the caller may hand the plan a
+  `FramePlan.LayerCache` (`LayerCache.swift`, internal, a final class; `FramePlan.init(layerCache:)`), and
+  `MetalFrameSubmitter` holds one beside the sort's (the offscreen renderer and `DrawList` hand none). It keeps
+  one entry per walk, the ground's and the overlay layers', each the key it was gathered under, what `gather`
+  returned (the tiles and the ends) and, once it was asked for, the walk's `tileOrder`. The key is what the walk
+  and the order read besides the snapshots' tiles: the snapshots by storage identity (held, so no identity is
+  reused while the entry stands), the projection, the camera, the target and the plan's `RenderOptions.Controls`.
+  A frame whose key is the entry's gathers no tile and orders none (`FramePlan.walkStats`, `gathered` and
+  `ordered`, both 0); any other gathers as above and replaces the entry; a refused gather keeps nothing; a frame
+  with no tile in a walk drops its entry. The ground's order is kept only for a frame without loose tiles, which
+  join that order and are not in the key: a frame with them orders anew from the kept tiles. **The cache changes
+  what a plan costs, never what it returns** (invariant 2): a snapshot never changes (E-LAYER-3), so an entry is
+  a function of its key; E-LAYER-12 holds every plan through it to the plan without it over 1,000 seeded steps of
+  edits, camera moves and the rest. What a still frame keeps (corners, draws, faces of every visible tile) is
+  `layer.plan_time_256_terraced_min_zoom_still_camera`. A layer tile is not checked again in the ground loop:
+  `TileLayer.edit` checked it when it was set, as the overlay path already relies on; a loose tile is checked as
+  it is drawn. The groups are ordered each in itself by `tileOrder(layers:ends:raised:loose:on:)`: a layer far to near
   when it holds a raised tile anywhere (`maxLevel > 0`), visible or not, so culling only filters the whole
   layer's order and a camera never changes the order of what it keeps (E-LAYER-4); the loose tiles once one of
   them is raised, as before. Grounds go layer by layer in list order, then the loose tiles; what they blend
@@ -946,7 +963,7 @@ The engine imports nothing of the harness or the host view, and `HearthGrid` not
   table (held with the command buffer until it completes), encodes it into the drawable with the shared encoder,
   presents (after the measured interval on the `CADisplayLink` path) and commits; completions mapped to
   `CommandBufferOutcome` and handed to the loop on the main actor. It holds the box sort's cache (`sortCache`,
-  HE-132, E-SORT-9) and hands it to every plan it builds. Its `onPhase` (HE-182, E-BENCH-10; `FrameLoop.onPhase`
+  HE-132, E-SORT-9) and the layer walks' (`layerCache`, HE-159, E-LAYER-12) and hands both to every plan it builds. Its `onPhase` (HE-182, E-BENCH-10; `FrameLoop.onPhase`
   is the same hook) is told each `FramePhase` (`Loop/FrameLoop.swift`) a submit passes, once each and in order:
   `sortBegins` and `sorted` by the plan (`FramePlan.init(phases:)`, around the sprite sort), then `planned` (texture
   use recorded), `written` (instances in the ring), `encoded` and `committed` here; a refused frame has passed

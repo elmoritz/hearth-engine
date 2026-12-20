@@ -482,6 +482,13 @@ struct FramePlan {
         var regionLookups = 0
     }
     var stats = Stats()
+    /// What the plan's tile walks cost (E-LAYER-12): the layer tiles gathered into arrays, ground and overlay,
+    /// and the places put through `tileOrder`. Both 0 on a frame a warm `LayerCache` keeps whole.
+    struct WalkStats: Equatable {
+        var gathered = 0
+        var ordered = 0
+    }
+    var walkStats = WalkStats()
 
     /// What became of every quad and every walked layer, written by the plan's own walk at the places that
     /// decide it, so a frame report cannot re-derive the walk and disagree with it (E-RPT-3). Only a plan asked
@@ -565,6 +572,7 @@ struct FramePlan {
         maxTextureSide: Int = PixelImage.maximumDimension,
         table: TextureTable,
         sortCache: BoxSort.Cache? = nil,
+        layerCache: LayerCache? = nil,
         recording: Bool = false,
         phases: FramePhaseMark? = nil
     ) throws(EngineError) {
@@ -590,10 +598,16 @@ struct FramePlan {
         }
         // The visible tiles of the frame's retained layers, layer by layer (D16, E-LAYER-4): read from each
         // pinned snapshot here, once, and from then on walked as loose tiles are. A frame without a layer tile
-        // takes no step of this.
+        // takes no step of this. The caller's cache, where it has one, hands a frame whose layers, projection,
+        // camera and target are the kept ones the tiles and the order it kept (E-LAYER-12).
+        var keptOrder: [Int]??
         if let first = frame.tileLayers.firstIndex(where: { $0.tileCount > 0 }) {
-            (layerTiles, layerEnds) = try FramePlan.gather(
-                frame.tileLayers, overlay: false, frame, target: target, first: first, options)
+            let entry = try FramePlan.gather(
+                frame.tileLayers, overlay: false, frame, target: target, first: first, options, cache: layerCache,
+                stats: &walkStats)
+            (layerTiles, layerEnds, keptOrder) = (entry.tiles, entry.ends, entry.order)
+        } else {
+            layerCache?.keep(nil, overlay: false)
         }
         let walked = layerTiles.count + frame.tiles.count
         groundPlaces = walked
@@ -610,9 +624,14 @@ struct FramePlan {
         // The visible tiles of the overlay layers, read the same way and kept apart (E-LAYER-8): they are drawn
         // after the ground, so what the ground refuses about the projection is refused first. A frame without
         // an overlay tile takes no step of this (E-LAYER-10).
+        var keptOverlayOrder: [Int]??
         if let first = frame.overlayLayers.firstIndex(where: { $0.tileCount > 0 }) {
-            (overlayTiles, overlayEnds) = try FramePlan.gather(
-                frame.overlayLayers, overlay: true, frame, target: target, first: first, options)
+            let entry = try FramePlan.gather(
+                frame.overlayLayers, overlay: true, frame, target: target, first: first, options, cache: layerCache,
+                stats: &walkStats)
+            (overlayTiles, overlayEnds, keptOverlayOrder) = (entry.tiles, entry.ends, entry.order)
+        } else {
+            layerCache?.keep(nil, overlay: true)
         }
         // Which sides of a raised tile face the viewer is the projection's, found once (E-ELEV-2). A frame
         // without a cliff to draw asks nothing.
@@ -649,11 +668,20 @@ struct FramePlan {
             // the order given and take no step of this (E-ELEV-3). The layers' tiles and the loose ones are
             // then one order across the groups (E-LAYER-1, E-ELEV-4), a layer raised by whether it holds a
             // raised tile anywhere, so that what a camera culls never changes the order of what it keeps
-            // (E-LAYER-4). A tile is checked as it is drawn, so of several faulty tiles the first drawn is the
-            // one named (`EngineError.invalidTile`, `.invalidLayerTile`).
-            tileOrder = FramePlan.tileOrder(
-                layers: layerTiles, ends: layerEnds, raised: frame.tileLayers.map { $0.maxLevel > 0 }, loose: frame.tiles,
-                across: options.controls.groundOrderAcrossGroups, on: projection)
+            // (E-LAYER-4). A tile is refused as it is drawn, so of several faulty tiles the first drawn is the
+            // one named (`EngineError.invalidTile`, `.invalidLayerTile`). The order of the layers' tiles alone is
+            // the cache's to keep (E-LAYER-12); loose tiles are no part of its key, so a frame with them orders anew.
+            if frame.tiles.isEmpty, let kept = keptOrder {
+                tileOrder = kept
+            } else {
+                tileOrder = FramePlan.tileOrder(
+                    layers: layerTiles, ends: layerEnds, raised: frame.tileLayers.map { $0.maxLevel > 0 }, loose: frame.tiles,
+                    across: options.controls.groundOrderAcrossGroups, on: projection)
+                walkStats.ordered += walked
+                if frame.tiles.isEmpty {
+                    layerCache?.keep(order: tileOrder, overlay: false)
+                }
+            }
             // An ordered ground writes the depth of what it shows, and what the tiles blend is tested against it,
             // so a layer behind a nearer raised tile is hidden by it (E-ELEV-4). A flat frame plans none.
             if tileOrder != nil, options.controls.tileDepth {
@@ -668,10 +696,14 @@ struct FramePlan {
             for position in 0..<walked {
                 let index = tileOrder?[position] ?? position
                 let tile = index < layerTiles.count ? layerTiles[index] : frame.tiles[index - layerTiles.count]
-                do throws(TileFault) {
-                    try tile.check()
-                } catch {
-                    throw refusal(index, error)
+                // A layer's tiles passed `Tile.check()` when they were set (`TileLayer.edit`), as `appendOverlays`
+                // relies on too: only a loose tile is checked here.
+                if index >= layerTiles.count {
+                    do throws(TileFault) {
+                        try tile.check()
+                    } catch {
+                        throw refusal(index, error)
+                    }
                 }
                 let corners = FramePlan.corners(
                     of: tile.at, on: projection, level: tile.level, shared: options.controls.sharedTileVertices,
@@ -709,7 +741,7 @@ struct FramePlan {
             blended = blended || quad.blend != .opaque
             if blended && tileLayersPending {
                 tileLayersPending = false
-                try appendTileLayers(frame, tileCorners, tileOrder, options)
+                try appendTileLayers(frame, tileCorners, tileOrder, options, overlayOrder: keptOverlayOrder, cache: layerCache)
             }
             guard rect.width > 0, rect.height > 0 else {
                 mark(quad.fill)
@@ -728,7 +760,7 @@ struct FramePlan {
             trace?.quads.append(outcome)
         }
         if tileLayersPending {
-            try appendTileLayers(frame, tileCorners, tileOrder, options)
+            try appendTileLayers(frame, tileCorners, tileOrder, options, overlayOrder: keptOverlayOrder, cache: layerCache)
         }
         // Sprites after every quad, each one's layers bottom first, all through the one blend state: a glow is
         // the same pipeline writing alpha 0 (E-BLEND-2).
@@ -1047,6 +1079,25 @@ struct FramePlan {
         }
     }
 
+    /// `gather` through `cache` (E-LAYER-12): the kept entry when its key is this frame's, with no tile
+    /// gathered; otherwise the walk's, kept in place of what the cache held and counted in `stats`. A refused
+    /// walk keeps nothing.
+    private static func gather(
+        _ snapshots: [TileLayer.Snapshot], overlay: Bool, _ frame: FrameDescription, target: RenderTarget, first: Int,
+        _ options: RenderOptions, cache: LayerCache?, stats: inout WalkStats
+    ) throws(EngineError) -> LayerCache.Entry {
+        let key = LayerCache.Key(
+            layers: snapshots, projection: frame.projection, camera: frame.camera, target: target, controls: options.controls)
+        if let kept = cache?.entry(for: key, overlay: overlay) {
+            return kept
+        }
+        let (tiles, ends) = try gather(snapshots, overlay: overlay, frame, target: target, first: first, options)
+        stats.gathered += tiles.count
+        let entry = LayerCache.Entry(key: key, tiles: tiles, ends: ends)
+        cache?.keep(entry, overlay: overlay)
+        return entry
+    }
+
     /// The visible tiles of `snapshots`, the frame's ground layers or with `overlay` its overlay layers, layer
     /// by layer, with where each layer's end (E-LAYER-1, -4, -8). `first` is the first layer that holds a tile:
     /// a frame without a usable projection is refused naming its first tile row by row
@@ -1172,9 +1223,10 @@ struct FramePlan {
     /// What the tiles blend over their ground, tile by tile in the order their grounds were drawn in: the
     /// crossfade target at its progress (E-TILE-5), then the overlay (E-TILE-4), each on the corners its ground
     /// was drawn on. Then the frame's overlay layers (E-LAYER-9). The ground's places: the layers' tiles, then
-    /// the frame's loose ones.
+    /// the frame's loose ones. `overlayOrder` is the overlay walk's order where `cache` kept it (E-LAYER-12).
     private mutating func appendTileLayers(
-        _ frame: FrameDescription, _ corners: [Corners], _ order: [Int]?, _ options: RenderOptions
+        _ frame: FrameDescription, _ corners: [Corners], _ order: [Int]?, _ options: RenderOptions,
+        overlayOrder: [Int]??, cache: LayerCache?
     ) throws(EngineError) {
         for position in 0..<groundPlaces {
             let index = order?[position] ?? position
@@ -1183,7 +1235,7 @@ struct FramePlan {
         }
         // Overlay tiles exist only on a projection `gather` accepted.
         if !overlayTiles.isEmpty, let projection = frame.projection {
-            try appendOverlays(frame, on: projection, options)
+            try appendOverlays(frame, on: projection, options, kept: overlayOrder, cache: cache)
         }
     }
 
@@ -1217,13 +1269,21 @@ struct FramePlan {
     /// and level has, through the one corner function, so an overlay's edge is the ground tile's edge bit for
     /// bit; then what the tile blends. Its cliff art is not drawn and stays in use. A layer's tiles passed
     /// `Tile.check()` when they were set (`TileLayer.edit`), so what is refused here is where a tile lands and
-    /// what its fills name.
+    /// what its fills name. The order is `kept` where the cache kept it, and otherwise found and kept in `cache`.
     private mutating func appendOverlays(
-        _ frame: FrameDescription, on projection: GridProjection, _ options: RenderOptions
+        _ frame: FrameDescription, on projection: GridProjection, _ options: RenderOptions, kept: [Int]??,
+        cache: LayerCache?
     ) throws(EngineError) {
-        let order = FramePlan.tileOrder(
-            layers: overlayTiles, ends: overlayEnds, raised: frame.overlayLayers.map { $0.maxLevel > 0 }, loose: [],
-            on: projection)
+        let order: [Int]?
+        if let kept {
+            order = kept
+        } else {
+            order = FramePlan.tileOrder(
+                layers: overlayTiles, ends: overlayEnds, raised: frame.overlayLayers.map { $0.maxLevel > 0 }, loose: [],
+                on: projection)
+            walkStats.ordered += overlayTiles.count
+            cache?.keep(order: order, overlay: true)
+        }
         if trace != nil {
             let traced = overlayTiles.indices.map {
                 Trace.LayerTile(layer: FramePlan.layer(of: $0, in: overlayEnds), tile: overlayTiles[$0])

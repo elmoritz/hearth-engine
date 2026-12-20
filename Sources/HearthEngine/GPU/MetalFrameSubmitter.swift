@@ -31,6 +31,9 @@ final class MetalFrameSubmitter: FrameSubmitter {
     /// What the box sort keeps from one frame on screen to the next (E-SORT-9): a box that stands is not tested
     /// again. A frame's order does not depend on it.
     let sortCache = BoxSort.Cache()
+    /// What the layers' walks keep from one frame on screen to the next (E-LAYER-12): a frame whose layers,
+    /// projection, camera and target are the last one's gathers no tile. A frame's plan does not depend on it.
+    let layerCache = FramePlan.LayerCache()
     /// The plans it built with a trace, in every build (E-RPT-13): what the PERF probe reads, so that "no plan
     /// records while recording is off" is measured from the plans, not from the switch.
     private(set) var recordedPlans = 0
@@ -143,7 +146,7 @@ final class MetalFrameSubmitter: FrameSubmitter {
         let phase = onPhase
         let plan = try FramePlan(
             frame: frame, target: target, options: options, maxTextureSide: maxTextureSide, table: table,
-            sortCache: sortCache, recording: records, phases: phase)
+            sortCache: sortCache, layerCache: layerCache, recording: records, phases: phase)
         textures.recordUse(plan.used, of: table)
         phase?(.planned)
         let instances = try instanceBuffer(for: plan, slot: slot)
