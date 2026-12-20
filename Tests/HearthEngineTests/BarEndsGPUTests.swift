@@ -156,6 +156,60 @@ import Testing
         #expect(try Self.misses(try renderer.render(try Self.frame(soft, scale: 1), target: Self.target(1)), Self.outlines, scale: 1).isEmpty)
     }
 
+    @Test(.requiresGPU) func `E-SHAPE-6 a soft bar among textured sprites on a frame that plans depth is the solid stage's bytes`() async throws {
+        let projection = try ElevationGPUTests.stepProjection(.diamond48x28, ElevationGPUTests.stepCases[2])
+        let target = ElevationGPUTests.target
+        // A pill and a rounded bar at sub-pixel places in the corner the terrace leaves clear, soft and hard-edged.
+        let shapes = [Shape(left: 4.3, top: 150.5, width: 40, height: 6, radius: 3), Shape(left: 4.6, top: 160.25, width: 30, height: 8, radius: 2)]
+        var bars = [
+            Self.bar(shapes[0], fraction: 0.37, ends: Bar.Ends(radius: 3, edgeWidth: 1)),
+            Self.bar(shapes[1], fraction: 0.8, ends: Bar.Ends(radius: 2, edgeWidth: 2)),
+        ]
+        // One over a clear track, one over a track that covers: the fill's share is mixed in both stages.
+        bars[1].track = RGBA8(30, 60, 200)
+        // A raised ground and a textured sprite on the grid: the frame plans depth and the bars take its sprite range.
+        let card = try ElevationSpriteGPUTests.textured([ElevationSpriteGPUTests.card(0, GridPoint(i: 1.5, j: 0.5), on: projection)])
+        var raised = ElevationSpriteGPUTests.frame(projection, card)
+        raised.clearColor = .clear
+        raised.bars = bars
+        let plan = try FramePlan(frame: raised, target: target, options: RenderOptions(), table: TextureTable.testing(resident: [ElevationSpriteGPUTests.page(0): (4, 4)]))
+        let start = try #require(plan.spriteDepthStart)
+        let barDraws = (plan.draws.count - 2)..<plan.draws.count
+        #expect(plan.depthRange != nil && start < barDraws.lowerBound && barDraws.allSatisfy { plan.draws[$0].fragmentDepth })
+        let batch = try #require(plan.batches.first { $0.draws.contains(barDraws.lowerBound) })
+        #expect(batch.stage == .textured && batch.fragmentDepth && batch.draws.contains(barDraws.upperBound - 1) && batch.draws.lowerBound <= start)
+        // The bars alone on a flat frame: the solid stage, no depth.
+        let flat = FrameDescription(clearColor: .clear, bars: bars)
+        let alone = try FramePlan(frame: flat, target: target, options: RenderOptions(), table: .empty)
+        #expect(alone.depthRange == nil && alone.batches.count == 1 && alone.batches[0].stage == .solid && !alone.batches[0].fragmentDepth)
+        // The corner the bars stand in, past their ramps: clear without them, so what they show there is theirs.
+        let corner = (x: 0..<48, y: 146..<target.height)
+        for on in try await ElevationSpriteGPUTests.texturedRenderers() {
+            var bare = raised
+            bare.bars = []
+            let ground = try ElevationLayerGPUTests.render(bare, on)
+            #expect(corner.y.allSatisfy { y in corner.x.allSatisfy { ground[$0, y] == .clear } }, "in \(on.passes)")
+            let image = try ElevationLayerGPUTests.render(raised, on)
+            let solid = try ElevationLayerGPUTests.render(flat, on)
+            var differing = 0, covered = 0
+            for y in corner.y {
+                for x in corner.x {
+                    if image[x, y] != solid[x, y] { differing += 1 }
+                    if solid[x, y]?.a ?? 0 > 0 { covered += 1 }
+                }
+            }
+            #expect(differing == 0 && covered > 400, "in \(on.passes): \(differing) differ, \(covered) covered")
+            // Outside the corner the bars change nothing of the terrace and the sprite.
+            var elsewhere = 0
+            for y in 0..<target.height {
+                for x in 0..<target.width where !(corner.x.contains(x) && corner.y.contains(y)) && image[x, y] != ground[x, y] {
+                    elsewhere += 1
+                }
+            }
+            #expect(elsewhere == 0, "in \(on.passes)")
+        }
+    }
+
     // MARK: E-SHAPE-7
 
     /// Hard rounded bars: pills, a corner radius, a radius held to half the width of a tall bar.
@@ -320,6 +374,32 @@ import Testing
         return FrameDescription(clearColor: sheetGround, bars: bars, camera: try Camera(pixelsPerPoint: scale))
     }
 
+    /// The left column of `panel` as HE-15 built it, with no `ends` named: what the sheet's square bars are held to.
+    static func squareColumn(scale: Double) throws -> FrameDescription {
+        let bars = (0..<10).map { row -> Bar in
+            let offset = row % 2 == 1 ? 0.5 / scale : 0
+            return Bar(
+                anchor: .world(WorldPoint(x: 4 + offset, y: 4 + Double(row) * 10 + offset)), rect: PixelRect(x: 0, y: 0, width: 40, height: 6),
+                fraction: sheetFractions[row / 2], fill: sheetFill, track: sheetTrack)
+        }
+        return FrameDescription(clearColor: sheetGround, bars: bars, camera: try Camera(pixelsPerPoint: scale))
+    }
+
+    /// The pixels of the panel's left half, 48 points wide, that are not HE-15's column's: the soft column begins
+    /// half a pixel left of 52 points, so none of it lies there.
+    static func squareMisses(_ renderer: OffscreenRenderer, scale: Int) throws -> Int {
+        let target = RenderTarget(width: 100 * scale, height: 104 * scale)
+        let panel = try renderer.render(try Self.panel(scale: Double(scale), right: Self.proposed), target: target)
+        let column = try renderer.render(try Self.squareColumn(scale: Double(scale)), target: target)
+        var misses = 0
+        for y in 0..<target.height {
+            for x in 0..<(48 * scale) where panel[x, y] != column[x, y] {
+                misses += 1
+            }
+        }
+        return misses
+    }
+
     /// The comparison sheet: the panels at 1x, 2x and 3x side by side, 8 pixels apart, on the ground colour:
     /// 616 by 312 pixels, each panel's pixels as the renderer drew them.
     static func sheet(_ renderer: OffscreenRenderer, right: Bar.Ends) throws -> PixelImage {
@@ -349,6 +429,10 @@ import Testing
         #expect(image.width == 616 && image.height == 312 && image.isOpaque)
         // Soft ends are a choice until the owner approves the sheet: a bar is square unless told otherwise.
         #expect(Bar(anchor: .world(.zero), rect: PixelRect(x: 0, y: 0, width: 1, height: 1), fraction: 1, fill: .white).ends == .square)
+        // The sheet's square cells are HE-15's draw: the left half of every panel is HE-15's column, byte for byte.
+        for scale in [1, 2, 3] {
+            #expect(try Self.squareMisses(single, scale: scale) == 0, "@\(scale)x")
+        }
 
         let store = try EngineReference.store(deviceName: single.deviceName)
         let reference: PixelImage
