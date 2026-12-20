@@ -47,8 +47,9 @@ public struct SceneTileLayer: Sendable, Hashable {
 ///
 /// Encoding and decoding check the same rules, so whatever encodes decodes: names not empty and unique among the
 /// views and among the layers, target sides in `1...PixelImage.maximumDimension`, every quad's rectangle, every
-/// number of a sprite, of a hit's shape and of a bar finite (JSON has no NaN or infinity), and every layer
-/// snapshot a frame names held by one of the scene's `layers`. Anything else a frame holds is written as it is (a
+/// number of a sprite, of a hit's shape and of a bar finite (JSON has no NaN or infinity), a bar's `ends` square
+/// (the format has no place for others yet), and every layer snapshot a frame names held by one of the scene's
+/// `layers`. Anything else a frame holds is written as it is (a
 /// value outside `0...1`, a sprite's slots whether they resolve or not, a bar on the grid in a frame without a
 /// projection), so a replay meets the renderer's own clamp or refusal.
 ///
@@ -203,6 +204,10 @@ public struct SceneFile: Sendable, Hashable {
                     guard value.isFinite else {
                         throw .invalidSceneFile(path: "\(path).frame.bars[\(barIndex)].\(field)", reason: "not a finite number")
                     }
+                }
+                // Version 11 has no place for a bar's ends (HE-154): written without them, the bar would come back square.
+                guard bar.ends == .square else {
+                    throw .invalidSceneFile(path: "\(path).frame.bars[\(barIndex)].ends", reason: "version \(SceneFile.version) holds square ends only")
                 }
             }
             // A hit's id and mask are written as they are; the numbers of its shape must be ones JSON can hold.
