@@ -286,7 +286,7 @@ import Testing
         #expect(try body("step_trace").contains("return \"infra\" if trace_infra(code, r.ticket) else None"))
         #expect(try body("trace_infra").contains("return bool(ticket) and code not in (0, 1)"))
         #expect(try body("steps").contains("infra = step_trace(r) == \"infra\"\n            if infra:\n                code = 3\n"))
-        #expect(try body("run").contains("code = exit_code(idle(r) if tier == \"idle\" else steps(r, tier, gpu), r.failed)"))
+        #expect(try body("run").contains("code = exit_code(idle(r) if tier == \"idle\" else steps(r, tier, gpu, scope, proof), r.failed)"))
         #expect(try body("exit_code").contains("return 1 if code == 0 and failed else code"))
         #expect(gate.contains("\nTRACE_SECONDS = 300\n"))
         for name in ["step_trace", "trace_command", "step_receipt", "receipt_ids"] {

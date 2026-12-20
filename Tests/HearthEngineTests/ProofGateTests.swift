@@ -13,7 +13,7 @@ import Testing
         // A step of both tiers, straight after the trace, in the list and in the order the run takes.
         #expect(gate.contains("STEPS_FAST = [\"lint\", \"build\", \"test\", \"trace\", \"receipt\"]"))
         #expect(gate.contains("STEPS_FULL = [\"lint\", \"selftest\", \"build\", \"test\", \"trace\", \"receipt\", \"validation\","))
-        let steps = try #require(gate.range(of: "def steps(r, tier, gpu):"))
+        let steps = try #require(gate.range(of: "def steps(r, tier, gpu, scope=\"all\", proof=None):"))
         let trace = try #require(gate.range(of: "step_trace(r)", range: steps.upperBound..<gate.endIndex))
         let receipt = try #require(gate.range(of: "step_receipt(r, harness_binary())", range: trace.upperBound..<gate.endIndex))
         let full = try #require(gate.range(of: "if tier == \"full\":", range: trace.upperBound..<gate.endIndex))

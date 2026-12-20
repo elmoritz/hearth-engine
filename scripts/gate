@@ -1609,8 +1609,7 @@ def scope_checks(tmp, Noted):
     since = lambda n: "%d path(s) changed since %s" % (n, c0[:9])
     scope = lambda head, gate=gate, base=c0, branch="refs/heads/b", tree="clean": scope_of(base, branch, tree, head, gate, repo)
     checks += [
-        ("E-GATE-11 on a stand-in tree a docs commit is proven by the base's run, a scripts commit is scripts and a "
-         "Sources commit is every step",
+        ("E-GATE-11 on a stand-in tree a docs commit is proven by the base's run, a scripts commit is scripts and a Sources commit is every step",
          scope(c_docs) == ("docs", proof, "docs only: %s; proven by %s, no new build or test" % (since(1), os.path.relpath(proof, repo)))
          and scope(c_scripts) == ("scripts", None, "scripts only: %s, none of the code class; the fast steps and the "
                                                    "self-tests run, the rest skip" % since(2))
