@@ -14,7 +14,10 @@ fast (the implementer's loop, a minute or two):
               digest of the sources it was built from; docs/schema/gate-build.md), and
               `python3 -I scripts/harness.py <arguments>` runs that binary by hand only while the record
               holds (E-GATE-5)
-  test        swift test --parallel, with coverage
+  test        swift test --parallel, with coverage. Results that do not parse (a raw test name holding
+              `<`, `&` or `"`, which Swift Testing writes unescaped) fail the step with the file's path,
+              line and the parser's message, never as zero tests; so do the other steps that run the
+              suite (E-GATE-10)
   trace       catalogue ids against the results; with --ticket, every local id of the ticket must
               have passed with none skipped (the done-check; skipped is not passed, E-PROOF-2); a golden
               id with tests and no test named as its negative control fails (E-PROOF-3). The ticket's
@@ -189,16 +192,28 @@ class CheckoutMoved(Exception):
     """The checkout is not where the run started (E-GATE-4); the message is what `moved` said."""
 
 
+class XunitUnreadable(Exception):
+    """An xunit file that is there, is not empty and does not parse (E-GATE-10, HE-169). Swift Testing writes a raw
+    test name into the `name` attribute unescaped, so a `<`, `&` or `"` in it leaves a file no parser reads. Its
+    tests cannot be counted, which is not the same as none: the step that wrote it is red and names the file."""
+
+    def __init__(self, path, error):
+        self.path, self.line = path, error.position[0]
+        self.reason = "does not parse as XML: %s; none of its tests is counted" % error
+        super().__init__("%s:%d: %s" % (path, self.line, self.reason))
+
+
 def xunit(paths):
-    """{classname.name: passed|failed|skipped}, [(name, message)] failures."""
+    """{classname.name: passed|failed|skipped}, [(name, message)] failures. An absent or empty file holds nothing;
+    one that does not parse raises XunitUnreadable."""
     res, fails = {}, []
     for path in paths:
         if not os.path.isfile(path) or os.path.getsize(path) == 0:
             continue
         try:
             root = ET.parse(path).getroot()
-        except ET.ParseError:
-            continue
+        except ET.ParseError as error:
+            raise XunitUnreadable(path, error)
         for c in root.iter("testcase"):
             name = "%s.%s" % (c.get("classname", ""), c.get("name", ""))
             f = c.find("failure") if c.find("failure") is not None else c.find("error")
@@ -214,6 +229,17 @@ def xunit(paths):
 
 def xunit_files(base):
     return [base, base[:-4] + "-swift-testing.xml"]
+
+
+def test_results(code, paths):
+    """(code, results, failures) of a `swift test` that exited `code` and wrote `paths` (E-GATE-10). Results that
+    do not parse prove nothing, so the run is red even when the suite exited 0 (a red one keeps its code), with no
+    results and the one failure `(<path>:<line>, does not parse as XML: ...)`, which every step prints."""
+    try:
+        res, fails = xunit(paths)
+    except XunitUnreadable as x:
+        return code or 1, {}, [("%s:%d" % (x.path, x.line), x.reason)]
+    return code, res, fails
 
 
 class Run:
@@ -251,7 +277,7 @@ class Run:
         if scratch:
             cmd += ["--scratch-path", scratch]
         code, out = sh(cmd, self.log(name), env=env, timeout=5400)
-        res, fails = xunit(xunit_files(x))
+        code, res, fails = test_results(code, xunit_files(x))
         return code, out, res, fails
 
 
@@ -1584,6 +1610,78 @@ def self_test():
         checks.append(("a build that left no harness fails the receipt step, and nothing is written or recorded for it",
                        bare.notes == [("receipt", "FAIL", "the build left no hearth-harness to write the receipt with")]
                        and os.listdir(bare.dir) == [] and bare.summary == {}))
+
+        # E-GATE-10 (HE-169): an xunit file that does not parse is an error naming the file, never zero tests. The
+        # files are written as Swift Testing wrote HE-148's: a raw name unescaped in the attribute, on line 2.
+        def results_named(name, file):
+            path = os.path.join(tmp, file)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write('<?xml version="1.0" encoding="UTF-8"?>\n<testsuites><testsuite name="TestResults">'
+                        '<testcase classname="T.S" name="`%s`()"/></testsuite></testsuites>\n' % name)
+            return path
+        angle, amp, quote, closing = (results_named(n, f) for n, f in (
+            ("tile:<index>", "angle.xml"), ("a & b", "amp.xml"), ('say "hi"', "quote.xml"), ("a > b", "closing.xml")))
+        blank = os.path.join(tmp, "blank.xml")
+        open(blank, "w").close()
+        reason = lambda column: ("does not parse as XML: not well-formed (invalid token): line 2, column %d; "
+                                 "none of its tests is counted" % column)
+
+        def raised(path):
+            """(path, line, what it says) of the error xunit() raises for `path`, or None when it reads it."""
+            try:
+                xunit([path])
+            except XunitUnreadable as x:
+                return x.path, x.line, str(x)
+            return None
+
+        def old_xunit(paths):
+            """The reader as it was until HE-169: a file that does not parse is skipped, so its tests read as none."""
+            res, fails = {}, []
+            for path in paths:
+                if not os.path.isfile(path) or os.path.getsize(path) == 0:
+                    continue
+                try:
+                    root = ET.parse(path).getroot()
+                except ET.ParseError:
+                    continue
+                for c in root.iter("testcase"):
+                    res.setdefault("%s.%s" % (c.get("classname", ""), c.get("name", "")), "passed")
+            return res, fails
+
+        class Tested(Noted):
+            """A noted run whose suite is the gate's own swift_test over a stand-in `swift test`."""
+            swift_test = Run.swift_test
+        stepped = Tested(os.path.join(tmp, "unparsed"))
+        with open(angle, encoding="utf-8") as f, open(os.path.join(stepped.dir, "test-swift-testing.xml"), "w") as g:
+            g.write(f.read())
+        own = globals()
+        real_sh = own["sh"]
+        own["sh"] = lambda cmd, log=None, env=None, timeout=None, cwd=ROOT: (0, "Test run with 1 test passed.\n")
+        try:
+            step_test(stepped)
+        finally:
+            own["sh"] = real_sh
+        written = os.path.join(stepped.dir, "test-swift-testing.xml")
+        checks += [
+            ("E-GATE-10 a testcase name with a bare < raises an error naming the file, its line and the parser's message",
+             raised(angle) == (angle, 2, "%s:2: %s" % (angle, reason(80)))),
+            ("E-GATE-10 the test step is red on unparsable results and its line names the file",
+             [n[:4] for n in stepped.notes] == [("test", "FAIL", "0 passed, 0 failed, 0 skipped", ["%s:2: %s" % (written, reason(80))])]
+             and stepped.results == {"test": {}} and stepped.summary["tests"] == {"passed": 0, "failed": 0, "skipped": 0}),
+            ("E-GATE-10 a bare & or quote raises the same error, and a > parses",
+             raised(amp) == (amp, 2, "%s:2: %s" % (amp, reason(78))) and raised(quote) == (quote, 2, "%s:2: %s" % (quote, reason(80)))
+             and raised(closing) is None and xunit([closing]) == ({"T.S.`a > b`()": "passed"}, [])),
+            ("E-GATE-10 results that do not parse make a run whose swift test exited 0 red, with no tests and the file's line",
+             test_results(0, [x, angle]) == (1, {}, [("%s:2" % angle, reason(80))])),
+            ("E-GATE-10 a red swift test whose results do not parse keeps its exit code and names the file",
+             test_results(65, [angle, x]) == (65, {}, [("%s:2" % angle, reason(80))])),
+            ("E-GATE-10 a well-formed file, an absent one and an empty one read as before",
+             test_results(0, [x, os.path.join(tmp, "absent.xml"), blank])
+             == (0, {"A.p()": "passed", "A.f()": "failed", "A.s()": "skipped"}, [("A.f()", "boom")])
+             and test_results(1, [blank]) == (1, {}, [])),
+            ("E-GATE-10 control the reader before HE-169 reads the bad file as zero tests",
+             old_xunit([angle]) == ({}, []) and old_xunit([closing]) == ({"T.S.`a > b`()": "passed"}, [])),
+        ]
 
         # E-GATE-3: the ids of a ticket's run are the ones its own trace judged at the head.
         judged = os.path.join(tmp, "judged")
