@@ -127,13 +127,18 @@ The steps and their switches are in the script's header. Three points matter eve
   and `docs/perf/`), `.claude/` and root Markdown. `scripts/gate --covers RUN_DIR [REV]` answers it.
 - A full run with `--base` runs what its diff from the base asks (E-GATE-11, HE-184; the table is `PATH_CLASSES`
   in the script). A path under `Sources/`, `Tests/` or `Apps/`, or `Package.swift`: every step. A path under
-  `scripts/` and none of those: lint, selftest and the fast steps; validation to perf are a `skip` naming the
-  scope. Neither: the head is proven by the newest green full run of every step that `--covers` it, with no new
-  build or test; the run lints, runs the ticket's trace over that run's results (its `ids.txt` is the ticket's),
-  names that run's receipt and skips the rest naming it (`proven_by` in `meta.txt`); with no such run, or a path a
-  test reads (the catalogue), every step runs. Every step runs without `--base`, on `main` and on a dirty tree. A
-  run of fewer steps covers later heads of its own ticket only: `--covers` without `--ticket`, which is how the
-  baseline on `main` is asked, refuses it, so the baseline keeps every step.
+  `scripts/` and none of those: lint, selftest and the fast steps; validation to perf are a `skip` whose reason
+  starts `scripts-only diff`. Neither: the head is proven by the newest green full run of every step that
+  `--covers` it, with no new build or test; the run lints, runs the ticket's trace over that run's results (its
+  `ids.txt` is the ticket's), writes its own receipt for its head from them with the gate's build of these
+  sources (E-PROOF-2), and skips the rest with a reason that starts `docs-only diff` and names that run
+  (`proven_by` in `meta.txt`); with no such run, or no gate build of these sources, every step runs. A path of
+  neither class that a step or a test reads (the catalogue, `docs/perf/`, a new top-level path) runs every step,
+  beside `scripts/` as beside docs. Every step runs without `--base`, on `main` and on a dirty tree. A run of
+  fewer steps covers later heads of its own ticket only: `--covers` without `--ticket`, which is how the baseline
+  on `main` is asked, refuses it, so the baseline keeps every step. A run of fewer steps measures no coverage and
+  no mutants: its `summary.json` has no `diffcov` or `survivors` entry, and a reviewer reads its skip notes
+  (`steps`) for why.
 - A run whose checkout moved is not proof (E-GATE-4, HE-63). The run records the head, the branch and the end
   of `HEAD`'s reflog (its last line and its length) at its start and compares after every step. If something else switched, committed or
   reset in the checkout meanwhile, even there and back, the run stops with a `checkout FAIL` line naming both
