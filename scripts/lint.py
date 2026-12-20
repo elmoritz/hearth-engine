@@ -96,6 +96,10 @@ RULES = [
      "HearthHost imports AppKit and HearthEngine only (Architecture, module map)"),
     ("pass-count", "E-PASS-5", r"^Tests/.*\.swift$", None, PASS_LIST,
      "the two pass layouts as a list of the test's own; iterate bothPassLayouts, which carries the pass count of each"),
+    # Swift Testing writes a raw test name into the xunit file's `name` attribute unescaped (HE-148), so `<`, `&` or
+    # `"` in it leaves a file no parser reads; `>` parses, and is refused with them all the same.
+    ("test-name", "E-GATE-10", r"^Tests/.*\.swift$", None, r"\bfunc\s+`[^`]*[<>&\"][^`]*`",
+     "a raw test name holding <, >, & or \"; the xunit file then does not parse and its tests read as none"),
 ]
 # The other half of pass-count: the one list iterated, by a `for ... in` loop, by a `forEach` closure or as the
 # `arguments:` of a parameterized test. The body of the loop, the closure or the test function must name the counter.
@@ -372,7 +376,17 @@ def self_test():
         "Sources/HearthHarness/X.swift": [("import CryptoKit", []), ("import AppKit", [])],
         "Tests/EngineTests/T.swift": [("try await Task.sleep(for: .seconds(1))", ["sleep"]),
                                       ("let x = try! f()", []),
-                                      ("let s = load(\"sheet.json\")", ["manifest"])],
+                                      ("let s = load(\"sheet.json\")", ["manifest"]),
+                                      ("@Test func `E-X-1 tile:<index> reads back`() {}", ["test-name"]),
+                                      ("@Test func `E-X-2 a -> b`() {}", ["test-name"]),
+                                      ("    @Test(.requiresGPU) func `E-X-3 this & that`() async throws {", ["test-name"]),
+                                      ("@Test func `E-X-4 the \"quoted\" one`() {}", ["test-name"]),
+                                      ("@Test func `E-X-5 a plain name: with (parentheses) - and a dash`() {}", []),
+                                      ("@Test(\"display <name> & more\") func plain() {}", []),
+                                      ("let r = `tile:<index>`()", []),
+                                      ("// @Test func `tile:<index>`() {}", []),
+                                      ("@Test func `E-X-6 <`() {} // lint:allow test-name - a fixture", [])],
+        "Sources/Engine/N.swift": [("func `tile:<index>`() {}", [])],
         "Tests/EngineTests/P.swift": [
             ("for restrictions in [GPURestrictions.none, .floor] {", ["pass-count"]),
             ("static let layouts: [GPURestrictions] = [.none, .floor]", ["pass-count"]),
