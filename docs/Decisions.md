@@ -204,7 +204,11 @@ magnified art, elevation, permanent crossfades), except possibly later for far z
 with a visible-tile budget (proposed: about 4,000 visible ground tiles at 60 Hz on the iPad (9th gen), with
 overlay layers counted beside them and not in them: at most 2 overlay layers at full coverage, 8,000 overlay
 instances; wording of 2026-12-08 for "plus overlays", from HE-42's Decision point 2 of 2026-12-06, as E-LAYER-7
-states it; the engine refuses neither number; confirm under D10). To keep 4096x4096 possible: chunk-relative coordinates with `Double` camera maths; a chunk-addressed
+states it; the engine refuses neither number, only a frame far past them: since HE-163 (2026-12-21, supervisor's
+grant) a ceiling in `RenderOptions` of 16,000 visible ground tiles and, apart, 32,000 overlay tiles, four times each,
+refuses a camera far below the minimum zoom with a typed error before the plan allocates, since a full 4096x4096
+layer in view is 16.7 M tiles and over 2 GB of instances, past the per-app memory limit of pitfall 2.15; the host
+may change both; confirm under D10). To keep 4096x4096 possible: chunk-relative coordinates with `Double` camera maths; a chunk-addressed
 layer API with sparse storage, so a chunk provider can be added without breaking it; a declared minimum zoom that
 enforces the visible-tile budget, so level of detail is an addition. Streaming, level of detail and retained
 object layers are not v1. Catalogue: only dirty chunks are rebuilt; snapshot isolation; culling equals a

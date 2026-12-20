@@ -647,7 +647,8 @@ import Testing
                     let frame = FrameDescription(clearColor: .magenta, sprites: sprites, projection: projection, tileLayers: [snapshot], camera: camera)
                     let culled = try renderer.render(frame, target: LayerPlanTests.cullTarget)
                     let instances = renderer.counters.instances
-                    var everything = RenderOptions()
+                    // The whole map is past E-LAYER-7's ceiling: a reference, not a camera, so the ceiling is off.
+                    var everything = RenderOptions(visibleTileLimit: .max)
                     everything.controls.layerCulling = false
                     // Two depth ranges, the culled tiles' and the whole map's: the same bytes.
                     let whole = try renderer.render(frame, target: LayerPlanTests.cullTarget, options: everything)

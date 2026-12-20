@@ -161,7 +161,8 @@ import Testing
         let frame = FrameDescription(clearColor: .magenta, projection: projection, tileLayers: [snapshot], camera: camera)
         let culled = try renderer.render(frame, target: LayerPlanTests.cullTarget, options: options)
         let instances = renderer.counters.instances
-        var everything = RenderOptions()
+        // The reference walks all 65,536 tiles, four times E-LAYER-7's ceiling: not a camera, so the ceiling is off.
+        var everything = RenderOptions(visibleTileLimit: .max)
         everything.controls.layerCulling = false
         return (culled, try renderer.render(frame, target: LayerPlanTests.cullTarget, options: everything), instances)
     }

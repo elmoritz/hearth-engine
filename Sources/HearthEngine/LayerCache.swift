@@ -11,14 +11,16 @@ extension FramePlan {
     /// its last use. Not `Sendable`: its owner plans on one actor (`MetalFrameSubmitter`, beside `BoxSort.Cache`).
     final class LayerCache {
         /// What a walk and its order read besides the snapshots' tiles: the snapshots, by storage identity, the
-        /// projection, the camera and target the walk culls against, and the controls (culling, padding, chunk
-        /// origin, the order across groups among them).
+        /// projection, the camera and target the walk culls against, the controls (culling, padding, chunk
+        /// origin, the order across groups among them) and the walk's visible-tile ceiling (E-LAYER-7), so a
+        /// kept walk is handed back only under the ceiling it passed.
         struct Key: Equatable {
             var layers: [TileLayer.Snapshot]
             var projection: GridProjection?
             var camera: Camera?
             var target: RenderTarget
             var controls: RenderOptions.Controls
+            var limit: Int
         }
 
         /// One walk's visible tiles, layer by layer, and where each layer's end, as `gather` returned them; and
@@ -46,7 +48,7 @@ extension FramePlan {
             guard let kept = overlay ? self.overlay : ground else { return nil }
             let a = kept.key
             guard a.layers == key.layers, a.projection == key.projection, a.target == key.target, a.controls == key.controls,
-                !keyedOnCamera || a.camera == key.camera
+                a.limit == key.limit, !keyedOnCamera || a.camera == key.camera
             else { return nil }
             hits += 1
             return kept

@@ -706,13 +706,40 @@ public struct RenderOptions: Sendable, Hashable {
         var idOffset: UInt32 = 0
     }
 
+    /// The default of `visibleTileLimit`: four times the proposed visible-tile budget of 4,000 (D10, E-LAYER-7).
+    public static let defaultVisibleTileLimit = 16_000
+    /// The default of `visibleOverlayTileLimit`: four times E-LAYER-7's 8,000 overlay instances, two overlay layers
+    /// at full coverage at the budget's minimum zoom.
+    public static let defaultVisibleOverlayTileLimit = 32_000
+
     /// Applies to unknown textures and unknown regions.
     public var missingTexture: MissingTexture
     public var nonResident: NonResident
+    /// The most visible tiles a frame's ground layers (`FrameDescription.tileLayers`, all of them together) may
+    /// show. A frame past it is refused with `EngineError.tooManyVisibleTiles` before the plan reserves anything
+    /// for its tiles (E-LAYER-7): a crash guard for a camera far below the minimum zoom, not a budget, which is
+    /// the host's (`GridProjection.minimumScale`). Loose tiles are not counted. Negative reads 0; `Int.max` turns
+    /// the ceiling off.
+    public var visibleTileLimit: Int
+    /// The same ceiling for the overlay layers (`FrameDescription.overlayLayers`, all of them together), counted
+    /// apart from the ground as E-LAYER-7 counts them, and refused with `EngineError.tooManyVisibleOverlayTiles`.
+    public var visibleOverlayTileLimit: Int
     var controls = Controls()
 
-    public init(missingTexture: MissingTexture = .throwError, nonResident: NonResident = .drawNothing) {
+    public init(
+        missingTexture: MissingTexture = .throwError, nonResident: NonResident = .drawNothing,
+        visibleTileLimit: Int = RenderOptions.defaultVisibleTileLimit,
+        visibleOverlayTileLimit: Int = RenderOptions.defaultVisibleOverlayTileLimit
+    ) {
         self.missingTexture = missingTexture
         self.nonResident = nonResident
+        self.visibleTileLimit = visibleTileLimit
+        self.visibleOverlayTileLimit = visibleOverlayTileLimit
+    }
+
+    /// The ceiling of the ground's walk, or with `overlay` of the overlay layers' walk, as the plan reads it:
+    /// never below 0.
+    func visibleLimit(overlay: Bool) -> Int {
+        max(0, overlay ? visibleOverlayTileLimit : visibleTileLimit)
     }
 }

@@ -249,7 +249,8 @@ import Testing
             tile.level = (index % 256 + index / 256) % 4
             tiles.append(tile)
         }
-        var options = RenderOptions()
+        // Every tile walked is four times E-LAYER-7's ceiling: a listing, not a camera, so the ceiling is off.
+        var options = RenderOptions(visibleTileLimit: .max)
         options.controls.layerCulling = false
         let layer = try TileLayer(bounds: GridBounds(i: 0...255, j: 0...255)).edit(setting: tiles)
         return try Self.report(

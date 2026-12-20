@@ -501,7 +501,8 @@ The engine imports nothing of the harness or the host view, and `HearthGrid` not
   scale is the positive root of that product equal to the budget's area, solved in the form that does not
   cancel. A budget below 1 or below what the padded tile needs, or a view whose scale is past a `Double`, is
   `GridFault.budgetTooSmall`; a side not positive `viewNotPositive`. The camera holds no range: the host clamps
-  its zoom to this, and a level of detail would take over below it.
+  its zoom to this, and a level of detail would take over below it; a frame far below it is refused by the
+  plan's ceiling (HE-163, *The ceiling* under `FramePlan`).
   To the grid a camera is the world rectangle the screen shows (`Camera.visibleWorld`, HE-8).
   A frame may carry one projection (`FrameDescription.projection`) and a sprite a grid point (`Sprite.grid`).
   Such a sprite's `rect` is relative to the point: `FramePlan` moves it by `GridProjection.placed(_:at:)`, the
@@ -669,13 +670,28 @@ The engine imports nothing of the harness or the host view, and `HearthGrid` not
   is 0). On a frame that moves the camera the walk runs twice (count, then fill), and a chunk is looked up once
   per visible row it crosses, so up to 16 times per chunk row, not once; both are bounded by the visible-tile
   budget (D10), not by the map, and that cold path's limit is HE-189's (E-LAYER-11 there).
+  **The ceiling** (HE-163, E-LAYER-7). The budget is the host's zoom clamp; what keeps a frame far past it from
+  costing the process is the plan's. The counting pass is `FramePlan.count(_:on:in:_:from:past:)`, which reads
+  each cell's look and builds no `Tile`, and it and `walk` go through one cell walk (`eachCell`) that stops once
+  its body says so. `gather` counts the walk's layers together (all ground layers, or all overlay layers) and stops
+  at the first tile past the walk's ceiling, `RenderOptions.visibleTileLimit` (default 16,000, four times D10's
+  4,000) or `visibleOverlayTileLimit` (default 32,000, four times E-LAYER-7's 8,000), read never below 0
+  (`visibleLimit(overlay:)`); past it the walk throws `tooManyVisibleTiles(count:limit:)` or
+  `tooManyVisibleOverlayTiles(count:limit:)` with `count` `limit + 1`, before `reserveCapacity` and before any
+  draw, place or instance buffer exists, so a refused frame allocates nothing for its tiles
+  (`plan.allocations_refused_past_ceiling` is 0) and costs at most the ceiling's cell reads beside the rows
+  `eachVisibleRow` gives (`layer.plan_time_refused_4096_tenth_min_zoom`, a full 4096x4096 layer at a tenth of the
+  minimum zoom). The ground is gathered first, so a frame past both ceilings names the ground. Loose tiles are not
+  counted. One refusal is one value while the camera stays past the ceiling, so `FrameLoop` reports it once and
+  keeps the frame it presented (E-PICK-5). Why these numbers: D16, from pitfall 2.15's per-app memory limit.
   **The walk's cache** (HE-159, E-LAYER-12). A still camera repeats none of it: the caller may hand the plan a
   `FramePlan.LayerCache` (`LayerCache.swift`, internal, a final class; `FramePlan.init(layerCache:)`), and
   `MetalFrameSubmitter` holds one beside the sort's (the offscreen renderer and `DrawList` hand none). It keeps
   one entry per walk, the ground's and the overlay layers', each the key it was gathered under, what `gather`
   returned (the tiles and the ends) and, once it was asked for, the walk's `tileOrder`. The key is what the walk
   and the order read besides the snapshots' tiles: the snapshots by storage identity (held, so no identity is
-  reused while the entry stands), the projection, the camera, the target and the plan's `RenderOptions.Controls`.
+  reused while the entry stands), the projection, the camera, the target, the plan's `RenderOptions.Controls` and
+  the walk's ceiling (HE-163: a kept walk is handed back only under the ceiling it passed).
   A frame whose key is the entry's gathers no tile and orders none (`FramePlan.walkStats`, `gathered` and
   `ordered`, both 0); any other gathers as above and replaces the entry; a refused gather keeps nothing; a frame
   with no tile in a walk drops its entry. The ground's order is kept only for a frame without loose tiles, which
@@ -715,9 +731,11 @@ The engine imports nothing of the harness or the host view, and `HearthGrid` not
   what `refusal` gives a place past the ground's (`groundPlaces`): where the tile lands, or a trimmed fill. A
   layer's tiles passed `Tile.check()` when they were set, so the overlay path does not check again. A recorded
   plan traces each visible overlay tile (`Trace.overlayTiles`). `Picking` gets nothing of them: the tile query
-  answers for the ground. Budget (E-LAYER-7): nothing is counted or refused; a layer no higher than the padding
+  answers for the ground. Budget (E-LAYER-7): the budget is the host's and counts no overlay; a layer no higher than the padding
   the zoom was computed with shows at most the view's visible tiles, so at the minimum zoom of a 4,000-tile budget two overlay layers at full coverage are at most
-  8,000 instances (`layer.overlay_instances_min_zoom_ipad`). **Not built:** a colour that multiplies a textured
+  8,000 instances (`layer.overlay_instances_min_zoom_ipad`). Only the ceiling refuses overlay tiles: the overlay
+  walk is counted apart from the ground's against `RenderOptions.visibleOverlayTileLimit` (32,000) and refused
+  with `tooManyVisibleOverlayTiles` (*The ceiling*, above). **Not built:** a colour that multiplies a textured
   overlay (one outline texture in several state colours is one texture per colour, or a `.color` cell under
   an outline); overlays ordered with sprites or hidden by a nearer raised ground tile (they lie over every
   ground, as the ground tiles' own blended layers do); overlay layers in a frame report (a scene file holds them
@@ -1722,7 +1740,9 @@ Inside `HearthHarness`:
 - `SRGB` (`linear(fromEncoded:)`, `encoded(fromLinear:)`, `linear(fromByte:)`, `byte(fromLinear:)`) and
   `RGBA8.premultiplied()`, which turns a straight colour into the form the engine composites.
 - `RenderTarget` (size and `PixelFormat`), `RenderOptions` (`missingTexture`: throw, the default, or draw the
-  fallback colour; `nonResident`: draw nothing, the default, or a placeholder colour).
+  fallback colour; `nonResident`: draw nothing, the default, or a placeholder colour; `visibleTileLimit` and
+  `visibleOverlayTileLimit`, the ceilings of E-LAYER-7, defaults `defaultVisibleTileLimit` 16,000 and
+  `defaultVisibleOverlayTileLimit` 32,000, HE-163).
 - `FrameLoop`: the on-screen entry point, `@MainActor`. `init(layer:device:configuration:source:events:) async`;
   the host sets `lifecycle`, `interacting`, `isPaused` and calls `layoutChanged(size:scale:)`, `setNeedsFrame()`,
   `invalidate()`; it reads `contentRate`, `stats`, `textures` (its `TextureLibrary`, as `OffscreenRenderer`'s)
@@ -1752,7 +1772,8 @@ Inside `HearthHarness`:
   `invalidSceneFile(path:reason:)`, `unsupportedSceneVersion`, `invalidSprite(index:_:)`,
   `idMapOverflow(drawables:limit:)`, `invalidGrid(_:)`, `framesInFlight(limit:)`, `invalidTile(index:_:)`,
   `invalidCamera(_:)`, `invalidLayerEdit(_:)`, `invalidLayerTile(layer:at:_:)`, `invalidOverlayTile(layer:at:_:)`,
-  `invalidBar(index:_:)` (`layersNotDescribed` went with HE-146, when the report learned layer tiles). Every
+  `invalidBar(index:_:)`, `tooManyVisibleTiles(count:limit:)`, `tooManyVisibleOverlayTiles(count:limit:)` (HE-163)
+  (`layersNotDescribed` went with HE-146, when the report learned layer tiles). Every
   throwing function is `throws(EngineError)`.
 
 At `package` access, for the harness and not for a consumer (HE-27): `DrawList`, `IDColor`, `FrameCapture` and
@@ -1935,7 +1956,8 @@ with `CompletedFrame` (HE-187, for the device run).
   `Camera.whole`, so the camera and the sprites cannot come to disagree. Retained layers (HE-25) cull against
   `visibleWorld` of the target in points; chunk-relative storage (E-LAYER-6) keeps a tile's point an `Int`
   until the one sum and the map in `Double`, narrowed once, so a tile at (4095, 4095) lands where it would at
-  (0, 0), as a grid sprite does. A host clamps its zoom to `GridProjection.minimumScale` (E-LAYER-7). A screen-space layer that is not a sprite (a full-screen grade, a vignette in the final
+  (0, 0), as a grid sprite does. A host clamps its zoom to `GridProjection.minimumScale` (E-LAYER-7); a frame
+  far below it is refused by the plan's ceiling (`RenderOptions.visibleTileLimit`, HE-163). A screen-space layer that is not a sprite (a full-screen grade, a vignette in the final
   stage) belongs to the final stage (#11), which no camera reaches. No catalogue scene has a camera yet, and
   the frame report does not say a frame's camera or a sprite's space: its `rect` is the description's and its
   draws are where things land.

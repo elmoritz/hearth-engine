@@ -1087,7 +1087,8 @@ struct FramePlan {
         _ options: RenderOptions, cache: LayerCache?, stats: inout WalkStats
     ) throws(EngineError) -> LayerCache.Entry {
         let key = LayerCache.Key(
-            layers: snapshots, projection: frame.projection, camera: frame.camera, target: target, controls: options.controls)
+            layers: snapshots, projection: frame.projection, camera: frame.camera, target: target, controls: options.controls,
+            limit: options.visibleLimit(overlay: overlay))
         if let kept = cache?.entry(for: key, overlay: overlay) {
             return kept
         }
@@ -1106,7 +1107,10 @@ struct FramePlan {
     /// runs `GridProjection.eachVisibleRow` gives for the target's rectangle in the world (`Camera.visibleWorld`,
     /// or the target itself without a camera), every tile's box raised by the layer's highest level along `k`,
     /// within the rows and columns the layer's chunks span; a chunk no run reaches is never looked up. The
-    /// tiles are counted first, so the array is made once at its size: per frame, never per tile.
+    /// tiles are counted first, so the array is made once at its size: per frame, never per tile. The count
+    /// stops at the first tile past the walk's ceiling (`RenderOptions.visibleTileLimit`, or
+    /// `visibleOverlayTileLimit` with `overlay`), and such a walk is refused before anything is reserved
+    /// (`tooManyVisibleTiles`, `tooManyVisibleOverlayTiles`; E-LAYER-7).
     private static func gather(
         _ snapshots: [TileLayer.Snapshot], overlay: Bool, _ frame: FrameDescription, target: RenderTarget, first: Int,
         _ options: RenderOptions
@@ -1129,9 +1133,13 @@ struct FramePlan {
                 rect = WorldRect(minX: 0, minY: 0, maxX: Double(target.width), maxY: Double(target.height))
             }
         }
+        let limit = options.visibleLimit(overlay: overlay)
         var count = 0
-        for snapshot in snapshots {
-            try FramePlan.walk(snapshot, on: projection, in: rect, options) { _ in count += 1 }
+        for snapshot in snapshots where count <= limit {
+            count = try FramePlan.count(snapshot, on: projection, in: rect, options, from: count, past: limit)
+        }
+        guard count <= limit else {
+            throw overlay ? .tooManyVisibleOverlayTiles(count: count, limit: limit) : .tooManyVisibleTiles(count: count, limit: limit)
         }
         var tiles = [Tile]()
         var ends = [Int]()
@@ -1151,23 +1159,56 @@ struct FramePlan {
         _ snapshot: TileLayer.Snapshot, on projection: GridProjection, in rect: WorldRect?, _ options: RenderOptions,
         _ body: (Tile) -> Void
     ) throws(EngineError) {
+        let placed = options.controls.chunkOrigin
+        try eachCell(snapshot, on: projection, in: rect, options) { chunk, cell, address in
+            if let tile = chunk.tile(cell, origin: placed ? address.origin : LatticePoint(i: 0, j: 0)) {
+                body(tile)
+            }
+            return true
+        }
+    }
+
+    /// `from` plus the number of tiles `walk` calls its body with, the count stopping at the first tile past
+    /// `limit` (E-LAYER-7): exact up to `limit`, and `limit + 1` for any walk past it, which then reads no further
+    /// cell. Reads each cell's look and builds no `Tile`.
+    static func count(
+        _ snapshot: TileLayer.Snapshot, on projection: GridProjection, in rect: WorldRect?, _ options: RenderOptions,
+        from: Int, past limit: Int
+    ) throws(EngineError) -> Int {
+        var count = from
+        try eachCell(snapshot, on: projection, in: rect, options) { chunk, cell, _ in
+            if chunk.cells[cell] != 0 {
+                count += 1
+            }
+            return count <= limit
+        }
+        return count
+    }
+
+    /// Calls `body` with every cell of a present chunk `walk` visits, in its order: the chunk, the cell (row by row
+    /// in the chunk) and the chunk's address. Stops for good once `body` returns false.
+    private static func eachCell(
+        _ snapshot: TileLayer.Snapshot, on projection: GridProjection, in rect: WorldRect?, _ options: RenderOptions,
+        _ body: (TileLayer.Chunk, Int, ChunkAddress) -> Bool
+    ) throws(EngineError) {
         let storage = snapshot.storage
         guard let span = storage.span else { return }
         let shift = TileLayer.chunkShift
         let last = TileLayer.chunkSide - 1
-        let placed = options.controls.chunkOrigin
+        var going = true
         func run(_ j: Int, _ run: ClosedRange<Int>) {
+            guard going else { return }
             let row = j >> shift
             let local = (j & last) << shift
             for column in (run.lowerBound >> shift)...(run.upperBound >> shift) {
                 let address = ChunkAddress(i: column, j: row)
                 guard let chunk = storage.chunks[address] else { continue }
-                let origin = placed ? address.origin : LatticePoint(i: 0, j: 0)
                 let start = max(run.lowerBound, column << shift)
                 let end = min(run.upperBound, (column << shift) + last)
                 for i in start...end {
-                    if let tile = chunk.tile(local | (i & last), origin: origin) {
-                        body(tile)
+                    guard body(chunk, local | (i & last), address) else {
+                        going = false
+                        return
                     }
                 }
             }

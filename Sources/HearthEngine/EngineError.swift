@@ -148,9 +148,21 @@ public enum EngineError: Error, Sendable, Equatable, CustomStringConvertible {
     /// anchor in a frame without a projection, or a rectangle the camera takes past a `Float` (E-SHAPE-1). Bars
     /// are checked as they are drawn, after every world sprite and before the screen sprites.
     case invalidBar(index: Int, BarFault)
+    /// The frame's ground layers show more tiles than `RenderOptions.visibleTileLimit` (E-LAYER-7): refused
+    /// before the plan reserves anything for them. `limit` is the ceiling as read (never below 0); `count` is the
+    /// tiles counted when the walk stopped, the first one past the ceiling, so `limit + 1`: the walk counts no
+    /// further, and a camera that keeps moving past the ceiling is one refusal.
+    case tooManyVisibleTiles(count: Int, limit: Int)
+    /// The same for the frame's overlay layers and `RenderOptions.visibleOverlayTileLimit` (E-LAYER-7, -8). The
+    /// ground is gathered first, so a frame past both ceilings is refused with `tooManyVisibleTiles`.
+    case tooManyVisibleOverlayTiles(count: Int, limit: Int)
 
     public var description: String {
         switch self {
+        case .tooManyVisibleTiles(let count, let limit):
+            "the ground layers show at least \(count) tiles; the visible-tile limit is \(limit)"
+        case .tooManyVisibleOverlayTiles(let count, let limit):
+            "the overlay layers show at least \(count) tiles; the visible overlay-tile limit is \(limit)"
         case .invalidBar(let index, let fault):
             "bar \(index): \(fault)"
         case .invalidLayerEdit(let fault):
