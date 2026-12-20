@@ -1,3 +1,4 @@
+import Foundation
 import HearthHarness
 import Testing
 
@@ -119,5 +120,101 @@ import Testing
                 #expect(slots.holders == model.map { $0.map(Self.id) })
             }
         }
+    }
+
+    // MARK: E-API-4, the ring's growth (HE-161)
+
+    @Test func `E-API-4 growth is at least half again and the first length is the need`() {
+        // A slot without a buffer takes exactly what the frame needs.
+        #expect(RingGrowth.length(needed: 1000, current: 0, limit: .max) == 1000)
+        // One byte more than held: half again.
+        #expect(RingGrowth.length(needed: 1001, current: 1000, limit: .max) == 1500)
+        // Half again rounds up at an odd length.
+        #expect(RingGrowth.length(needed: 1002, current: 1001, limit: .max) == 1502)
+        // A need above half again is the need.
+        #expect(RingGrowth.length(needed: 1501, current: 1000, limit: .max) == 1501)
+        #expect(RingGrowth.length(needed: 1500, current: 1000, limit: .max) == 1500)
+    }
+
+    @Test func `E-API-4 growth past the device's buffer limit`() {
+        // A need beyond the limit is asked for as it is: the device refuses it, as it did before (`gpuFailure`).
+        #expect(RingGrowth.length(needed: 5000, current: 1000, limit: 4000) == 5000)
+        #expect(RingGrowth.length(needed: 5000, current: 0, limit: 4000) == 5000)
+        // Half again past the limit, with the need under it: the limit.
+        #expect(RingGrowth.length(needed: 1100, current: 1000, limit: 1200) == 1200)
+        // The need exactly at the limit: the limit.
+        #expect(RingGrowth.length(needed: 1200, current: 1000, limit: 1200) == 1200)
+        // Half again exactly at the limit, and one under.
+        #expect(RingGrowth.length(needed: 1100, current: 1000, limit: 1500) == 1500)
+        #expect(RingGrowth.length(needed: 1100, current: 1000, limit: 1499) == 1499)
+    }
+
+    @Test func `E-API-4 growth at zero one and near the largest Int`() {
+        // Held is enough: never shrinks, and equal is enough (the comparison's boundary).
+        #expect(RingGrowth.length(needed: 1000, current: 1000, limit: .max) == 1000)
+        #expect(RingGrowth.length(needed: 10, current: 1000, limit: .max) == 1000)
+        #expect(RingGrowth.length(needed: 0, current: 1000, limit: 1) == 1000)
+        #expect(RingGrowth.length(needed: 0, current: 0, limit: .max) == 0)
+        // One byte held: half again of one, rounded up, is two.
+        #expect(RingGrowth.length(needed: 2, current: 1, limit: .max) == 2)
+        #expect(RingGrowth.length(needed: 1, current: 0, limit: .max) == 1)
+        // Near the largest Int half again does not overflow: it is clamped to the limit.
+        #expect(RingGrowth.length(needed: .max, current: .max - 1, limit: .max) == .max)
+        let large = Int.max / 4 * 3
+        #expect(RingGrowth.length(needed: large + 1, current: large, limit: .max) == .max)
+        #expect(RingGrowth.length(needed: large + 1, current: large, limit: 1 << 40) == large + 1)
+        // The largest current that half again does not overflow: exact; one more overflows and is clamped.
+        let largest = (Int.max / 3) * 2
+        #expect(RingGrowth.length(needed: largest + 1, current: largest, limit: .max) == largest + largest / 2)
+        #expect(largest + largest / 2 + 1 == .max)
+        #expect(RingGrowth.length(needed: largest + 2, current: largest + 1, limit: .max) == .max)
+    }
+
+    @Test func `E-API-4 property growth never shrinks and stays under one and a half of the need`() {
+        var random = SplitMix64(seed: 0x161)
+        for _ in 0..<1000 {
+            let needed = Int(random.next() % 1_000_000)
+            let current = Int(random.next() % 1_000_000)
+            let limit = Int(random.next() % 2_000_000)
+            let length = RingGrowth.length(needed: needed, current: current, limit: limit)
+            #expect(length >= current && length >= needed)
+            if current >= needed {
+                #expect(length == current)
+            } else {
+                // Under 1.5x the need when grown, and never past the limit unless the need is.
+                #expect(length == needed || length * 2 < needed * 3)
+                #expect(length <= max(needed, limit))
+                #expect(length >= min(max(needed, limit), current + (current + 1) / 2))
+            }
+        }
+    }
+
+    @Test func `E-API-4 property a rising need grows a slot at most log1.5 times`() {
+        var random = SplitMix64(seed: 0x1610)
+        for _ in 0..<1000 {
+            var need = 1 + Int(random.next() % 4096)
+            let first = need
+            var length = 0
+            var growths = 0
+            var largest = need
+            for _ in 0..<Int(1 + random.next() % 200) {
+                largest = max(largest, need)
+                if length < need {
+                    growths += 1
+                }
+                length = RingGrowth.length(needed: need, current: length, limit: .max)
+                #expect(length >= need)
+                // The need rises by up to a fifth, or falls a little, as a zoom-out's does.
+                need = max(1, need + Int(random.next() % UInt64(need / 5 + 2)) - Int(random.next() % 3))
+            }
+            #expect(growths <= FrameSlotsTests.growthBound(first: first, largest: largest), "\(first) to \(largest)")
+        }
+    }
+
+    /// The geometric bound of growths of one slot whose needs run from `first` up to at most `largest`:
+    /// 1 + ceil(log1.5(largest / first)).
+    static func growthBound(first: Int, largest: Int) -> Int {
+        guard first > 0, largest > first else { return 1 }
+        return 1 + Int((log(Double(largest) / Double(first)) / log(1.5)).rounded(.up))
     }
 }
