@@ -57,7 +57,9 @@ The catalogue says what must be true. These rules say what a test has to look li
 1. **Ids in names.** Every test carries its catalogue id in its function name, because that is the name the
    results report: `` @Test func `E-HAR-1 a red quad reads back where placed`() ``, or `E_HAR_1_redQuad`. A display
    name alone (`@Test("E-HAR-1 ...")`) is invisible to the trace. A test with no catalogue id is a catalogue change
-   in the same commit (`CLAUDE.md`).
+   in the same commit (`CLAUDE.md`). A raw name holds none of `<`, `>`, `&` and `"`: Swift Testing writes it into
+   the xunit file unescaped, and a file that does not parse fails the run (E-GATE-10, HE-169); the lint rule
+   `test-name` catches it before the build.
 2. **The catalogue's pass column is the assertion.** Thresholds are quoted from it, never loosened to get a test
    through. A threshold that turns out wrong is a catalogue change with a reason, in the same commit, and the
    reviewer reads it.
