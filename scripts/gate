@@ -3,7 +3,8 @@
 
   scripts/gate [fast|full] [--ticket N] [--base REV]
   scripts/gate --wait RUN_DIR                          finish watching a run whose caller went away
-  scripts/gate --covers RUN_DIR [REV] [--ticket N]     exit 0 when that run still proves REV (default HEAD)
+  scripts/gate --covers RUN_DIR [REV] [--ticket N]     exit 0 when that run still proves REV (default HEAD); a
+                                                       run of fewer steps (scope, below) only with its --ticket
   scripts/gate --self-test
 
 fast (the implementer's loop, a minute or two):

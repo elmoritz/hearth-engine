@@ -45,7 +45,8 @@ what and when; they point here for the rules, so a rule is written once.
 3. **Build, tests first**, in small commits on `<type>/HE-N-<slug>`.
 4. **Gate.** The implementer loops on `scripts/gate fast --ticket N` and finishes with one
    `scripts/gate full --ticket N --base <base>` on a clean tree. That run is the proof: the loop reuses it when
-   `scripts/gate --covers` says it still matches the head, and runs its own otherwise.
+   `scripts/gate --covers` says it still matches the head, and runs its own otherwise. A branch that touches no
+   code and no script pays no build: its full run is proven by the base's (*The gate*, E-GATE-11).
 5. **Review**, by a fresh agent that reads the diff and the gate's evidence and runs nothing.
 6. **Land.** `APPROVE` with a green full run on the landed head, then `scripts/loop-close.sh`. A ticket that owes
    the owner something (below) lands and waits in review; everything else closes as shipped.
@@ -124,6 +125,15 @@ The steps and their switches are in the script's header. Three points matter eve
   group. Starting through `bash scripts/loop-log --pid` still works and is no longer needed for that.)
 - A full run covers a later head only when nothing a test can read changed since: `docs/` (except the catalogue
   and `docs/perf/`), `.claude/` and root Markdown. `scripts/gate --covers RUN_DIR [REV]` answers it.
+- A full run with `--base` runs what its diff from the base asks (E-GATE-11, HE-184; the table is `PATH_CLASSES`
+  in the script). A path under `Sources/`, `Tests/` or `Apps/`, or `Package.swift`: every step. A path under
+  `scripts/` and none of those: lint, selftest and the fast steps; validation to perf are a `skip` naming the
+  scope. Neither: the head is proven by the newest green full run of every step that `--covers` it, with no new
+  build or test; the run lints, runs the ticket's trace over that run's results (its `ids.txt` is the ticket's),
+  names that run's receipt and skips the rest naming it (`proven_by` in `meta.txt`); with no such run, or a path a
+  test reads (the catalogue), every step runs. Every step runs without `--base`, on `main` and on a dirty tree. A
+  run of fewer steps covers later heads of its own ticket only: `--covers` without `--ticket`, which is how the
+  baseline on `main` is asked, refuses it, so the baseline keeps every step.
 - A run whose checkout moved is not proof (E-GATE-4, HE-63). The run records the head, the branch and the end
   of `HEAD`'s reflog (its last line and its length) at its start and compares after every step. If something else switched, committed or
   reset in the checkout meanwhile, even there and back, the run stops with a `checkout FAIL` line naming both
