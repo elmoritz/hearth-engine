@@ -242,26 +242,28 @@ import Testing
         }
     }
 
-    /// The most a step may add: its share of the bar's rectangle, and one 8-bit step on each pixel of the two
-    /// columns the edge moves through.
-    static func bound(scale: Double) -> Double {
+    /// The most a step may add: its share of the bar's rectangle, and one 8-bit step on each pixel of the columns
+    /// the edge's footprint moves through (two at edge width 1, three at 2) over the rows its ramp reaches.
+    static func bound(scale: Double, edgeWidth: Double = 1) -> Double {
         let (width, height) = (40 * scale, 6 * scale)
-        return width * height / 200 + 2 * (height + 2) / 255
+        return width * height / 200 + (max(1, edgeWidth) + 1) * (height + edgeWidth + 1) / 255
     }
 
     @Test(.requiresGPU) func `E-SHAPE-8 a soft bar's filled area grows by its share of each step and never falls`() async throws {
         let renderer = try await HarnessGPU.makeRenderer()
-        let ends = Bar.Ends(radius: 3, edgeWidth: 1)
-        for scale in [1.0, 2.0] {
+        #expect(Self.bound(scale: 1) == 1.2 + 16.0 / 255 && Self.bound(scale: 1, edgeWidth: 2) == 1.2 + 27.0 / 255)
+        // Edge width 1 at 1x and 2x, and a wider ramp, whose footprint spans two pixels, at 1x.
+        for (scale, edgeWidth) in [(1.0, 1.0), (2.0, 1.0), (1.0, 2.0)] {
+            let ends = Bar.Ends(radius: 3, edgeWidth: Float(edgeWidth))
             for half in [false, true] {
                 let areas = try Self.sweep(renderer, ends: ends, scale: scale, half: half)
                 let steps = zip(areas.dropFirst(), areas).map { $0 - $1 }
                 #expect(areas.first == 0, "@\(scale)x half \(half)")
                 #expect(steps.allSatisfy { $0 >= 0 }, "@\(scale)x half \(half): falls at \(steps.firstIndex { $0 < 0 } ?? -1)")
-                let most = steps.max() ?? 0
-                #expect(most <= Self.bound(scale: scale), "@\(scale)x half \(half): \(most) at \(steps.firstIndex(of: most) ?? -1)")
+                let (most, bound) = (steps.max() ?? 0, Self.bound(scale: scale, edgeWidth: edgeWidth))
+                #expect(most <= bound, "@\(scale)x edge \(edgeWidth) half \(half): \(most) at \(steps.firstIndex(of: most) ?? -1)")
                 // The first and the last step, just inside 0 and 1, are held to it like the rest.
-                #expect(steps[0] <= Self.bound(scale: scale) && steps[199] <= Self.bound(scale: scale) && steps[0] > 0 && steps[199] > 0)
+                #expect(steps[0] <= bound && steps[199] <= bound && steps[0] > 0 && steps[199] > 0, "@\(scale)x edge \(edgeWidth) half \(half)")
                 // At 1 the fill is the whole bar: the coverage of the bar drawn with its track white too, and within
                 // a hundredth of the pill's area.
                 var whole = Self.bar(Shape(left: 4 / scale + (half ? 0.5 / scale : 0), top: 3 / scale + (half ? 0.5 / scale : 0), width: 40, height: 6, radius: 3), fraction: 0.5, ends: ends)
