@@ -555,9 +555,10 @@ struct BoxSortCacheTests {
         }
         let (few, many) = (try allocations(100), try allocations(300))
         #expect(many == few, "\(many) for a step among 300 boxes, \(few) among 100")
-        // The time of one step: the mover there and back, the least of twenty rounds, so that a pause of the
-        // machine is not the sort's cost (E-GATE-6).
-        let time = try TimeProbe.milliseconds(passes: 20) {
+        // The time of one step: the mover there and back, the least of 400 rounds after 40 that are not timed, so
+        // that a pause of the machine is not the sort's cost (E-GATE-6). A round is about 0.14 ms: twenty of them
+        // were over in 3 ms, which one burst of the Perf tests beside it covered whole (HE-170).
+        let time = try TimeProbe.milliseconds(passes: 400, warmUp: 40) {
             _ = try SpriteOrder.sorted(of: here, projection: grid, cache: cache)
             _ = try SpriteOrder.sorted(of: there, projection: grid, cache: cache)
         } / 2
