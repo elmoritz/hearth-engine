@@ -274,12 +274,20 @@ def missing_controls(src, rows):
 
 
 def tests_from_xunit(paths):
-    """{id: {test name: passed|failed|skipped}}, plus the same for tests with no id."""
-    by_id, plain = {}, {}
+    """{id: {test name: passed|failed|skipped}}, the same for tests with no id, and what is said of each file that
+    is there, is not empty and does not parse (E-GATE-10): `<path>:<line>: does not parse as XML: <message>; ...`.
+    Swift Testing writes a raw test name unescaped, so a `<`, `&` or `"` in one leaves such a file."""
+    by_id, plain, unreadable = {}, {}, []
     for path in paths:
         if not os.path.isfile(path) or os.path.getsize(path) == 0:
             continue
-        for case in ET.parse(path).getroot().iter("testcase"):
+        try:
+            root = ET.parse(path).getroot()
+        except ET.ParseError as error:
+            unreadable.append("%s:%d: does not parse as XML: %s; none of its tests is counted"
+                              % (path, error.position[0], error))
+            continue
+        for case in root.iter("testcase"):
             name = case.get("name", "")
             if case.find("failure") is not None or case.find("error") is not None:
                 status = "failed"
@@ -293,7 +301,7 @@ def tests_from_xunit(paths):
                 by_id.setdefault(i, {})[full] = status
             if not ids:
                 plain[full] = status
-    return by_id, plain
+    return by_id, plain, unreadable
 
 
 def read_ids_file(path):
@@ -358,7 +366,12 @@ def trace(args):
         print("trace: FAIL %s has golden tests and no negative control: no test is named "
               "'%s control <how the feature is broken>' (E-PROOF-3)" % (i, i))
     if args.xunit:
-        by_id, plain = tests_from_xunit(args.xunit)
+        by_id, plain, unreadable = tests_from_xunit(args.xunit)
+        # E-GATE-10: results that cannot be read are a trace failure (exit 1, the code's fault: a test's name), not
+        # exit 2, which a ticket's run reads as infrastructure.
+        for said in unreadable:
+            bad = 1
+            print("trace: FAIL " + said)
         counts = {"passed": 0, "failed": 0, "skipped": 0}
         for d in list(by_id.values()) + [plain]:
             for s in d.values():
@@ -452,10 +465,18 @@ def self_test():
                     '<testcase classname="T.S" name="E_HAR_2_b()"><failure message="m"/></testcase>'
                     '<testcase classname="T.S" name="e_har_5_c()"><skipped/></testcase>'
                     '<testcase classname="T.S" name="plain()"/></testsuite></testsuites>')
-        by_id, plain = tests_from_xunit([x, os.path.join(tmp, "none.xml")])
+        by_id, plain, unreadable = tests_from_xunit([x, os.path.join(tmp, "none.xml")])
         checks.append(("xunit statuses", by_id["E-HAR-1"] == {"T.S.`E-HAR-1 a`()": "passed"}
                        and list(by_id["E-HAR-2"].values()) == ["failed"]
-                       and list(by_id["E-HAR-5"].values()) == ["skipped"] and plain == {"T.S.plain()": "passed"}))
+                       and list(by_id["E-HAR-5"].values()) == ["skipped"] and plain == {"T.S.plain()": "passed"}
+                       and unreadable == []))
+        bad = os.path.join(tmp, "bad.xml")
+        with open(bad, "w") as f:
+            f.write('<testsuites>\n<testsuite><testcase classname="T.S" name="`E-HAR-1 tile:<index>`()"/></testsuite></testsuites>')
+        checks.append(("E-GATE-10 a file that does not parse is named with its line, and the files beside it are read",
+                       tests_from_xunit([bad, x])[2] == ["%s:2: does not parse as XML: not well-formed (invalid token): "
+                                                         "line 2, column 57; none of its tests is counted" % bad]
+                       and tests_from_xunit([bad, x])[:2] == (by_id, plain)))
         # E-GATE-3: the done-check on a catalogue, a body, sources and results of its own.
         import contextlib
         import io
