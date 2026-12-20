@@ -12,8 +12,8 @@ using namespace metal;
 // corners are the positions as the CPU computed them, so a pixel is covered exactly as it was before batching.
 // `slot` selects the instance's page in the bound set (D15). `layer` (an array layer, D15), `mask` and `reserved`
 // (a mask slot and a per-instance colour, D24) are room: written 0, read by nothing. A bar (`instance_bar`)
-// reads `color`, `flat` and `uv.x` its own way (`flat_source`), a tile with depths (`instance_depth`) `flat` as
-// its corners' depths (`quad_vertex`).
+// reads `color`, `flat` and `uv.x` its own way (`flat_source`), a shaped bar also `clampRect` and `lod`
+// (`bar_shape`), a tile with depths (`instance_depth`) `flat` as its corners' depths (`quad_vertex`).
 struct Instance {
     float2 topLeft;
     float2 topRight;

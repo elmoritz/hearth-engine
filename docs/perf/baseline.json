@@ -61,6 +61,11 @@
    "unit": "draws",
    "value": 1.0
   },
+  "draws.sprites_and_200_soft_bars": {
+   "kind": "count",
+   "unit": "draws",
+   "value": 1.0
+  },
   "draws.terraced32": {
    "kind": "count",
    "unit": "draws",

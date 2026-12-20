@@ -37,7 +37,7 @@ HE-176 through TestingBot's documented API, the report carried by a UI test's fa
 HE-42 a frame may name tile layers as overlays: blended over the ground in list order, a colour and an alpha per
 tile, with the ground's draws untouched. Since HE-15 a frame may hold bars: anchored in the world, sized in view
 points, filled to a fraction by a branch of the sprite shader, in a band over every world sprite and under screen
-space. Since HE-138 the package has a second library a simulation imports without the renderer, `HearthGrid`
+space; since HE-154 a bar may have rounded, antialiased ends, square until the owner approves soft ones. Since HE-138 the package has a second library a simulation imports without the renderer, `HearthGrid`
 (D26): the grid's positions, which moved there and which the engine re-exports, the level model as a value,
 exact line of sight over terraces and a sight table with a stable digest. Since HE-68 the frame loop tells the
 host which textures a load evicted for the budget (`EngineEvent.texturesEvicted`). Since HE-148 the scene
@@ -231,10 +231,15 @@ The engine imports nothing of the harness or the host view, and `HearthGrid` not
   no hit, no texture and no time. **The placement ghost** (E-SHAPE-4) is no type: it is its sprite with `tint`
   and `alpha` set, E-BLEND-5's multiplier, keeping its `order`, `grid` and `box`, so it is sorted in its
   tile's band where the thing itself will stand; like any `alpha` it fades each layer, not the composited
-  stack. **Not built** (the rest of HE-15's first sketch, a later ticket's): ground and range rings, shaped
-  tile highlights, a screen-space drag rectangle; and of a bar: rounded ends, a border, a vertical fill, an
-  alpha of its own, a textured bar, antialiased outer edges (they are the rasteriser's, as a colour sprite's
-  are), culling of bars outside the view, anything that hides a bar.
+  stack. **Ends** (HE-154, E-SHAPE-6..10): `Bar.ends`, a `Bar.Ends` of a corner `radius` in view points (held
+  to half the shorter side once placed) and an `edgeWidth` in device pixels (the coverage ramp across the
+  outline). `.square`, both 0, is the default and HE-15's bar bit for bit; a negative value counts as 0 and one
+  that is not finite is refused (`valueNotFinite("ends.radius")`, `"ends.edgeWidth"`). Soft ends are opt-in:
+  the proposal (edge width 1, radius half the height) waits for the owner in the gallery as the stored
+  reference `E-SHAPE-10-soft-ends`, and becomes the default only once approved. **Not built** (the rest of
+  HE-15's first sketch, a later ticket's): ground and range rings, shaped tile highlights, a screen-space drag
+  rectangle; and of a bar: a border, a vertical fill, an alpha of its own, a textured bar, `ends` in the scene
+  file (version 11 refuses them), culling of bars outside the view, anything that hides a bar.
 - **`Tile.swift`** (HE-7, D7, D12): `Tile`, one tile of the ground as a value: the lattice point it lies on
   (`at`), its ground `fill`, an optional `crossfade` (`to` and a `progress` the caller writes; the engine holds no
   time), an optional `overlay` and the per-tile numbers `desaturate` and `dim`. `FrameDescription.tiles` is the
@@ -568,7 +573,8 @@ The engine imports nothing of the harness or the host view, and `HearthGrid` not
   `mask`, an index into the file's `masks` or `null`; a mask is its sides and the base64 of its flags packed
   row-major, most significant bit first (`HitMask.packedBits`), written once per distinct mask in first-use order,
   and one no hit uses is refused. A `Bar` is `anchor` (`{"world": [x, y]}` or `{"grid": <grid point>}`), `rect`,
-  `fraction`, `fill` and `track`, as given: nothing is clamped. The bytes are UTF-8
+  `fraction`, `fill` and `track`, as given: nothing is clamped. Version 11 has no place for a bar's `ends`
+  (HE-154): a bar whose ends are not `.square` is refused, `frame.bars[i].ends`, rather than written square. The bytes are UTF-8
   JSON with one spelling (E-SER-3): keys sorted by UTF-8 bytes, two-space indent, a container that is empty or holds
   only scalars on one line, `Float` as Swift's shortest round-trip decimal without a trailing `.0` (and a `Double`,
   which no scene holds but a frame report does, likewise through `SceneJSON.double`, never narrowed). `SceneJSON`,
@@ -717,7 +723,18 @@ The engine imports nothing of the harness or the host view, and `HearthGrid` not
   sprites of one page are one draw (`draws.sprites_and_200_bars`), and the bars' draws are reserved with the
   frame's (`plan.allocations_200_more_bars` is 0). A frame without bars takes no step of this, and a bar
   without area leaves no draw. A recorded plan traces one outcome per bar (`Trace.bars`). `Picking` gets
-  nothing of them.
+  nothing of them. **Shaped bars** (HE-154, E-SHAPE-6..9). `FramePlan.barShape` turns a bar's `ends` into a
+  `BarShape` in device pixels (size, the fill's edge `fraction * width`, the radius `min(radius *
+  pixelsPerPoint, width / 2, height / 2)`, the edge width), or nil when radius and edge width come to 0: then
+  the bar takes the path above unchanged. Otherwise its draw is `Source.bar(fill:track:shape:)` at every
+  fraction, 0 and 1 included (its outline stays), its quad the rectangle widened by `edgeWidth / 2` on every
+  side (refused `rectNotFinite` past a `Float`) and its uv `(-pad, -pad, width + pad, height + pad)`, the
+  pixel's place in the bar. The instance carries width, height, edge and radius in `clamp` and the edge width
+  in `lod` (no new flag, still 128 bytes); a square bar keeps the default `clamp`, whose `x` is 0. It is the
+  same blend and no texture, so batches are what they were (`draws.sprites_and_200_soft_bars` is 1), and the
+  draw list's corners are the widened quad. Limits: a square bar with a soft edge gives a pixel that holds a
+  corner up to 0.25 more coverage than the box filter (a distance ramp at a right angle), and a bar thinner
+  than its edge width is over-covered where the ramps of its long edges overlap.
   `picking` (HE-26) is the frame's `Picking`: per quad and per sprite with a `hit` and an area, after its rectangle
   is final (grid point, camera, screen space), one entry in draw order (quads, then sprites as `sprites` lists
   them), the array reserved once and only in a frame that has a hit (`pick.plan_allocations_300_hit_sprites` is
@@ -1058,7 +1075,12 @@ The engine imports nothing of the harness or the host view, and `HearthGrid` not
   of an instance without a texture, for the solid stages, the textured stages' colour instances and the id
   pass: the instance's colour as it is, or for an instance flagged `bar` `mix(flat, color, saturate(0.5 - u))`,
   the track and the fill mixed by the part of the pixel left of the fill's edge, in premultiplied linear
-  light, before `shade`. It is where a later shape adds its flag. `sprite_depth` (HE-155) is the depth a
+  light, before `shade`. It is where a later shape adds its flag. A bar whose `clampRect.x` is above 0 is a
+  shaped bar (HE-154) and takes `bar_shape`: coverage `saturate(0.5 - d / edgeWidth)` from the signed distance
+  `d` to its rounded rectangle (`d <= 0` at edge width 0), the fill's share `saturate((edge - lo) / (hi - lo))`
+  over the pixel's footprint `x +- max(0.5, edgeWidth / 2)` clamped into `0...width`, so that the end pixel
+  counts only the bar's own part of it and the fill grows without a jump (E-SHAPE-8), and the source
+  `mix(track, fill, share) * coverage`. `sprite_depth` (HE-155) is the depth a
   `fragmentDepth` draw writes (`[[depth(any)]]`) from its `SpriteDepth` record (fragment buffer 4, at the
   batch's first record) and the frame's `SpriteDepthFrame` (buffer 5): six `*_depth_fragment` functions, the
   solid and textured scene functions of both layouts and the two id functions, each otherwise the function it
@@ -1609,10 +1631,12 @@ Inside `HearthHarness`:
   order, each tile's fill a colour and an alpha or a texture on its outline; under every blended quad and sprite.
   `FrameDescription.bars` (`[Bar]`, HE-15): bars over the world, drawn in list order after every sprite in world
   space and before every sprite in screen space.
-- `Bar` (`anchor`, `rect`, `fraction`, `fill`, `track`; `init(anchor:rect:fraction:fill:track:)`, `track`
-  `.clear` by default): a health or progress bar. `Bar.Anchor` is `.world(WorldPoint)` or `.grid(GridPoint)`, the
-  second through the frame's projection; `rect` is a `PixelRect` in view points from where the anchor is in the
-  view; `fraction` clamps to `0...1`; `fill` and `track` are `RGBA8`.
+- `Bar` (`anchor`, `rect`, `fraction`, `fill`, `track`, `ends`; `init(anchor:rect:fraction:fill:track:ends:)`,
+  `track` `.clear` and `ends` `.square` by default): a health or progress bar. `Bar.Anchor` is `.world(WorldPoint)`
+  or `.grid(GridPoint)`, the second through the frame's projection; `rect` is a `PixelRect` in view points from
+  where the anchor is in the view; `fraction` clamps to `0...1`; `fill` and `track` are `RGBA8`. `Bar.Ends`
+  (`radius` in view points, `edgeWidth` in device pixels, `init(radius:edgeWidth:)`, `Bar.Ends.square`, HE-154):
+  rounded corners and a soft outline; `.square` is HE-15's bar.
   `BarFault` (`rectNotFinite`, `valueNotFinite`, `gridWithoutProjection`) says what `EngineError.invalidBar`
   refused.
 - `Tile` (`at`, `fill`, `crossfade` of `Tile.Crossfade` (`to`, `progress`), `overlay`, `desaturate`, `dim`,
