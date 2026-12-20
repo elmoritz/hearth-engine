@@ -531,6 +531,11 @@
    "unit": "bytes",
    "value": 819.0
   },
+  "ring.instance_allocations_zoom_out_120": {
+   "kind": "count",
+   "unit": "buffers",
+   "value": 27.0
+  },
   "sort.cached_allocations_300_boxes": {
    "kind": "count",
    "unit": "allocations",
