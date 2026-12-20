@@ -168,7 +168,7 @@ import Testing
         return FrameDescription(sprites: sprites, bars: bars)
     }
 
-    @Test func `E-SHAPE-9 soft ends plan the same draws and batches, the ghost's draw unchanged`() throws {
+    @Test func `Perf E-SHAPE-9 soft ends plan the same draws and batches, the ghost's draw unchanged`() throws {
         let square = try Self.plan(Self.crowd(bars: 200, ends: .square), recording: true)
         let soft = try Self.plan(Self.crowd(bars: 200, ends: Self.soft), recording: true)
         // 200 sprites and 199 bars with area, in the sprites' one draw, either way.
