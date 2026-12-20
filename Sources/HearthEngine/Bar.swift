@@ -8,8 +8,9 @@
 /// It is drawn left to right: `fill` up to `fraction` of its width, `track` from there, the pixel the edge
 /// crosses their mix by the part of it the fill covers. Both are colours in the engine's one convention
 /// (sRGB-encoded, premultiplied in linear light) and meet what is under them premultiplied source over, so a
-/// clear track is a bar that shows its fill alone. Its outer edges are the rasteriser's: a pixel is the bar's
-/// when its centre is inside the rectangle, and nothing is rounded (E-CAM-5).
+/// clear track is a bar that shows its fill alone. With `ends` at `.square`, the default, its outer edges are
+/// the rasteriser's: a pixel is the bar's when its centre is inside the rectangle, and nothing is rounded
+/// (E-CAM-5). Other `ends` round its corners and ramp its coverage across its outline (E-SHAPE-6, -7).
 ///
 /// `FrameDescription.bars` are a band of their own: drawn in list order after every world sprite, whatever the
 /// sprites' keys, bands and boxes, and before every sprite in `Sprite.Space.screen`. A bar has no order key, no
@@ -35,13 +36,41 @@ public struct Bar: Sendable, Hashable {
     public var fraction: Float
     public var fill: RGBA8
     public var track: RGBA8
+    /// How the outline is drawn (HE-154): `.square` unless set, HE-15's bar bit for bit.
+    public var ends: Ends
 
-    public init(anchor: Anchor, rect: PixelRect, fraction: Float, fill: RGBA8, track: RGBA8 = .clear) {
+    /// The outline of a bar (E-SHAPE-6, -7): rounded corners and a soft edge. A value below 0 counts as 0; a
+    /// value that is not finite is refused (`BarFault.valueNotFinite("ends.radius")`, `"ends.edgeWidth"`).
+    ///
+    /// With both 0 (`.square`) the bar is HE-15's: one rectangle whose pixels are the rasteriser's, the pixel the
+    /// fill's edge crosses mixed as if the whole pixel were the bar's. Otherwise its coverage comes from its
+    /// rounded rectangle: a ramp `edgeWidth` device pixels wide centred on the outline, and the fill's share of
+    /// a pixel counted over the part of the pixel inside the bar, so the fill grows from nothing at fraction 0
+    /// without a jump at either end (E-SHAPE-8). At fraction 0 and 1 such a bar keeps its outline.
+    public struct Ends: Sendable, Hashable {
+        /// The radius of the four corners in view points, as `rect` is, held to half the bar's shorter side: a
+        /// radius of half the height or more draws a pill.
+        public var radius: Float
+        /// The width of the coverage ramp across the outline, in device pixels: 1 is a box filter's, 0 a hard
+        /// edge (where the rasteriser and the rounded corners decide).
+        public var edgeWidth: Float
+
+        public init(radius: Float = 0, edgeWidth: Float = 0) {
+            self.radius = radius
+            self.edgeWidth = edgeWidth
+        }
+
+        /// Square, hard ends: HE-15's bar, and the default until the owner approves soft ones (E-SHAPE-10).
+        public static let square = Ends()
+    }
+
+    public init(anchor: Anchor, rect: PixelRect, fraction: Float, fill: RGBA8, track: RGBA8 = .clear, ends: Ends = .square) {
         self.anchor = anchor
         self.rect = rect
         self.fraction = fraction
         self.fill = fill
         self.track = track
+        self.ends = ends
     }
 
     /// Calls `body` with the numbers of the anchor, named as a fault names them. It allocates nothing.
@@ -57,11 +86,13 @@ public struct Bar: Sendable, Hashable {
         }
     }
 
-    /// The rules the bar alone decides: a finite rectangle, a finite fraction, a finite anchor. A bar that
-    /// passes costs no name and no allocation.
+    /// The rules the bar alone decides: a finite rectangle, a finite fraction, finite ends, a finite anchor. A bar
+    /// that passes costs no name and no allocation.
     func check() throws(BarFault) {
         guard rect.isFinite else { throw .rectNotFinite }
         guard fraction.isFinite else { throw .valueNotFinite("fraction") }
+        guard ends.radius.isFinite else { throw .valueNotFinite("ends.radius") }
+        guard ends.edgeWidth.isFinite else { throw .valueNotFinite("ends.edgeWidth") }
         try eachAnchorValue { (name, value) throws(BarFault) in
             guard value.isFinite else { throw .valueNotFinite(name) }
         }
@@ -72,8 +103,8 @@ public struct Bar: Sendable, Hashable {
 public enum BarFault: Error, Sendable, Equatable, CustomStringConvertible {
     /// The rectangle is not finite, as given or once placed at the anchor under the frame's camera.
     case rectNotFinite
-    /// A value is NaN or infinite. The text names it: `fraction`, `anchor.x`, `anchor.y`, `anchor.i`,
-    /// `anchor.j`, `anchor.h`.
+    /// A value is NaN or infinite. The text names it: `fraction`, `ends.radius`, `ends.edgeWidth`, `anchor.x`,
+    /// `anchor.y`, `anchor.i`, `anchor.j`, `anchor.h`.
     case valueNotFinite(String)
     /// The bar is anchored on the grid and the frame has no projection to place it with.
     case gridWithoutProjection

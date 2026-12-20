@@ -168,7 +168,7 @@ package struct DrawList: Sendable, Hashable {
             switch plan.draws[index].source {
             case .color(let value): color = value
             // A bar's draw is said by its fill; its track and its fraction are not in the list.
-            case .bar(let fill, _): color = fill
+            case .bar(let fill, _, _): color = fill
             case .texture: break
             }
             return Draw(

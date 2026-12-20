@@ -13,11 +13,26 @@ struct FramePlan {
         case texture(slot: Int, TexturedDraw)
         /// A bar between its ends (E-SHAPE-2): `fill` left of the edge its place's uv measure from, `track`
         /// right of it, mixed on the pixel the edge crosses. It samples nothing, so it draws in either stage.
-        case bar(fill: RGBA8, track: RGBA8)
+        /// With a `shape` (E-SHAPE-6, -7) it is a bar of rounded, soft ends at any fraction, and its place's uv
+        /// are the pixel's position in the bar.
+        case bar(fill: RGBA8, track: RGBA8, shape: BarShape? = nil)
 
         /// A textured source, for what depends only on the kind of source (the pipeline key).
         static let anyTexture = Source.texture(
             slot: 0, TexturedDraw(clampMin: .zero, clampMax: .one, lod: 0, linear: false, multiplyAlpha: false))
+    }
+
+    /// The outline of a bar whose ends are not square (E-SHAPE-6, -7), in device pixels: what the shader needs
+    /// besides the pixel's position in the bar.
+    struct BarShape: Equatable {
+        /// The bar's width and height.
+        var size: SIMD2<Float>
+        /// Where the fill ends, from the bar's left: `fraction * width`.
+        var edge: Float
+        /// The corners' radius, at most half the shorter side.
+        var radius: Float
+        /// The width of the coverage ramp across the outline; 0 is a hard edge.
+        var edgeWidth: Float
     }
 
     /// How a textured draw samples: one textured path for every texture, carried per instance.
@@ -358,7 +373,10 @@ struct FramePlan {
         static let textured: UInt8 = 16
         static let boxed: UInt8 = 32
         /// A bar (E-SHAPE-2): `color` is its fill, `flat` its track, and `uv.x` counts device pixels from the
-        /// fill's edge.
+        /// fill's edge. A bar with a shape (E-SHAPE-6, -7) carries its width, height, edge and radius in `clamp`
+        /// and its edge width in `lod`, which no instance without a texture reads otherwise, and its uv are the
+        /// pixel's position in the bar; a square bar keeps the default `clamp`, whose `x` is 0, and the shader
+        /// tells the two apart by that.
         static let bar: UInt8 = 64
         /// A tile's draw on a frame that plans depth (E-ELEV-4): `flat` holds the depth of its four corners in
         /// the order of the corners above. A tile's draw is never a silhouette and never a bar, the two other
@@ -400,10 +418,14 @@ struct FramePlan {
             switch draw.source {
             case .color(let value):
                 color = ColorPipeline.sceneColor(value)
-            case .bar(let fill, let track):
+            case .bar(let fill, let track, let shape):
                 color = ColorPipeline.sceneColor(fill)
                 flat = ColorPipeline.sceneColor(track)
                 flags |= Instance.bar
+                if let shape {
+                    clamp = SIMD4(shape.size.x, shape.size.y, shape.edge, shape.radius)
+                    lod = shape.edgeWidth
+                }
             case .texture(_, let textured):
                 self.slot = slot
                 clamp = SIMD4(textured.clampMin.x, textured.clampMin.y, textured.clampMax.x, textured.clampMax.y)
@@ -1257,7 +1279,16 @@ struct FramePlan {
             let fraction = Sprite.unit(bar.fraction)
             var source = Source.bar(fill: bar.fill, track: bar.track)
             var uv = SIMD4<Float>(0, 0, 1, 1)
-            if fraction <= 0 {
+            var quad = rect
+            if let shape = FramePlan.barShape(bar.ends, of: rect, fraction: fraction, camera: frame.camera) {
+                // Soft ends (E-SHAPE-6, -7): the ramp reaches half the edge width outside the outline, so the
+                // quad is that much larger on every side, and the uv are the pixel's place in the bar.
+                let pad = shape.edgeWidth / 2
+                quad = PixelRect(x: rect.x - pad, y: rect.y - pad, width: rect.width + 2 * pad, height: rect.height + 2 * pad)
+                guard quad.isFinite else { throw .invalidBar(index: index, .rectNotFinite) }
+                source = .bar(fill: bar.fill, track: bar.track, shape: shape)
+                uv = SIMD4(-pad, -pad, rect.width + pad, rect.height + pad)
+            } else if fraction <= 0 {
                 source = .color(bar.track)
             } else if fraction >= 1 {
                 source = .color(bar.fill)
@@ -1267,11 +1298,23 @@ struct FramePlan {
             }
             trace?.bars.append(.drawn(draw: draws.count, shown: nil, substitute: nil))
             draws.append(Draw(source: source, blend: .premultipliedOver))
-            let (right, bottom) = (rect.x + rect.width, rect.y + rect.height)
+            let (right, bottom) = (quad.x + quad.width, quad.y + quad.height)
             places.append(Placement(
-                topLeft: SIMD2(rect.x, rect.y), topRight: SIMD2(right, rect.y), bottomLeft: SIMD2(rect.x, bottom),
+                topLeft: SIMD2(quad.x, quad.y), topRight: SIMD2(right, quad.y), bottomLeft: SIMD2(quad.x, bottom),
                 bottomRight: SIMD2(right, bottom), uv: uv))
         }
+    }
+
+    /// The shape of a bar whose `ends` are not square once placed (E-SHAPE-7), on `rect` in target pixels: the
+    /// radius in device pixels held to half the shorter side, a negative radius or edge width as 0. Nil when both
+    /// come to 0: the bar is HE-15's, bit for bit. The values are finite (`Bar.check`).
+    static func barShape(_ ends: Bar.Ends, of rect: PixelRect, fraction: Float, camera: Camera?) -> BarShape? {
+        let display = camera?.pixelsPerPoint ?? 1
+        let half = Double(min(rect.width, rect.height)) / 2
+        let radius = Float(min(max(Double(ends.radius), 0) * display, half))
+        let edgeWidth = max(ends.edgeWidth, 0)
+        guard radius > 0 || edgeWidth > 0 else { return nil }
+        return BarShape(size: SIMD2(rect.width, rect.height), edge: fraction * rect.width, radius: radius, edgeWidth: edgeWidth)
     }
 
     /// Records that the frame names `fill`'s texture, for a fill that draws nothing: the one lookup of its id.
