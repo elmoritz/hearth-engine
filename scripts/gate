@@ -68,6 +68,19 @@ full (once per review round, started by the loop) adds:
 
 Before Package.swift exists only lint and selftest run and the rest report `skip`.
 
+A full run with --base runs what its diff from the base asks (HE-184, E-GATE-11), by the table PATH_CLASSES:
+  a path under Sources/, Tests/ or Apps/, or Package.swift (code): every step
+  a path under scripts/ and no code path: lint, selftest, build, test, trace and receipt; validation to perf
+              are a `skip` naming the scope
+  neither (docs): proven by the newest green full run of every step under .build/gate that --covers the head
+              without a ticket, with no new build or test: lint runs, the proof's results are copied in and the
+              ticket's trace runs over them (ids.txt is this ticket's), the receipt is the proof's, the rest skip
+              naming it (meta.txt: proven_by). A path a step or a test reads (the catalogue, docs/perf/, anything
+              outside docs/, .claude/ and root Markdown), or no such run, means every step
+Every step runs without --base, on main (the baseline keeps every step) and on a dirty tree. A `scope` line says
+which, and meta.txt keeps `scope`. A run of fewer steps covers later heads of its own ticket only: --covers
+without --ticket, which is how the baseline on main is asked, refuses it.
+
 The run itself is a process of its own, and nobody's child (E-GATE-1): `scripts/gate full ...` in the
 foreground is the form that works. If the call that started it is cut off or stopped (a ten-minute tool
 limit; a stop terminates every process descending from the call), the run carries on and
@@ -123,6 +136,19 @@ import proctree  # noqa: E402
 # GATE_HOME moves the runs and the lock, so a test's run (E-GATE-1) never meets the lock of the run it is part of.
 GATE = os.environ.get("GATE_HOME") or os.path.join(ROOT, ".build", "gate")
 DOCS_ONLY = re.compile(r"^(docs/(?!TestCatalogue\.md$|perf/)|\.claude/|[^/]+\.md$|\.gitignore$)")
+# HE-184 (E-GATE-11): what a path of a full run's diff from --base asks of the run. A row ending in / is a folder at
+# the root and matches every path under it; any other row matches one path whole. A `code` path runs every step; a
+# `scripts` path, with no code path beside it, runs the fast steps and the self-tests; a diff of neither is proven
+# by the newest green full run of every step that covers the head (`covers`), with no new build or test.
+PATH_CLASSES = (
+    ("Sources/", "code"),
+    ("Tests/", "code"),
+    ("Apps/", "code"),
+    ("Package.swift", "code"),
+    ("scripts/", "scripts"),
+)
+# The steps a scripts-only full run runs; the rest of STEPS_FULL it notes as skipped.
+STEPS_SCRIPTS = ["lint", "selftest", "build", "test", "trace", "receipt"]
 STEPS_FAST = ["lint", "build", "test", "trace", "receipt"]
 STEPS_FULL = ["lint", "selftest", "build", "test", "trace", "receipt", "validation", "repeat", "tsan", "ios",
               "release", "diffcov", "mutation", "perf"]
@@ -1135,10 +1161,50 @@ def exit_code(code, failed):
     return 1 if code == 0 and failed else code
 
 
-def steps(r, tier, gpu):
-    """The steps of a fast or full run, in order. -> 0, or 3 when the infrastructure cannot run them."""
+def step_proven(r, proof):
+    """A docs-only full run (HE-184, E-GATE-11): the run `proof` (scope_of) proves the head, so nothing is built or
+    tested. Its results are copied into this run, and the ticket's trace runs over them, so the done-check and
+    ids.txt are this ticket's at this head (E-GATE-3); the receipt is the proof's, named and carried into
+    summary.json; every other step is a skip naming the proof. -> 3 when the trace could not read the ticket, else 0."""
+    why = "docs-only diff: proven by %s" % os.path.relpath(proof, ROOT)
+    files = []
+    for src, dst in zip(xunit_files(os.path.join(proof, "test.xml")), xunit_files(os.path.join(r.dir, "test.xml"))):
+        if os.path.isfile(src):
+            with open(src, "rb") as f, open(dst, "wb") as g:
+                g.write(f.read())
+            files.append(dst)
+    code = 0
+    for s in STEPS_FULL[1:]:
+        if s == "test":
+            _, res, fails = test_results(0, files)
+            r.results["test"] = res
+            c = lambda st: sum(1 for v in res.values() if v == st)
+            r.summary["tests"] = {"passed": c("passed"), "failed": c("failed"), "skipped": c("skipped")}
+            r.note("test", "skip", "%s; its results: %d passed, %d failed, %d skipped" % (
+                why, c("passed"), c("failed"), c("skipped")), ["%s: %s" % f for f in fails])
+        elif s == "trace":
+            code = 3 if step_trace(r) == "infra" else 0
+        elif s == "receipt":
+            try:
+                with open(os.path.join(proof, "summary.json")) as f:
+                    carried = json.load(f).get("receipt") or {}
+            except (OSError, ValueError):
+                carried = {}
+            r.summary["receipt"] = dict(carried, file=os.path.relpath(os.path.join(proof, "receipt.json"), r.dir))
+            r.note("receipt", "skip", "%s; its receipt stands: %s" % (why, r.summary["receipt"]["file"]))
+        else:
+            r.note(s, "skip", why)
+    return code
+
+
+def steps(r, tier, gpu, scope="all", proof=None):
+    """The steps of a fast or full run, in order. -> 0, or 3 when the infrastructure cannot run them. A full run's
+    `scope` (scope_of, HE-184) is `docs` with the run that proves it, `scripts` (the fast steps and the self-tests,
+    the rest skipped) or `all`."""
     code = 0
     step_lint(r)
+    if tier == "full" and scope == "docs":
+        return step_proven(r, proof)
     if tier == "full":
         step_selftest(r)
     if not r.has_package:
@@ -1160,7 +1226,8 @@ def steps(r, tier, gpu):
             # A run that ran the tests leaves its receipt, green or red (E-PROOF-2).
             step_receipt(r, harness_binary())
             if tier == "full":
-                why = skip_reason(green, infra)
+                why = skip_reason(green, infra) or (
+                    "scripts-only diff: the fast steps and the self-tests prove it" if scope == "scripts" else None)
                 if why is None:
                     for fn in (step_validation, step_repeat, step_tsan, step_ios, step_release, step_diffcov, step_mutation,
                                step_perf):
@@ -1184,9 +1251,13 @@ def run(tier, ticket, base, run_dir):
     gpu = gpu_name() if tier == "full" and r.has_package else "not-probed"
     if base:
         base = r.base = git("rev-parse", base)
+    # HE-184 (E-GATE-11): a full run with a base runs what its diff asks; covers reads the scope from meta.txt.
+    scope, proof, said = scope_of(base, r.start[1], tree, head) if tier == "full" else ("all", None, None)
     with open(os.path.join(r.dir, "meta.txt"), "w") as f:
-        f.write("head=%s\ntree=%s\ntier=%s\nbase=%s\nticket=%s\ngpu=%s\nstarted=%d\n" % (
-            head, tree, tier, base or "", ticket or "", gpu, started))
+        f.write("head=%s\ntree=%s\ntier=%s\nbase=%s\nticket=%s\ngpu=%s\nstarted=%d\nscope=%s\n" % (
+            head, tree, tier, base or "", ticket or "", gpu, started, scope))
+        if proof:
+            f.write("proven_by=%s\n" % os.path.relpath(proof, ROOT))
     print("gate: %s run at %s, head %s, tree %s" % (tier, os.path.relpath(r.dir, ROOT), head[:9], tree))
     sys.stdout.flush()
     what = None
@@ -1196,7 +1267,10 @@ def run(tier, ticket, base, run_dir):
                 # E-GATE-8: the idle tier is the gate's own test, run in parallel under GATE_HOME: it never sweeps.
                 stop_on_term()
                 sweep(r, "start")
-            code = exit_code(idle(r) if tier == "idle" else steps(r, tier, gpu), r.failed)
+            if said:
+                r.summary["scope"] = {"scope": scope, "proven_by": os.path.relpath(proof, ROOT) if proof else None}
+                r.note("scope", "ok", said)
+            code = exit_code(idle(r) if tier == "idle" else steps(r, tier, gpu, scope, proof), r.failed)
         except CheckoutMoved as x:
             # E-GATE-4: the steps that are left would test a tree nobody recorded. Infrastructure, not the code.
             what, code = str(x), 3
@@ -1236,8 +1310,11 @@ def meta(run_dir):
     return out
 
 
-def covers(run_dir, rev, ticket, changed=None):
-    """Does a finished full run still prove rev? Only when nothing a test can read changed since."""
+def covers(run_dir, rev, ticket, changed=None, root=ROOT):
+    """Does a finished full run still prove rev? Only when nothing a test can read changed since. A run of fewer
+    steps than every one (HE-184: `scope` scripts or docs in its meta.txt) proves only its own ticket's heads: asked
+    without a ticket, which is how the baseline on main is asked, it is refused, so that baseline keeps every step.
+    A run without `scope` is an older run of every step."""
     try:
         m = meta(run_dir)
         code = open(os.path.join(run_dir, "exit.txt")).read().strip()
@@ -1252,8 +1329,11 @@ def covers(run_dir, rev, ticket, changed=None):
         return False, "that run was tier=%s tree=%s" % (m.get("tier"), m.get("tree"))
     if ticket and m.get("ticket") != str(ticket):
         return False, "that run checked ticket %s" % (m.get("ticket") or "none")
+    scope = m.get("scope") or "all"
+    if scope != "all" and not ticket:
+        return False, "that run was scope=%s: only a run of every step proves a head without a ticket" % scope
     if changed is None:
-        c, out = sh(["git", "diff", "--name-only", m["head"], rev])
+        c, out = sh(["git", "diff", "--name-only", m["head"], rev], cwd=root)
         if c != 0:
             return False, "git cannot compare %s with %s" % (m["head"][:9], rev)
         changed = [p for p in out.splitlines() if p]
@@ -1261,6 +1341,68 @@ def covers(run_dir, rev, ticket, changed=None):
     if code_paths:
         return False, "changed since: " + " ".join(code_paths[:6])
     return True, "covered: %d docs-only path(s) changed since %s" % (len(changed), m["head"][:9])
+
+
+def path_class(path):
+    """The class PATH_CLASSES gives a path, or None when no row matches it (HE-184)."""
+    for row, cls in PATH_CLASSES:
+        if path == row or (row.endswith("/") and path.startswith(row)):
+            return cls
+    return None
+
+
+def diff_scope(paths):
+    """What a full run whose diff from its base is `paths` runs (HE-184): `all` when a path is code, else `scripts`
+    when one is under scripts/, else `docs`. An empty diff is `docs`."""
+    classes = {path_class(p) for p in paths}
+    return "all" if "code" in classes else "scripts" if "scripts" in classes else "docs"
+
+
+def proving_run(rev, gate=GATE, root=ROOT):
+    """The newest run under `gate` that proves `rev` without a ticket and kept its test results, or None (HE-184).
+    `covers` asked without a ticket accepts only a green, clean, unmoved full run of every step from whose head
+    nothing a test can read changed; one whose results are gone could not hand them to the ticket's trace."""
+    try:
+        names = sorted(os.listdir(gate), reverse=True)
+    except OSError:
+        return None
+    for name in names:
+        d = os.path.join(gate, name)
+        if os.path.isfile(os.path.join(d, "test.xml")) and covers(d, rev, None, root=root)[0]:
+            return d
+    return None
+
+
+def scope_of(base, branch, tree, head, gate=GATE, root=ROOT):
+    """-> (scope, proof, detail): what a full run runs (HE-184, E-GATE-11), the run that proves a docs-only head
+    (None otherwise), and the line that says why (None when there is no base). Every step runs without a base, on
+    main (the baseline keeps every step), on a dirty tree (the committed diff is not what the run tests), when git
+    cannot compare, when a code path changed, and for a docs-only diff that no run of every step covers."""
+    if not base:
+        return "all", None, None
+    if branch == "refs/heads/main":
+        return "all", None, "every step: the run is on main, and the baseline keeps every step"
+    if tree != "clean":
+        return "all", None, "every step: the tree is dirty, so the diff from the base is not what this run tests"
+    code, out = sh(["git", "diff", "--name-only", base, head], cwd=root)
+    if code != 0:
+        return "all", None, "every step: git cannot compare %s with %s" % (base[:9], head[:9])
+    paths = [p for p in out.splitlines() if p]
+    scope, since = diff_scope(paths), "%d path(s) changed since %s" % (len(paths), base[:9])
+    if scope == "all":
+        code_paths = [p for p in paths if path_class(p) == "code"]
+        return "all", None, "every step: %s, %d of the code class (%s)" % (since, len(code_paths), " ".join(code_paths[:3]))
+    if scope == "scripts":
+        return "scripts", None, ("scripts only: %s, none of the code class; the fast steps and the self-tests run, "
+                                 "the rest skip" % since)
+    read = [p for p in paths if not DOCS_ONLY.search(p)]
+    if read:
+        # The catalogue, docs/perf/ and paths outside docs/ are read by a step or a test: covers would refuse them.
+        return "all", None, "every step: %s, none of the code class, but a step or a test reads %s" % (since, " ".join(read[:3]))
+    proof = proving_run(head, gate, root)
+    if proof is None:
+        return "all", None, "every step: %s, docs only, but no green full run of every step covers the head" % since
+    return "docs", proof, "docs only: %s; proven by %s, no new build or test" % (since, os.path.relpath(proof, root))
 
 
 def process_checks(tmp, Noted):
@@ -1378,6 +1520,177 @@ def diffcov_checks():
         ("E-GATE-9 control the old rule fails the comment-and-import file and the cov:allow file",
          old_rule(regrid, everything(regrid)) and old_rule(allowed, everything(allowed))),
     ]
+
+
+def scope_checks(tmp, Noted):
+    """E-GATE-11 (HE-184): what a full run with a base runs is decided by its diff, through PATH_CLASSES; a docs-only
+    head is proven by the newest green full run of every step that covers it; a scripts-only one runs the fast steps
+    and the self-tests; a run of fewer steps is no baseline. The tree is a stand-in repository of the check's own and
+    the runs a stand-in gate directory, so nothing here reads this checkout's runs. `Noted` is the self-test's run."""
+    checks = [
+        ("E-GATE-11 the path classes are Sources/, Tests/, Apps/ and Package.swift as code and scripts/ as scripts",
+         PATH_CLASSES == (("Sources/", "code"), ("Tests/", "code"), ("Apps/", "code"), ("Package.swift", "code"),
+                          ("scripts/", "scripts"))
+         and [path_class(p) for p in ("Sources/HearthEngine/A.swift", "Tests/T/B.swift", "Apps/DeviceRunner/x.plist",
+                                      "Package.swift", "scripts/gate", "docs/a.md", "README.md")]
+         == ["code", "code", "code", "code", "scripts", None, None]),
+        ("E-GATE-11 docs alone are docs, a scripts path makes scripts and a code path makes all",
+         diff_scope(["docs/a.md", "README.md", ".claude/x.md"]) == "docs"
+         and diff_scope(["docs/a.md", "scripts/gate"]) == "scripts" and diff_scope(["scripts/lib/x.py"]) == "scripts"
+         and [diff_scope(["scripts/gate", p]) for p in ("Sources/X.swift", "Tests/T.swift", "Apps/A/x", "Package.swift")]
+         == ["all"] * 4 and diff_scope(["docs/a.md", "Sources/X.swift"]) == "all"),
+        ("E-GATE-11 an empty diff is docs; a path that only starts like a class is not of it",
+         diff_scope([]) == "docs"
+         and [path_class(p) for p in ("Sourcesx/a", "Package.swift.bak", "Package.swiftx", "docs/scripts/x",
+                                      "docs/Tests/x", "scripts", "Sources", "sources/a")] == [None] * 8),
+    ]
+
+    # The stand-in tree: c0 on main, then a docs commit, a scripts commit and a Sources commit in a line, and a
+    # catalogue commit beside them on the docs commit.
+    repo = os.path.join(tmp, "scope-tree")
+    os.makedirs(repo)
+    quiet = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+
+    def g(*args):
+        return sh(["git", "-c", "user.name=hearth", "-c", "user.email=hearth@example.invalid",
+                   "-c", "commit.gpgsign=false"] + list(args), cwd=repo, env=quiet)[1].strip()
+
+    def commit(path, text):
+        os.makedirs(os.path.dirname(os.path.join(repo, path)), exist_ok=True)
+        with open(os.path.join(repo, path), "w") as f:
+            f.write(text)
+        g("add", path)
+        g("commit", "--quiet", "-m", path)
+        return g("rev-parse", "HEAD")
+    g("init", "--quiet", "--initial-branch=main")
+    commit("Sources/A.swift", "a\n")
+    c0 = commit("scripts/s", "s\n")
+    g("switch", "--quiet", "-c", "b")
+    c_docs = commit("docs/a.md", "a\n")
+    c_scripts = commit("scripts/s", "t\n")
+    c_code = commit("Sources/A.swift", "b\n")
+    g("switch", "--quiet", "-c", "cat", c_docs)
+    c_cat = commit("docs/TestCatalogue.md", "rows\n")
+
+    # The stand-in runs, named as launch() names them, newest last.
+    gate = os.path.join(tmp, "scope-gate")
+
+    def run(name, code, results=True, gate=gate, **kv):
+        d = os.path.join(gate, name)
+        os.makedirs(d)
+        m = {"head": c0, "tree": "clean", "tier": "full", "ticket": ""}
+        m.update(kv)
+        with open(os.path.join(d, "meta.txt"), "w") as f:
+            f.write("".join("%s=%s\n" % i for i in m.items()))
+        if code is not None:
+            with open(os.path.join(d, "exit.txt"), "w") as f:
+                f.write("%s\n" % code)
+        if results:
+            with open(os.path.join(d, "test.xml"), "w") as f:
+                f.write('<testsuites><testsuite><testcase classname="A" name="p()"/>'
+                        '<testcase classname="A" name="s()"><skipped/></testcase></testsuite></testsuites>')
+        return d
+    older = run("20260101-000000", 0)
+    proof = run("20260101-000001", 0, scope="all")
+    with open(os.path.join(proof, "summary.json"), "w") as f:
+        json.dump({"receipt": {"file": "receipt.json", "exit": 0, "unapproved": ["Tests/R/a.png"]}}, f)
+    for name, code, results, kv in (
+            ("20260101-000002", 0, True, {"head": c_code}),          # a green run whose code is not the head's
+            ("20260101-000003", 0, True, {"scope": "scripts", "ticket": "7"}),
+            ("20260101-000004", 1, True, {}), ("20260101-000005", 0, True, {"tier": "fast"}),
+            ("20260101-000006", 0, True, {"tree": "dirty"}), ("20260101-000007", 0, True, {"moved": "m"}),
+            ("20260101-000008", 0, False, {}),                        # its results are gone
+            ("20260101-000009", None, True, {})):                     # still running
+        run(name, code, results, **kv)
+    lone = os.path.join(tmp, "scope-gate-lone")
+    run("20260101-000000", 0, gate=lone)
+    nothing = os.path.join(tmp, "scope-gate-empty")
+    os.makedirs(nothing)
+    since = lambda n: "%d path(s) changed since %s" % (n, c0[:9])
+    scope = lambda head, gate=gate, base=c0, branch="refs/heads/b", tree="clean": scope_of(base, branch, tree, head, gate, repo)
+    checks += [
+        ("E-GATE-11 on a stand-in tree a docs commit is proven by the base's run, a scripts commit is scripts and a "
+         "Sources commit is every step",
+         scope(c_docs) == ("docs", proof, "docs only: %s; proven by %s, no new build or test" % (since(1), os.path.relpath(proof, repo)))
+         and scope(c_scripts) == ("scripts", None, "scripts only: %s, none of the code class; the fast steps and the "
+                                                   "self-tests run, the rest skip" % since(2))
+         and scope(c_code) == ("all", None, "every step: %s, 1 of the code class (Sources/A.swift)" % since(3))),
+        ("E-GATE-11 a docs-only head with no green full run of every step that covers it runs every step",
+         [scope(c_docs, gate=d) for d in (nothing, os.path.join(tmp, "no-such-gate"))]
+         == [("all", None, "every step: %s, docs only, but no green full run of every step covers the head" % since(1))] * 2
+         and scope(c_cat) == ("all", None, "every step: %s, none of the code class, but a step or a test reads "
+                                           "docs/TestCatalogue.md" % since(2))
+         and proving_run(c_code, gate, repo) == os.path.join(gate, "20260101-000002")),
+        ("E-GATE-11 a run without a base, on main, on a dirty tree or against a base git cannot read keeps every step",
+         scope(c_docs, base=None) == ("all", None, None)
+         and scope(c_docs, branch="refs/heads/main") == ("all", None, "every step: the run is on main, and the baseline keeps every step")
+         and scope(c_docs, tree="dirty") == ("all", None, "every step: the tree is dirty, so the diff from the base is not what this run tests")
+         and scope(c_docs, base="0" * 40) == ("all", None, "every step: git cannot compare 000000000 with %s" % c_docs[:9])),
+        ("E-GATE-11 the proof is the newest run that covers the head, and an older run of every step without a scope still counts",
+         proving_run(c_docs, gate, repo) == proof and proving_run(c_docs, lone, repo) == os.path.join(lone, "20260101-000000")
+         and proving_run(c0, gate, repo) == proof and older != proof),
+    ]
+
+    def mk(code, **kv):
+        return run("covers-%d" % len(os.listdir(gate)), code, gate=gate, ticket="7", **kv)
+    checks.append(
+        ("E-GATE-11 a run of fewer steps is no baseline: covers refuses it without a ticket and accepts it for its own ticket",
+         covers(mk(0, scope="scripts"), "x", None, [])
+         == (False, "that run was scope=scripts: only a run of every step proves a head without a ticket")
+         and not covers(mk(0, scope="docs"), "x", None, [])[0]
+         and covers(mk(0, scope="scripts"), "x", 7, ["docs/a.md"])[0] and covers(mk(0, scope="docs"), "x", "7", [])[0]
+         and not covers(mk(0, scope="scripts"), "x", 7, ["scripts/gate"])[0]
+         and covers(mk(0), "x", None, [])[0] and covers(mk(0, scope="all"), "x", None, [])[0]))
+
+    # steps() itself, with every step it calls replaced by a recorder. -> (exit code, steps called, notes, run).
+    names = ["step_lint", "step_selftest", "step_build", "step_test", "step_trace", "step_receipt", "step_validation",
+             "step_repeat", "step_tsan", "step_ios", "step_release", "step_diffcov", "step_mutation", "step_perf"]
+
+    def stepped(name, tier, scope, proof=None, **answers):
+        r, own, called = Noted(os.path.join(tmp, name), "7"), globals(), []
+        r.has_package = True
+        real = {n: own[n] for n in names + ["harness_binary"]}
+        replies = {"step_build": True, "step_test": True}
+        replies.update(answers)
+        for n in names:
+            own[n] = (lambda n: lambda *_: called.append(n[5:]) or replies.get(n))(n)
+        own["harness_binary"] = lambda: None
+        try:
+            code = steps(r, tier, "Apple M1", scope, proof)
+        finally:
+            own.update(real)
+        return code, called, [n[:3] for n in r.notes], r
+    scripts_only = "scripts-only diff: the fast steps and the self-tests prove it"
+    why = "docs-only diff: proven by %s" % os.path.relpath(proof, ROOT)
+    receipt = os.path.relpath(os.path.join(proof, "receipt.json"), os.path.join(tmp, "docs-run"))
+    docs = stepped("docs-run", "full", "docs", proof)
+    with open(os.path.join(proof, "test.xml")) as f, open(os.path.join(docs[3].dir, "test.xml")) as g2:
+        copied = f.read() == g2.read()
+    bare = run("20260101-000010", 0, gate=lone)                       # results, and no summary.json
+    checks += [
+        ("E-GATE-11 a scripts-only full run runs lint, selftest and the fast steps and skips validation to perf with the reason",
+         stepped("scripts-run", "full", "scripts")[:3]
+         == (0, STEPS_SCRIPTS, [(s, "skip", scripts_only) for s in after_red_tests("full")])
+         and STEPS_SCRIPTS + after_red_tests("full") == STEPS_FULL
+         and stepped("scripts-red", "full", "scripts", step_test=False)[1:3]
+         == (STEPS_SCRIPTS, [(s, "skip", "the test step failed") for s in after_red_tests("full")])
+         # The control: every step of a full run of every step, as before, and a fast run whatever its scope.
+         and stepped("all-run", "full", "all")[:3] == (0, STEPS_FULL, [])
+         and stepped("fast-run", "fast", "scripts")[:3] == (0, STEPS_FAST, [])),
+        ("E-GATE-11 a docs-only full run lints, traces the ticket over the proof's results and skips the rest naming the proof",
+         docs[:3] == (0, ["lint", "trace"], [("selftest", "skip", why), ("build", "skip", why),
+                                             ("test", "skip", why + "; its results: 1 passed, 0 failed, 1 skipped"),
+                                             ("receipt", "skip", why + "; its receipt stands: " + receipt)]
+                      + [(s, "skip", why) for s in after_red_tests("full")])
+         and copied and docs[3].summary == {"tests": {"passed": 1, "failed": 0, "skipped": 1},
+                                            "receipt": {"file": receipt, "exit": 0, "unapproved": ["Tests/R/a.png"]}}
+         and docs[3].results == {"test": {"A.p()": "passed", "A.s()": "skipped"}}
+         and not os.path.exists(os.path.join(docs[3].dir, "test-swift-testing.xml"))
+         and stepped("docs-infra", "full", "docs", proof, step_trace="infra")[0] == 3
+         and stepped("docs-bare", "full", "docs", bare)[3].summary["receipt"]
+         == {"file": os.path.relpath(os.path.join(bare, "receipt.json"), os.path.join(tmp, "docs-bare"))}),
+    ]
+    return checks
 
 
 def self_test():
@@ -2012,6 +2325,7 @@ def self_test():
              and watched.failed),
         ]
         checks += process_checks(tmp, Noted)
+        checks += scope_checks(tmp, Noted)
     tdir = os.path.join(tmp, "childtests")
     os.makedirs(os.path.join(tdir, "Tests", "T"))
     with open(os.path.join(tdir, "Tests", "T", "M.swift"), "w") as f:
