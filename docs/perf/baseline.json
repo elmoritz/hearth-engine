@@ -371,9 +371,19 @@
    "unit": "ms",
    "value": 1.57904
   },
+  "layer.plan_time_256_terraced_min_zoom_still_camera": {
+   "kind": "time",
+   "unit": "ms",
+   "value": 1.04708
+  },
   "layer.rebuilds_120_camera_frames": {
    "kind": "count",
    "unit": "chunks",
+   "value": 0.0
+  },
+  "layer.tiles_gathered_still_camera_256_terraced": {
+   "kind": "count",
+   "unit": "tiles",
    "value": 0.0
   },
   "layer.visible_tiles_min_zoom_ipad": {
