@@ -239,7 +239,8 @@ The engine imports nothing of the harness or the host view, and `HearthGrid` not
   reference `E-SHAPE-10-soft-ends`, and becomes the default only once approved. **Not built** (the rest of
   HE-15's first sketch, a later ticket's): ground and range rings, shaped tile highlights, a screen-space drag
   rectangle; and of a bar: a border, a vertical fill, an alpha of its own, a textured bar, `ends` in the scene
-  file (version 11 refuses them), culling of bars outside the view, anything that hides a bar.
+  file (version 11 refuses them, and with it every frame report of a frame that holds them, a live one
+  included: see `Report/`), culling of bars outside the view, anything that hides a bar.
 - **`Tile.swift`** (HE-7, D7, D12): `Tile`, one tile of the ground as a value: the lattice point it lies on
   (`at`), its ground `fill`, an optional `crossfade` (`to` and a `progress` the caller writes; the engine holds no
   time), an optional `overlay` and the per-tile numbers `desaturate` and `dim`. `FrameDescription.tiles` is the
@@ -725,8 +726,9 @@ The engine imports nothing of the harness or the host view, and `HearthGrid` not
   without area leaves no draw. A recorded plan traces one outcome per bar (`Trace.bars`). `Picking` gets
   nothing of them. **Shaped bars** (HE-154, E-SHAPE-6..9). `FramePlan.barShape` turns a bar's `ends` into a
   `BarShape` in device pixels (size, the fill's edge `fraction * width`, the radius `min(radius *
-  pixelsPerPoint, width / 2, height / 2)`, the edge width), or nil when radius and edge width come to 0: then
-  the bar takes the path above unchanged. Otherwise its draw is `Source.bar(fill:track:shape:)` at every
+  pixelsPerPoint, width / 2, height / 2)`, the edge width held to `max(1, min(width, height))`, so the quad
+  reaches at most half the bar's shorter side, or half a pixel, past its rectangle), or nil when radius and
+  edge width come to 0: then the bar takes the path above unchanged. Otherwise its draw is `Source.bar(fill:track:shape:)` at every
   fraction, 0 and 1 included (its outline stays), its quad the rectangle widened by `edgeWidth / 2` on every
   side (refused `rectNotFinite` past a `Float`) and its uv `(-pad, -pad, width + pad, height + pad)`, the
   pixel's place in the bar. The instance carries width, height, edge and radius in `clamp` and the edge width
@@ -734,7 +736,9 @@ The engine imports nothing of the harness or the host view, and `HearthGrid` not
   same blend and no texture, so batches are what they were (`draws.sprites_and_200_soft_bars` is 1), and the
   draw list's corners are the widened quad. Limits: a square bar with a soft edge gives a pixel that holds a
   corner up to 0.25 more coverage than the box filter (a distance ramp at a right angle), and a bar thinner
-  than its edge width is over-covered where the ramps of its long edges overlap.
+  than its edge width (after the hold only one under 1 pixel thick) is over-covered where the ramps of its long
+  edges overlap. Cost: a shaped bar blends over its widened quad, at most `(width + e) * (height + e)` pixels
+  for the held edge width `e`, against HE-15's `width * height`.
   `picking` (HE-26) is the frame's `Picking`: per quad and per sprite with a `hit` and an area, after its rectangle
   is final (grid point, camera, screen space), one entry in draw order (quads, then sprites as `sprites` lists
   them), the array reserved once and only in a frame that has a hit (`pick.plan_allocations_300_hit_sprites` is
@@ -1519,7 +1523,11 @@ Inside `HearthHarness`:
   `IntendedReport(_:target:)` makes of its draw list, which is the plan that drew the frame on screen, so it is
   byte for byte the intended half `report` gives for the same frame and target; `time` is the frame's engine time,
   `sha256` the frame as a scene file of the view named, and there is no observed half (no id map on screen). A
-  view name the scene file refuses (empty) throws `HarnessError.engine`. The
+  view name the scene file refuses (empty) throws `HarnessError.engine`, and so does a frame holding a bar whose
+  ends are not `.square` (HE-154): scene file version 11 cannot hold them, so such a frame has no hash and no
+  report, `invalidSceneFile` at `views[0].frame.bars[i].ends`, until a scene file version that holds a bar's
+  ends (E-SHAPE-7). This holds for `FrameReport.scene` and every report built on it: the harness's of a
+  scene, and a debug build's live report of a running host that opted into soft ends. The
   intended half is the engine's `DrawList` with each drawable named (`ReportID`: `tile:0`, `quad:3`, `sprite:5`,
   `bar:0`, and for a visible tile of a retained layer `layer:<n>:<i>,<j>`, of an overlay layer
   `overlay:<n>:<i>,<j>`, by the layer's place in the frame's list and the tile's lattice point, so one point in a

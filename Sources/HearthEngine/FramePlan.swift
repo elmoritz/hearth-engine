@@ -1249,11 +1249,14 @@ struct FramePlan {
         }
     }
 
-    /// The frame's bars, in list order (E-SHAPE-1..3): each one blended instance on the rectangle `barRect`
-    /// gives it. Between its ends a bar is a `Source.bar` whose uv count device pixels from the fill's edge,
-    /// `fraction * width`, which is all the shader needs to mix the pixel the edge crosses. At fraction 0 and
-    /// at 1 it is its track or its fill as a colour is drawn: no pixel of a full bar is mixed, wherever its
-    /// edges fall between pixels. A bar without area draws nothing.
+    /// The frame's bars, in list order (E-SHAPE-1..3, -6, -7): each one blended instance. A bar whose ends are
+    /// square (`barShape` is nil) is HE-15's, on the rectangle `barRect` gives it: between its ends a
+    /// `Source.bar` whose uv count device pixels from the fill's edge, `fraction * width`, which is all the
+    /// shader needs to mix the pixel the edge crosses, and at fraction 0 and at 1 its track or its fill as a
+    /// colour is drawn, so no pixel of a full bar is mixed, wherever its edges fall between pixels. A bar with a
+    /// shape is a `Source.bar` carrying it at every fraction, 0 and 1 included, so it keeps its outline: its quad
+    /// is that rectangle widened by half the edge width on every side, where the ramp reaches, and its uv are the
+    /// pixel's place in the bar. A bar without area draws nothing.
     private mutating func appendBars(_ frame: FrameDescription) throws(EngineError) {
         for (index, bar) in frame.bars.enumerated() {
             do throws(BarFault) {
@@ -1306,13 +1309,15 @@ struct FramePlan {
     }
 
     /// The shape of a bar whose `ends` are not square once placed (E-SHAPE-7), on `rect` in target pixels: the
-    /// radius in device pixels held to half the shorter side, a negative radius or edge width as 0. Nil when both
-    /// come to 0: the bar is HE-15's, bit for bit. The values are finite (`Bar.check`).
+    /// radius in device pixels held to half the shorter side, the edge width to the shorter side or 1 pixel,
+    /// whichever is more, a negative radius or edge width as 0. Nil when both come to 0: the bar is HE-15's, bit
+    /// for bit. The values are finite (`Bar.check`). The edge width's hold bounds the quad: a wider ramp only
+    /// spreads a bar already all ramp, and would blend over the target around it (a finite 1e30 over all of it).
     static func barShape(_ ends: Bar.Ends, of rect: PixelRect, fraction: Float, camera: Camera?) -> BarShape? {
         let display = camera?.pixelsPerPoint ?? 1
-        let half = Double(min(rect.width, rect.height)) / 2
-        let radius = Float(min(max(Double(ends.radius), 0) * display, half))
-        let edgeWidth = max(ends.edgeWidth, 0)
+        let shorter = min(rect.width, rect.height)
+        let radius = Float(min(max(Double(ends.radius), 0) * display, Double(shorter) / 2))
+        let edgeWidth = min(max(ends.edgeWidth, 0), max(1, shorter))
         guard radius > 0 || edgeWidth > 0 else { return nil }
         return BarShape(size: SIMD2(rect.width, rect.height), edge: fraction * rect.width, radius: radius, edgeWidth: edgeWidth)
     }

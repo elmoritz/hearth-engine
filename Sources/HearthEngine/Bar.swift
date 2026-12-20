@@ -36,7 +36,9 @@ public struct Bar: Sendable, Hashable {
     public var fraction: Float
     public var fill: RGBA8
     public var track: RGBA8
-    /// How the outline is drawn (HE-154): `.square` unless set, HE-15's bar bit for bit.
+    /// How the outline is drawn (HE-154): `.square` unless set, HE-15's bar bit for bit. Scene file version 11
+    /// holds square ends only, so a frame with a bar whose ends are not square cannot be written as a scene file
+    /// nor reported (`FrameReport`, a running host's live report included) until a version that holds them.
     public var ends: Ends
 
     /// The outline of a bar (E-SHAPE-6, -7): rounded corners and a soft edge. A value below 0 counts as 0; a
@@ -52,7 +54,8 @@ public struct Bar: Sendable, Hashable {
         /// radius of half the height or more draws a pill.
         public var radius: Float
         /// The width of the coverage ramp across the outline, in device pixels: 1 is a box filter's, 0 a hard
-        /// edge (where the rasteriser and the rounded corners decide).
+        /// edge (where the rasteriser and the rounded corners decide). Held to the bar's shorter side once placed,
+        /// or 1 pixel where that side is shorter.
         public var edgeWidth: Float
 
         public init(radius: Float = 0, edgeWidth: Float = 0) {

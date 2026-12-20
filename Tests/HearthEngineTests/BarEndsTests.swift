@@ -93,6 +93,18 @@ import Testing
         let edgeOnly = try Self.plan(FrameDescription(bars: [Self.bar(ends: Bar.Ends(edgeWidth: 2))]))
         #expect(Self.shape(of: edgeOnly) == FramePlan.BarShape(size: SIMD2(16, 3), edge: 4, radius: 0, edgeWidth: 2))
         #expect(edgeOnly.places[0].topLeft == SIMD2(31, 17) && edgeOnly.places[0].bottomRight == SIMD2(49, 22) && edgeOnly.places[0].uv == SIMD4(-1, -1, 17, 4))
+        // The edge width is held to the shorter side, and to 1 pixel on a bar thinner than that: the quad reaches
+        // half of it past the rectangle, never the whole target.
+        func edgeWidth(_ ends: Bar.Ends, rect: PixelRect = PixelRect(x: -8, y: -12, width: 16, height: 3), display: Double? = nil) throws -> Float? {
+            let camera = try display.map { try Camera(pixelsPerPoint: $0) }
+            return Self.shape(of: try Self.plan(FrameDescription(bars: [Self.bar(rect: rect, ends: ends)], camera: camera)))?.edgeWidth
+        }
+        #expect(try edgeWidth(Bar.Ends(edgeWidth: 3)) == 3 && edgeWidth(Bar.Ends(edgeWidth: 3.5)) == 3 && edgeWidth(Bar.Ends(edgeWidth: 1e30)) == 3)
+        #expect(try edgeWidth(Bar.Ends(edgeWidth: 1e30), display: 2) == 6 && edgeWidth(Bar.Ends(edgeWidth: 1e30), rect: PixelRect(x: 0, y: 0, width: 2, height: 20)) == 2)
+        let thin = PixelRect(x: 0, y: 0, width: 16, height: 0.5)
+        #expect(try edgeWidth(Bar.Ends(edgeWidth: 1), rect: thin) == 1 && edgeWidth(Bar.Ends(edgeWidth: 4), rect: thin) == 1 && edgeWidth(Bar.Ends(edgeWidth: 0.25), rect: thin) == 0.25)
+        let held = try Self.plan(FrameDescription(bars: [Self.bar(ends: Bar.Ends(edgeWidth: 1e30))]))
+        #expect(held.places[0].topLeft == SIMD2(30.5, 16.5) && held.places[0].bottomRight == SIMD2(49.5, 22.5) && held.places[0].uv == SIMD4(-1.5, -1.5, 17.5, 4.5))
         let hard = try Self.plan(FrameDescription(bars: [Self.bar(ends: Bar.Ends(radius: 1, edgeWidth: -2))]))
         #expect(Self.shape(of: hard) == FramePlan.BarShape(size: SIMD2(16, 3), edge: 4, radius: 1, edgeWidth: 0))
         #expect(hard.places[0].topLeft == SIMD2(32, 18) && hard.places[0].bottomRight == SIMD2(48, 21) && hard.places[0].uv == SIMD4(0, 0, 16, 3))
@@ -121,13 +133,16 @@ import Testing
             #expect(refusal(Bar.Ends(radius: bad, edgeWidth: bad)) == .invalidBar(index: 1, .valueNotFinite("ends.radius")))
             #expect(refusal(Bar.Ends(radius: bad), fraction: .nan) == .invalidBar(index: 1, .valueNotFinite("fraction")))
         }
-        // A finite edge width that widens a rectangle far out past a Float; the same bar square is drawn.
-        let far = PixelRect(x: 3e38, y: 0, width: 16, height: 3)
-        func widened(_ ends: Bar.Ends) -> EngineError? {
-            BarPlanTests.failure(FrameDescription(bars: [BarPlanTests.bar(), Self.bar(rect: far, ends: ends)]))
+        // A finite edge width that widens a rectangle past a Float: a bar so large that its held edge width, its
+        // shorter side, takes its width past the largest Float. The same bar square is drawn.
+        let huge = PixelRect(x: 0, y: 0, width: 3e38, height: 3e38)
+        func widened(_ ends: Bar.Ends, rect: PixelRect = huge) -> EngineError? {
+            BarPlanTests.failure(FrameDescription(bars: [BarPlanTests.bar(), Self.bar(rect: rect, ends: ends)]))
         }
         #expect(widened(Bar.Ends(edgeWidth: 1e38)) == .invalidBar(index: 1, .rectNotFinite) && widened(.square) == nil)
         #expect(widened(Bar.Ends(radius: 1, edgeWidth: 1e37)) == nil)
+        // Far out but small, the hold keeps the quad finite whatever the edge width asked.
+        #expect(widened(Bar.Ends(edgeWidth: 1e38), rect: PixelRect(x: 3e38, y: 0, width: 16, height: 3)) == nil)
         #expect(refusal(Bar.Ends(radius: .greatestFiniteMagnitude, edgeWidth: 1e30)) == nil)
         #expect(EngineError.invalidBar(index: 2, .valueNotFinite("ends.edgeWidth")).description == "bar 2: its ends.edgeWidth is not finite")
     }
@@ -147,6 +162,19 @@ import Testing
         let square = SceneFile(views: [SceneView(name: "ends", target: target, frame: FrameDescription(bars: [bars[0]]))])
         let read = try SceneFile(data: try square.encoded())
         #expect(read == square && read.views[0].frame.bars[0].ends == .square)
+    }
+
+    @Test func `E-SHAPE-7 a frame report refuses a frame with a bar whose ends are not square`() throws {
+        let target = BarPlanTests.target
+        func scene(_ bars: [Bar]) throws(HarnessError) -> FrameReport.Scene {
+            try FrameReport.scene(name: "bars", view: "ends", source: .live, time: 2, target: target, frame: FrameDescription(bars: bars))
+        }
+        // The report's hash is the frame as a scene file, which cannot hold the soft bar: the live report refuses.
+        let refusal = HarnessError.engine(.invalidSceneFile(path: "views[0].frame.bars[1].ends", reason: "version 11 holds square ends only"))
+        #expect(throws: refusal) { try scene([Self.bar(ends: .square), Self.bar(ends: Self.soft)]) }
+        // The same frame with square ends is reported.
+        let reported = try scene([Self.bar(ends: .square), Self.bar(ends: .square)])
+        #expect(reported.view == "ends" && reported.source == .live && reported.sha256.count == 64)
     }
 
     // MARK: E-SHAPE-9
