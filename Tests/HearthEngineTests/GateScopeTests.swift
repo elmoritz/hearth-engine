@@ -18,11 +18,13 @@ import Testing
         "E-GATE-11 a docs-only head with no green full run of every step that covers it runs every step",
         "E-GATE-11 a run without a base, on main, on a dirty tree or against a base git cannot read keeps every step",
         "E-GATE-11 the proof is the newest run that covers the head, and an older run of every step without a scope still counts",
+        "E-GATE-11 a scripts diff with a path a step or a test reads, docs/perf/ or a new top-level path, runs every step",
         // No baseline of fewer steps.
         "E-GATE-11 a run of fewer steps is no baseline: covers refuses it without a ticket and accepts it for its own ticket",
+        "E-GATE-11 a docs-only run's meta.txt as run() writes it is covered for its own ticket and refused without one",
         // The steps, against recorders; the run of every step is the control.
         "E-GATE-11 a scripts-only full run runs lint, selftest and the fast steps and skips validation to perf with the reason",
-        "E-GATE-11 a docs-only full run lints, traces the ticket over the proof's results and skips the rest naming the proof",
+        "E-GATE-11 a docs-only full run lints, traces the ticket over the proof's results, writes its own receipt from them and skips the rest naming the proof",
     ]
 
     @Test func `E-GATE-11 the gate's self-test decides the scope of a full run by its diff and holds the table of path classes`() throws {
@@ -43,8 +45,9 @@ import Testing
         let end = try #require(gate.range(of: "\n\n\n", range: start.upperBound..<gate.endIndex))
         let run = gate[start.upperBound..<end.lowerBound]
         #expect(run.contains("scope, proof, said = scope_of(base, r.start[1], tree, head) if tier == \"full\" else (\"all\", None, None)"))
-        #expect(run.contains("started=%d\\nscope=%s\\n"))
-        #expect(run.contains("f.write(\"proven_by=%s\\n\" % os.path.relpath(proof, ROOT))"))
+        // run_meta and scope_entry are what the self-test reads back through covers.
+        #expect(run.contains("f.write(run_meta(head, tree, tier, base, ticket, gpu, started, scope, proof))"))
+        #expect(run.contains("r.summary[\"scope\"] = scope_entry(scope, proof)"))
         #expect(run.contains("steps(r, tier, gpu, scope, proof)"))
         // The scope is decided once the run has recorded where the checkout is (E-GATE-4).
         let recorded = try #require(run.range(of: "r.start = checkout()"))
