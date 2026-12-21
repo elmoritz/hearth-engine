@@ -917,7 +917,7 @@ import Testing
         // Tiles in the order given, then quads, then sprites: the order they are drawn in.
         #expect(drawables.map(\.id) == ["tile:0", "tile:1", "tile:2", "tile:3", "quad:0", "sprite:0"])
         #expect(drawables.map(\.mapId) == [1, 2, 3, 4, 5, 6])
-        // A tile stands at its lattice point, at height 0; its rectangle is the outline's box from that point.
+        // A tile stands at its lattice point, at its level (0 for these ground tiles); its rectangle is the outline's box from that point.
         #expect(drawables.map(\.grid) == [GridPoint(i: 0, j: 0), GridPoint(i: 1, j: 0), GridPoint(i: 0, j: 1), GridPoint(i: -3, j: 3), nil, GridPoint(i: 3, j: 1)])
         #expect(drawables.prefix(4).allSatisfy { $0.rect == PixelRect(x: -24, y: 0, width: 48, height: 28) && $0.order == nil && $0.canvas == nil && $0.mirrorAxis == nil })
         #expect(drawables.prefix(4).allSatisfy { $0.tint == .white && $0.alpha == 1 })
@@ -983,6 +983,64 @@ import Testing
         var empty = frame
         empty.tiles = []
         #expect(try ReportFixtures.report(empty, library).intended.drawables.map(\.id) == ["quad:0", "sprite:0"])
+    }
+
+    /// What a schema says of a tile's height that it must not (HE-168): each description, at any depth, that holds
+    /// "at height 0", and each `grid` property that can hold a point (its type is not `null` alone) whose
+    /// description lacks "level". With the number of such `grid`s seen.
+    static func heightFaults(_ value: SceneJSON, path: String = "") -> (faults: [String], grids: Int) {
+        var faults: [String] = [], grids = 0
+        switch value {
+        case .object(let members):
+            if case .string(let text)? = members["description"], text.contains("at height 0") {
+                faults.append("\(path).description: at height 0")
+            }
+            if case .object(let properties)? = members["properties"], case .object(let grid)? = properties["grid"], grid["type"] != .string("null") {
+                grids += 1
+                if case .string(let text)? = grid["description"], text.contains("level") {} else { faults.append("\(path).properties.grid: no level") }
+            }
+            for (key, member) in members.sorted(by: { $0.key < $1.key }) {
+                let inner = heightFaults(member, path: "\(path).\(key)")
+                faults += inner.faults
+                grids += inner.grids
+            }
+        case .array(let elements):
+            for (index, element) in elements.enumerated() {
+                let inner = heightFaults(element, path: "\(path)[\(index)]")
+                faults += inner.faults
+                grids += inner.grids
+            }
+        default:
+            break
+        }
+        return (faults, grids)
+    }
+
+    @Test func `E-RPT-3 every schema file says a tile's grid h is its level`() throws {
+        // Every file shipped: a tile's `h` is its level since elevation (HE-23), and no description says otherwise.
+        for version in FrameReport.supportedVersions {
+            let found = Self.heightFaults(try ReportSchema.parse(try ReportSchema.data(version: version)))
+            #expect(found.faults.isEmpty, "version \(version): \(found.faults)")
+            // Version 1's `grid` is always null: it holds no point, so no tile's height.
+            #expect(found.grids == (version == 1 ? 0 : 1), "version \(version)")
+        }
+        let first = Self.heightFaults(try ReportSchema.parse(try ReportSchema.data(version: 1)))
+        #expect(first.faults.isEmpty && first.grids == 0)
+        // The negative control: the sentence version 2 shipped with, put back into the current file.
+        let current = String(decoding: try ReportSchema.data(), as: UTF8.self)
+        let sentence = "A tile's lattice point, at the height of its level."
+        #expect(current.contains(sentence))
+        func faults(_ text: String) throws -> [String] {
+            Self.heightFaults(try ReportSchema.parse(Data(text.utf8))).faults
+        }
+        #expect(try faults(current.replacingOccurrences(of: sentence, with: "A tile's lattice point, at height 0.")) == [
+            ".$defs.drawable.properties.grid: no level", ".$defs.drawable.properties.grid.description: at height 0",
+        ])
+        // A grid that names no level is a fault without the phrase, and the phrase is one in any description.
+        #expect(try faults(current.replacingOccurrences(of: sentence, with: "A tile's lattice point.")) == [".$defs.drawable.properties.grid: no level"])
+        let box = "\"sortBox\": {\n          \"description\": \""
+        #expect(current.contains(box))
+        #expect(try faults(current.replacingOccurrences(of: box, with: box + "at height 0. ")) == [".$defs.drawable.properties.sortBox.description: at height 0"])
     }
 
     @Test func `E-RPT-3 the animation state follows the time`() async throws {

@@ -39,7 +39,7 @@ order given, then keyed sprites by their key, then bars:
 | `mapId` | Its id in the id map: its place in draw order plus 1. 0 is "nothing here". The legend is complete by construction: every drawable has one, visible or not |
 | `order` | The sort key (`band`, `depth`, `id`, `part`), or `null`. Since version 2 `depth` is `null` for a key that leaves its depth to the grid: the projection's depth of the grid point |
 | `rect`, `canvas`, `mirrorAxis`, `tint`, `alpha`, `mode` | As the description holds them. The `rect` of a sprite with a grid point is relative to that point; `bounds` and each draw's `quad` are where it is drawn |
-| `grid` | Since version 2 (HE-22): where the sprite stands on the frame's grid, `i` and `j` in tiles and `h` in height units, as `Double`s; `null` for a quad and for a sprite placed in world points. Always `null` in version 1 |
+| `grid` | Since version 2 (HE-22): where the sprite stands on the frame's grid, `i` and `j` in tiles and `h` in height units, as `Double`s; `null` for a quad and for a sprite placed in world points. A tile's lattice point, its `h` its level (HE-23). Always `null` in version 1 |
 | `sortBox` | Since version 3 (HE-24): the sprite's sort box as the description holds it, `max` and `min` each `h`, `i`, `j` as `Double`s, relative to `grid` as `rect` is; `null` for a sprite without one, a quad and a tile. Always `null` in versions 1 and 2 |
 | `hit` | Since version 4 (HE-146): the consumer's hit of a quad or a sprite, `id` (the `PickID` as a decimal string, as a scene file of version 11 writes it), `shape` (spelled as that scene file spells it: `canvas`, `rectangle`, `ellipse`, `diamond` or `polygon`) and `mask` (`width` and `height`, or `null`; never the mask's bits); `null` for a drawable without one, a tile of any kind and a bar. The harness writes the id and never compares or orders it (E-PICK-7) |
 | `space` | Since version 4: a sprite's space, `world` or `screen`; `world` for every other drawable |
@@ -148,7 +148,8 @@ version 2 reads with every `sortBox` `null` (a box in it is refused); one of ver
 Tiles (HE-7) added the id form `tile:<index>` and no field, so no version: a frame without tiles lists
 the drawables it did (`scene.sha256` follows the scene file's version, as it always has), and a tile's entry is
 read by the reader of version 2 as it stands. Elevation (HE-23) added none either: a tile's level is the `h` of
-its `grid` point and a cliff's faces are layers.
+its `grid` point and a cliff's faces are layers. The schema file of version 2 said a tile stood at height 0 until
+HE-168 corrected the description in place, as every later file says it: at the height of its level.
 
 Bars (HE-15) added the id form `bar:<index>` and no field, so no version either. A bar is listed after the
 sprites as one surface layer of its fill colour, with its `rect` in points from its anchor and its `grid` point

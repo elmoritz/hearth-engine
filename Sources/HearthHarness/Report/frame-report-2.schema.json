@@ -161,7 +161,7 @@
         "alpha": {"type": "number"},
         "mode": {"$ref": "#/$defs/mode"},
         "grid": {
-          "description": "Where the sprite stands on the frame's grid: i and j in tiles, h in height units, as Doubles. Null for a quad and for a sprite placed in world points. A tile's lattice point, at height 0.",
+          "description": "Where the sprite stands on the frame's grid: i and j in tiles, h in height units, as Doubles. Null for a quad and for a sprite placed in world points. A tile's lattice point, at the height of its level.",
           "type": ["object", "null"], "additionalProperties": false, "required": ["h", "i", "j"],
           "properties": {"h": {"type": "number"}, "i": {"type": "number"}, "j": {"type": "number"}}
         },
