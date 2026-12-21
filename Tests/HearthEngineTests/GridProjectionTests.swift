@@ -629,6 +629,31 @@ import Testing
         #expect(try huge.visibleTiles(in: WorldRect(minX: 1e200, minY: 1e200, maxX: 1e200, maxY: 1e200), within: GridBounds(i: 0...3, j: 0...0)).rows.isEmpty)
     }
 
+    @Test func `E-GRID-4 a finite rectangle whose corner row is not a number still covers every row`() throws {
+        // On the (48, 28) diamond a corner's row is (24y - 14x) / 672. At (-1.5e308, -1.5e308) both products
+        // overflow and the row is -inf - (-inf), not a number, though all four edges are finite. That row is
+        // dropped from the corners' least and greatest, as each corner's row is folded in on its own; the other
+        // corners still give every row of the map.
+        let diamond = try CorpusProjection.diamond48x28.grid()
+        let rect = WorldRect(minX: -1.5e308, minY: -1.5e308, maxX: 100, maxY: 100)
+        let bounds = GridBounds(i: 0...3, j: 0...3)
+        #expect(diamond.gridPoint(at: WorldPoint(x: rect.minX - 24, y: rect.minY - 28)).j.isNaN)
+        let range = try diamond.visibleTiles(in: rect, within: bounds)
+        let expected = Self.bruteForce(diamond, rect, .none, bounds)
+        #expect(Self.tiles(range) == expected)
+        #expect(Set(range.rows.map(\.j)) == Set(expected.map(\.j)) && range.rows.count > 1)
+        // The same from the other corner that feeds both ends: on a diamond whose i falls, the row is
+        // (24y + 14x) / 672 and the corner (maxX, minY) is the one that is not a number. Folded as a pair with
+        // its neighbour, it would lose the greatest row.
+        let falling = try GridProjection(i: WorldVector(x: 24, y: -14), j: WorldVector(x: 24, y: 14), k: WorldVector(x: 0, y: -14))
+        let other = WorldRect(minX: -100, minY: -1.5e308, maxX: 1.5e308, maxY: 100)
+        #expect(falling.gridPoint(at: WorldPoint(x: other.maxX, y: other.minY)).j.isNaN)
+        let seen = try falling.visibleTiles(in: other, within: bounds)
+        let truth = Self.bruteForce(falling, other, .none, bounds)
+        #expect(Self.tiles(seen) == truth && truth.count > 1)
+        #expect(Set(seen.rows.map(\.j)) == Set(truth.map(\.j)))
+    }
+
     @Test func `E-GRID-4 the two searches at their ends`() {
         let range = -3...5
         #expect(GridProjection.clamped(.nan, to: range) == -3)

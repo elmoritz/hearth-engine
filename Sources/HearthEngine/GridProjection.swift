@@ -385,8 +385,10 @@ public struct GridProjection: Sendable, Hashable {
         let b = gridPoint(at: WorldPoint(x: rect.minX - extent.maxX, y: rect.maxY - extent.minY)).j
         let c = gridPoint(at: WorldPoint(x: rect.maxX - extent.minX, y: rect.minY - extent.maxY)).j
         let d = gridPoint(at: WorldPoint(x: rect.maxX - extent.minX, y: rect.maxY - extent.minY)).j
-        let low = min(min(a, b), min(c, d))
-        let high = max(max(a, b), max(c, d))
+        // Each row is folded in on its own, from the far end: `min(x, y)` keeps `x` when `y` is not a number, so
+        // a corner whose products overflow to opposite infinities is dropped and the others still bound the rows.
+        let low = min(min(min(min(Double.infinity, a), b), c), d)
+        let high = max(max(max(max(-Double.infinity, a), b), c), d)
         let first = GridProjection.clamped(low.rounded(.down) - 1, to: bounds.j)
         let last = GridProjection.clamped(high.rounded(.up) + 1, to: bounds.j)
         guard first <= last else { return }
