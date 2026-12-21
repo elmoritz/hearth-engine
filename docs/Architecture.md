@@ -796,7 +796,7 @@ The engine imports nothing of the harness or the host view, and `HearthGrid` not
   place by `eachLayer`, and the plan's arrays are reserved from the description, so planning allocates per frame
   and never per quad; that is also why `SpriteOrder.drawOrder` sorts with its own in-place heap sort. `used` is a
   bit per slot of the pinned table for every texture the frame names, whether or not it draws (a faded layer, a
-  quad without area, a page still loading), which the library records once the plan is built. Per textured draw it computes the region's uv, the level of detail (from the canvas size over the quad size, clamped to the
+  quad without area, a page still loading), which the library records once the plan is built. Per textured draw it computes where the region lands (a trimmed region in the part of the rectangle its trim describes, each edge the origin plus a share of the side formed in `Double`, so every edge lies inside the rectangle and is finite whenever the rectangle passed its check, at any finite size: E-TEX-12), the region's uv, the level of detail (from the canvas size over the quad size, clamped to the
   region's `maxLevel`) and the clamp rectangle, per axis and never past half the region: linear sampling insets by half
   a texel of the coarsest level its footprint reads, nearest by half a level-0 texel (it reads the texel it falls
   in, which on an aligned region is always the region's own). Sprites are planned after every quad, in order, one

@@ -1626,10 +1626,17 @@ struct FramePlan {
         var right = rect.x + rect.width
         var bottom = rect.y + rect.height
         if let trim = region.trim {
-            left = rect.x + rect.width * Float(trim.offsetX) / canvasWidth
-            top = rect.y + rect.height * Float(trim.offsetY) / canvasHeight
-            right = rect.x + rect.width * Float(trim.offsetX + region.width) / canvasWidth
-            bottom = rect.y + rect.height * Float(trim.offsetY + region.height) / canvasHeight
+            // Each edge is the rectangle's origin plus a share of its side. The share is formed in Double, where
+            // the side times the offset cannot overflow, and lies in 0...side (a trim lies inside its canvas), so
+            // every edge lies inside the rectangle and is finite whenever the rectangle's far corner is (E-TEX-12).
+            // On whole-pixel sides and offsets the Float product was exact, so the edges are as before (E-TEX-4).
+            func share(_ side: Float, _ offset: Int, _ canvas: Float) -> Float {
+                Float(Double(side) * Double(offset) / Double(canvas))
+            }
+            left = rect.x + share(rect.width, trim.offsetX, canvasWidth)
+            top = rect.y + share(rect.height, trim.offsetY, canvasHeight)
+            right = rect.x + share(rect.width, trim.offsetX + region.width, canvasWidth)
+            bottom = rect.y + share(rect.height, trim.offsetY + region.height, canvasHeight)
         }
         let pageWidth = Float(info.width)
         let pageHeight = Float(info.height)

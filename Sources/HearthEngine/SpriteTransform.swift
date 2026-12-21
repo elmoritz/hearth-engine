@@ -77,7 +77,9 @@ struct SpriteTransform: Equatable {
 
     /// Whether all four corners of `rect`, a finite rectangle, are drawn at finite positions. The frame plan asks
     /// this of every layer before it writes a vertex, so no position that is not finite reaches a draw. The map is
-    /// affine and narrowing keeps order, so every point inside the rectangle is then finite too.
+    /// affine and narrowing keeps order, so every point inside the rectangle is then finite too. That covers every
+    /// vertex because the planned edges of a layer lie inside its rectangle, a trimmed region's too
+    /// (`FramePlan.geometry`, E-TEX-12).
     func isFinite(over rect: PixelRect) -> Bool {
         let right = rect.x + rect.width
         let bottom = rect.y + rect.height

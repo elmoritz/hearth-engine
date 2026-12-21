@@ -235,6 +235,102 @@ import Testing
         }
     }
 
+    // MARK: E-TEX-12
+
+    /// The four planned edges of a trimmed region: finite, inside `rect`, and in order.
+    static func inside(_ g: FramePlan.Geometry, _ rect: PixelRect) -> Bool {
+        [g.left, g.top, g.right, g.bottom].allSatisfy(\.isFinite)
+            && g.left >= rect.x && g.right <= rect.x + rect.width && g.left <= g.right
+            && g.top >= rect.y && g.bottom <= rect.y + rect.height && g.top <= g.bottom
+    }
+
+    @Test func `E-TEX-12 a trimmed region in a 1e38 rectangle plans finite edges inside it`() throws {
+        let page = Self.info(16, 16, levels: 1, regions: [])
+        let rect = Self.rect(0, 0, 1e38, 1e38)
+        let cases = [
+            TextureRegion(name: "a", x: 0, y: 0, width: 4, height: 4, trim: TextureTrim(sourceWidth: 8, sourceHeight: 8, offsetX: 4, offsetY: 4)),
+            TextureRegion(name: "b", x: 0, y: 0, width: 7, height: 7, trim: TextureTrim(sourceWidth: 12, sourceHeight: 10, offsetX: 5, offsetY: 3)),
+        ]
+        for region in cases {
+            let trim = try #require(region.trim)
+            // The control: the product the old expression formed first is past the largest Float.
+            #expect((rect.width * Float(trim.offsetX + region.width)).isInfinite, "\(region.name)")
+            let g = FramePlan.geometry(rect, page, region, .linear, regionClamp: true)
+            #expect(Self.inside(g, rect), "\(region.name): \([g.left, g.top, g.right, g.bottom])")
+        }
+    }
+
+    @Test func `E-TEX-12 at the largest float the trimmed edges are exact halves`() {
+        let page = Self.info(16, 16, levels: 1, regions: [])
+        let max = Float.greatestFiniteMagnitude
+        func edges(_ rect: PixelRect, _ offset: Int) -> [Float] {
+            let region = TextureRegion(name: "t", x: 0, y: 0, width: 4, height: 4, trim: TextureTrim(sourceWidth: 8, sourceHeight: 8, offsetX: offset, offsetY: offset))
+            let g = FramePlan.geometry(rect, page, region, .nearest, regionClamp: true)
+            return [g.left, g.top, g.right, g.bottom]
+        }
+        #expect(edges(Self.rect(0, 0, max, max), 4) == [max / 2, max / 2, max, max])
+        #expect(edges(Self.rect(0, 0, max, max), 0) == [0, 0, max / 2, max / 2])
+        // The far side: the rectangle ends at 0.
+        #expect(edges(Self.rect(-max, -max, max, max), 4) == [-max / 2, -max / 2, 0, 0])
+        #expect(edges(Self.rect(-max, -max, max, max), 0) == [-max, -max, -max / 2, -max / 2])
+    }
+
+    @Test func `E-TEX-12 trimmed edges stay inside any finite rectangle`() {
+        var random = SplitMix64(seed: 0x7E12)
+        let page = Self.info(16, 16, levels: 1, regions: [])
+        let max = Float.greatestFiniteMagnitude
+        var huge = 0
+        for _ in 0..<1000 {
+            let sw = Int.random(in: 1...4096, using: &random)
+            let sh = Int.random(in: 1...4096, using: &random)
+            let w = Int.random(in: 1...sw, using: &random)
+            let h = Int.random(in: 1...sh, using: &random)
+            let trim = TextureTrim(sourceWidth: sw, sourceHeight: sh, offsetX: Int.random(in: 0...(sw - w), using: &random), offsetY: Int.random(in: 0...(sh - h), using: &random))
+            let region = TextureRegion(name: "t", x: 0, y: 0, width: w, height: h, trim: trim)
+            // Sides log-uniform up to the largest Float; the origin anywhere that keeps the far edge finite.
+            let width = Swift.min(exp2(Float.random(in: -10...128, using: &random)), max)
+            let height = Swift.min(exp2(Float.random(in: -10...128, using: &random)), max)
+            let x = Float.random(in: -1...1, using: &random) * (max - width)
+            let y = Float.random(in: -1...1, using: &random) * (max - height)
+            let rect = Self.rect(x, y, width, height)
+            guard rect.isFinite else { continue }
+            if width > 1e35 { huge += 1 }
+            let g = FramePlan.geometry(rect, page, region, .linear, regionClamp: true)
+            #expect(Self.inside(g, rect), "\(rect) \(trim) \(w)x\(h): \([g.left, g.top, g.right, g.bottom])")
+        }
+        // The overflowing range is drawn, not only ordinary sizes.
+        #expect(huge > 10)
+    }
+
+    @Test func `E-TEX-12 a trimmed quad and sprite layer in a 1e38 rectangle plan no infinity and no NaN`() throws {
+        let region = TextureRegion(name: "t", x: 0, y: 0, width: 4, height: 4, trim: TextureTrim(sourceWidth: 8, sourceHeight: 8, offsetX: 4, offsetY: 4))
+        let table = TextureTable.testing(resident: ["page": (16, 16)], regions: ["page": [region]])
+        let rect = Self.rect(0, 0, 1e38, 1e38)
+        let target = RenderTarget(width: 8, height: 8)
+        let frame = FrameDescription(
+            quads: [Quad(x: rect.x, y: rect.y, width: rect.width, height: rect.height, texture: "page", region: "t", sampling: .nearest)],
+            sprites: [Sprite(rect: rect, layers: [SpriteLayer(fill: .region("page", "t", .nearest))])])
+        let plan = try FramePlan(frame: frame, target: target, options: RenderOptions(), table: table)
+        #expect(plan.places.count == 2)
+        for (index, place) in plan.places.enumerated() {
+            for corner in [place.topLeft, place.topRight, place.bottomLeft, place.bottomRight] {
+                #expect(corner.x.isFinite && corner.y.isFinite, "place \(index): \(corner)")
+                #expect(corner.x >= rect.x && corner.x <= rect.x + rect.width, "place \(index): \(corner)")
+                #expect(corner.y >= rect.y && corner.y <= rect.y + rect.height, "place \(index): \(corner)")
+            }
+        }
+        // The guard the fix rests on: a rectangle whose far edge is not finite is still refused.
+        let max = Float.greatestFiniteMagnitude
+        let past = FrameDescription(quads: [Quad(x: max, y: 0, width: max, height: 4, texture: "page", region: "t")])
+        #expect(throws: EngineError.invalidQuad(index: 0)) {
+            try FramePlan(frame: past, target: target, options: RenderOptions(), table: table)
+        }
+        let pastSprite = FrameDescription(sprites: [Sprite(rect: Self.rect(0, max, 4, max), layers: [SpriteLayer(fill: .region("page", "t", .nearest))])])
+        #expect(throws: EngineError.invalidSprite(index: 0, .rectNotFinite)) {
+            try FramePlan(frame: pastSprite, target: target, options: RenderOptions(), table: table)
+        }
+    }
+
     // MARK: E-TEX-1, the plan half
 
     @Test func `E-TEX-1 a straight page is multiplied once, a premultiplied one never`() throws {
