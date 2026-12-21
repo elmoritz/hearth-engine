@@ -1170,7 +1170,9 @@ struct FramePlan {
 
     /// `from` plus the number of tiles `walk` calls its body with, the count stopping at the first tile past
     /// `limit` (E-LAYER-7): exact up to `limit`, and `limit + 1` for any walk past it, which then reads no further
-    /// cell. Reads each cell's look and builds no `Tile`.
+    /// cell. Reads each cell's look and builds no `Tile`. It reads every cell `eachCell` visits, the empty ones of
+    /// present chunks too, so a walk reads at most the ceiling's tiles plus the empty cells visited before the stop:
+    /// a sparse layer whose chunks span the view can read every visible cell and still not reach the ceiling.
     static func count(
         _ snapshot: TileLayer.Snapshot, on projection: GridProjection, in rect: WorldRect?, _ options: RenderOptions,
         from: Int, past limit: Int
@@ -1186,7 +1188,9 @@ struct FramePlan {
     }
 
     /// Calls `body` with every cell of a present chunk `walk` visits, in its order: the chunk, the cell (row by row
-    /// in the chunk) and the chunk's address. Stops for good once `body` returns false.
+    /// in the chunk) and the chunk's address. Stops for good once `body` returns false: no further cell is read and
+    /// no further row is computed. Allocates nothing: the stop travels as `run`'s result, not as a variable it
+    /// captures (a captured variable of a local function is a heap box in a debug build).
     private static func eachCell(
         _ snapshot: TileLayer.Snapshot, on projection: GridProjection, in rect: WorldRect?, _ options: RenderOptions,
         _ body: (TileLayer.Chunk, Int, ChunkAddress) -> Bool
@@ -1195,9 +1199,8 @@ struct FramePlan {
         guard let span = storage.span else { return }
         let shift = TileLayer.chunkShift
         let last = TileLayer.chunkSide - 1
-        var going = true
-        func run(_ j: Int, _ run: ClosedRange<Int>) {
-            guard going else { return }
+        // False once `body` said stop.
+        func run(_ j: Int, _ run: ClosedRange<Int>) -> Bool {
             let row = j >> shift
             let local = (j & last) << shift
             for column in (run.lowerBound >> shift)...(run.upperBound >> shift) {
@@ -1206,17 +1209,15 @@ struct FramePlan {
                 let start = max(run.lowerBound, column << shift)
                 let end = min(run.upperBound, (column << shift) + last)
                 for i in start...end {
-                    guard body(chunk, local | (i & last), address) else {
-                        going = false
-                        return
-                    }
+                    guard body(chunk, local | (i & last), address) else { return false }
                 }
             }
+            return true
         }
         // The chunks lie inside the layer's bounds, so the rows and columns they span are where tiles can be.
         guard let rect else {
             for j in span.j {
-                run(j, span.i)
+                guard run(j, span.i) else { return }
             }
             return
         }

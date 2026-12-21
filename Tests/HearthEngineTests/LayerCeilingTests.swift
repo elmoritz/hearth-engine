@@ -7,7 +7,8 @@ import Testing
 /// E-LAYER-7's ceiling on the frame plan, with no device (HE-163): a frame whose layers show more tiles than
 /// `RenderOptions.visibleTileLimit` (or its overlay layers more than `visibleOverlayTileLimit`) is refused with a
 /// typed error before the plan reserves anything for them, so a camera far below the minimum zoom over a full
-/// 4096x4096 layer costs no memory and no more than the ceiling's cell reads.
+/// 4096x4096 layer costs no memory, and its count reads no more than the ceiling's tiles plus the empty cells it
+/// visits before the stop.
 @Suite struct LayerCeilingTests {
     static let target = LayerPlanTests.target
     /// Cells of 4 points with no camera: the 256x192 target shows lattice points 0...63 by 0...47 whole.
@@ -70,6 +71,29 @@ import Testing
         return try #require(measured, "this runtime has no allocation hook")
     }
 
+    /// `frame` without its projection: refused at the top of the layers' gather (`invalidLayerTile(.withoutProjection)`),
+    /// before any count or reserve. What a refused plan allocates is measured against it: everything the plan does
+    /// before it gathers a layer, and nothing of the gather.
+    static func unprojected(_ frame: FrameDescription) -> FrameDescription {
+        var frame = frame
+        frame.projection = nil
+        return frame
+    }
+
+    /// The objects `frame` allocates refused under `options`, less those of the same frame refused at the top of the
+    /// gather; checks that the baseline is that refusal. Measured once before, so a first call's caches are not in it.
+    static func allocationsPastBaseline(_ frame: FrameDescription, options: RenderOptions, target: RenderTarget) throws -> (refused: Int, baseline: Int) {
+        let unprojected = Self.unprojected(frame)
+        let first = try #require(frame.tileLayers.firstIndex(where: { $0.tileCount > 0 }))
+        let at = try #require(frame.tileLayers[first].storage.first)
+        #expect(Self.failure(unprojected, options: options, target: target) == .invalidLayerTile(layer: first, at: at, .withoutProjection))
+        _ = try Self.allocations(frame, options: options, target: target)
+        _ = try Self.allocations(unprojected, options: options, target: target)
+        let refused = try Self.allocations(frame, options: options, target: target)
+        let baseline = try Self.allocations(unprojected, options: options, target: target)
+        return (refused, baseline)
+    }
+
     /// The full layer under the iPad camera at a tenth of the minimum zoom.
     static func tenthFrame() throws -> (FrameDescription, GridProjection, Camera) {
         let projection = try CorpusProjection.diamond48x28.grid()
@@ -114,13 +138,14 @@ import Testing
         let shown = try projection.visibleTiles(in: rect, padding: .none, within: GridBounds(i: 0...4095, j: 0...4095)).count
         #expect(shown > 10 * RenderOptions.defaultVisibleTileLimit, "\(shown)")
         #expect(Self.failure(frame, options: RenderOptions(), target: Self.iPadTarget) == .tooManyVisibleTiles(count: 16_001, limit: 16_000))
-        // What the refused plan allocates is what a plan refused at its first visible tile allocates: nothing for the
-        // tiles, the draws or their places.
-        _ = try Self.allocations(frame, options: RenderOptions(), target: Self.iPadTarget)
-        let refused = try Self.allocations(frame, options: RenderOptions(), target: Self.iPadTarget)
-        let atFirst = try Self.allocations(frame, options: Self.options(ground: 0), target: Self.iPadTarget)
+        // The refused plan allocates what the same frame refused at the top of the gather does, before any count or
+        // reserve: the gather allocates nothing, for the tiles, the draws or their places.
+        let (refused, baseline) = try Self.allocationsPastBaseline(frame, options: RenderOptions(), target: Self.iPadTarget)
+        #expect(refused == baseline, "\(refused) objects refused past the ceiling, \(baseline) refused before the gather")
+        // At a ceiling of 0, refused at the first visible tile: the same.
+        let atFirst = try Self.allocationsPastBaseline(frame, options: Self.options(ground: 0), target: Self.iPadTarget)
         #expect(Self.failure(frame, options: Self.options(ground: 0), target: Self.iPadTarget) == .tooManyVisibleTiles(count: 1, limit: 0))
-        #expect(refused == atFirst, "\(refused) objects refused past the ceiling, \(atFirst) refused at the first tile")
+        #expect(atFirst.refused == atFirst.baseline, "\(atFirst.refused) objects refused at the first tile, \(atFirst.baseline) before the gather")
     }
 
     @Test func `E-LAYER-7 control with the ceiling off the counter sees the allocation`() throws {
@@ -132,30 +157,54 @@ import Testing
         let frame = FrameDescription(projection: projection, tileLayers: [snapshot], camera: camera)
         let target = LayerPlanTests.cullTarget
         #expect(Self.failure(frame, options: RenderOptions(), target: target) == .tooManyVisibleTiles(count: 16_001, limit: 16_000))
-        _ = try Self.allocations(frame, options: RenderOptions(), target: target)
-        let refused = try Self.allocations(frame, options: RenderOptions(), target: target)
-        let atFirst = try Self.allocations(frame, options: Self.options(ground: 0), target: target)
+        let (refused, baseline) = try Self.allocationsPastBaseline(frame, options: RenderOptions(), target: target)
         // The ceiling off: the same frame plans every tile, and the counter sees what it reserved for them.
         let off = Self.options(ground: .max)
         let plan = try FramePlan(frame: frame, target: target, options: off, table: LayerPlanTests.table, recording: true)
         #expect(plan.trace?.layerTiles.count == 65_536)
         let planned = try Self.allocations(frame, options: off, target: target)
-        #expect(refused == atFirst && planned > refused, "\(planned) planned, \(refused) refused")
+        #expect(refused == baseline && planned > baseline, "\(planned) planned, \(refused) refused, \(baseline) before the gather")
     }
 
     @Test func `Perf E-LAYER-7 a refused frame over a full 4096x4096 layer`() throws {
         let (frame, _, _) = try Self.tenthFrame()
-        _ = try Self.allocations(frame, options: RenderOptions(), target: Self.iPadTarget)
-        let refused = try Self.allocations(frame, options: RenderOptions(), target: Self.iPadTarget)
-        let atFirst = try Self.allocations(frame, options: Self.options(ground: 0), target: Self.iPadTarget)
-        print("PERF plan.allocations_refused_past_ceiling \(refused - atFirst) allocations count")
-        #expect(refused == atFirst)
+        // The refusal past the ceiling less the same frame refused at the top of the gather (no projection).
+        let (refused, baseline) = try Self.allocationsPastBaseline(frame, options: RenderOptions(), target: Self.iPadTarget)
+        print("PERF plan.allocations_refused_past_ceiling \(refused - baseline) allocations count")
+        #expect(refused == baseline)
         // The time of one refusal: the least of twenty, after one that is not timed (E-GATE-6). The count stops at
-        // the ceiling, so it is the ceiling's cell reads, not the layer's.
+        // the first tile past the ceiling, so it reads the ceiling's tiles and the empty cells of present chunks
+        // visited before them, not the layer's (this layer has no empty cell).
         let time = try TimeProbe.milliseconds(passes: 20, warmUp: 1) {
             _ = Self.failure(frame, options: RenderOptions(), target: Self.iPadTarget)
         }
         print("PERF layer.plan_time_refused_4096_tenth_min_zoom \(time) ms time")
+    }
+
+    @Test func `E-LAYER-7 the count and the row walk allocate nothing`() throws {
+        let (frame, projection, camera) = try Self.tenthFrame()
+        let snapshot = frame.tileLayers[0]
+        let rect = camera.visibleWorld(width: Self.view.width, height: Self.view.height)
+        let span = try #require(snapshot.storage.span)
+        let padded = GridPadding(maxHeight: 3, left: 1, right: 1, top: 1, bottom: 1)
+        // Measured after one unmeasured call each, so a first call's caches are not in it.
+        func allocations(_ body: () -> Void) throws -> Int {
+            body()
+            let measured = AllocationCounter.count(body)
+            return try #require(measured, "this runtime has no allocation hook")
+        }
+        var rows = 0
+        #expect(try allocations { try? projection.eachVisibleRow(in: rect, padding: padded, within: span) { _, _ in rows += 1; return true } } == 0)
+        #expect(rows > 2 * 100, "\(rows) rows")
+        // Past the ceiling, at a ceiling of 0, and without a rectangle (every row of the layer's span).
+        let options = RenderOptions()
+        #expect(try allocations { _ = try? FramePlan.count(snapshot, on: projection, in: rect, options, from: 0, past: 16_000) } == 0)
+        #expect(try allocations { _ = try? FramePlan.count(snapshot, on: projection, in: rect, options, from: 0, past: 0) } == 0)
+        #expect(try allocations { _ = try? FramePlan.count(snapshot, on: projection, in: nil, options, from: 0, past: 0) } == 0)
+        // The row walk computes no row past the one its body stops on.
+        var calls = 0
+        try projection.eachVisibleRow(in: rect, padding: padded, within: span) { _, _ in calls += 1; return calls < 3 }
+        #expect(calls == 3)
     }
 
     // MARK: the edges

@@ -363,33 +363,30 @@ public struct GridProjection: Sendable, Hashable {
         var rows = [GridRange.Row]()
         try eachVisibleRow(in: rect, padding: padding, within: bounds) { j, run in
             rows.append(GridRange.Row(j: j, i: run))
+            return true
         }
         return GridRange(rows: rows)
     }
 
     /// `visibleTiles` as a walk: `body` is called with each row `j` that has a visible tile and its run of `i`,
-    /// rows ascending. It allocates nothing, so a frame that culls a retained layer pays per row and never per
-    /// tile (E-LAYER-4). Throws what `visibleTiles` throws.
+    /// rows ascending, until it returns false; no further row is computed then. It allocates nothing (no variadic
+    /// argument, no variable a local function captures), so a frame that culls a retained layer pays per row and
+    /// never per tile (E-LAYER-4), and a walk refused at its ceiling allocates nothing (E-LAYER-7). Throws what
+    /// `visibleTiles` throws.
     func eachVisibleRow(
-        in rect: WorldRect, padding: GridPadding, within bounds: GridBounds, _ body: (Int, ClosedRange<Int>) -> Void
+        in rect: WorldRect, padding: GridPadding, within bounds: GridBounds, _ body: (Int, ClosedRange<Int>) -> Bool
     ) throws(EngineError) {
-        try GridProjection.requireFinite(
-            ("rect.minX", rect.minX), ("rect.minY", rect.minY), ("rect.maxX", rect.maxX), ("rect.maxY", rect.maxY))
+        try GridProjection.requireFinite(rect)
         try GridProjection.requireFinite(padding)
         let extent = extent(padding)
         // A tile intersects when its lattice point lies in the rectangle grown by the extent; the rows of that
         // rectangle's corners bound the rows to look at.
-        var low = Double.infinity
-        var high = -Double.infinity
-        func corner(_ x: Double, _ y: Double) {
-            let row = gridPoint(at: WorldPoint(x: x, y: y)).j
-            low = min(low, row)
-            high = max(high, row)
-        }
-        corner(rect.minX - extent.maxX, rect.minY - extent.maxY)
-        corner(rect.minX - extent.maxX, rect.maxY - extent.minY)
-        corner(rect.maxX - extent.minX, rect.minY - extent.maxY)
-        corner(rect.maxX - extent.minX, rect.maxY - extent.minY)
+        let a = gridPoint(at: WorldPoint(x: rect.minX - extent.maxX, y: rect.minY - extent.maxY)).j
+        let b = gridPoint(at: WorldPoint(x: rect.minX - extent.maxX, y: rect.maxY - extent.minY)).j
+        let c = gridPoint(at: WorldPoint(x: rect.maxX - extent.minX, y: rect.minY - extent.maxY)).j
+        let d = gridPoint(at: WorldPoint(x: rect.maxX - extent.minX, y: rect.maxY - extent.minY)).j
+        let low = min(min(a, b), min(c, d))
+        let high = max(max(a, b), max(c, d))
         let first = GridProjection.clamped(low.rounded(.down) - 1, to: bounds.j)
         let last = GridProjection.clamped(high.rounded(.up) + 1, to: bounds.j)
         guard first <= last else { return }
@@ -407,23 +404,31 @@ public struct GridProjection: Sendable, Hashable {
             let end = min(
                 GridProjection.first(in: bounds.i) { risingX ? box($0).minX > rect.maxX : box($0).maxX < rect.minX },
                 GridProjection.first(in: bounds.i) { risingY ? box($0).minY > rect.maxY : box($0).maxY < rect.minY }) - 1
-            if start <= end {
-                body(j, start...end)
+            if start <= end, !body(j, start...end) {
+                return
             }
         }
     }
 
-    /// Throws `invalidGrid(.valueNotFinite)` naming the first value that is not finite.
-    private static func requireFinite(_ values: (String, Double)...) throws(EngineError) {
-        for (name, value) in values where !value.isFinite {
-            throw .invalidGrid(.valueNotFinite(name))
-        }
+    /// Throws `invalidGrid(.valueNotFinite)` naming `value` when it is not finite. One value a call, never a
+    /// variadic list: a variadic argument is an array, and `eachVisibleRow` allocates nothing (E-LAYER-7, HE-163).
+    private static func requireFinite(_ name: String, _ value: Double) throws(EngineError) {
+        guard value.isFinite else { throw .invalidGrid(.valueNotFinite(name)) }
+    }
+
+    private static func requireFinite(_ rect: WorldRect) throws(EngineError) {
+        try requireFinite("rect.minX", rect.minX)
+        try requireFinite("rect.minY", rect.minY)
+        try requireFinite("rect.maxX", rect.maxX)
+        try requireFinite("rect.maxY", rect.maxY)
     }
 
     private static func requireFinite(_ padding: GridPadding) throws(EngineError) {
-        try requireFinite(
-            ("padding.maxHeight", padding.maxHeight), ("padding.left", padding.left), ("padding.right", padding.right),
-            ("padding.top", padding.top), ("padding.bottom", padding.bottom))
+        try requireFinite("padding.maxHeight", padding.maxHeight)
+        try requireFinite("padding.left", padding.left)
+        try requireFinite("padding.right", padding.right)
+        try requireFinite("padding.top", padding.top)
+        try requireFinite("padding.bottom", padding.bottom)
     }
 
     /// The least `Camera.scale` at which no pan of a view of `viewWidth` by `viewHeight` points shows more than
@@ -440,7 +445,8 @@ public struct GridProjection: Sendable, Hashable {
     public func minimumScale(
         visibleTileBudget budget: Int, viewWidth: Double, viewHeight: Double, padding: GridPadding = .none
     ) throws(EngineError) -> Double {
-        try GridProjection.requireFinite(("viewWidth", viewWidth), ("viewHeight", viewHeight))
+        try GridProjection.requireFinite("viewWidth", viewWidth)
+        try GridProjection.requireFinite("viewHeight", viewHeight)
         try GridProjection.requireFinite(padding)
         guard viewWidth > 0, viewHeight > 0 else { throw .invalidGrid(.viewNotPositive) }
         let extent = extent(padding)

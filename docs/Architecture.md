@@ -492,8 +492,10 @@ The engine imports nothing of the harness or the host view, and `HearthGrid` not
   `GridBounds` whose `tileBounds` (outline, raised by `GridPadding.maxHeight`, widened by the overhang) intersect
   a `WorldRect`, edges included, as one run of `i` per row (`GridRange`). The runs are found by binary search on
   that predicate itself, which is monotone along a row under rounding; the inverse only bounds the rows
-  (E-GRID-4). `eachVisibleRow` (internal, HE-25) is the same walk handing each row and its run to a body and
-  allocating nothing, which `visibleTiles` collects and a frame's retained layers walk in place (E-LAYER-4).
+  (E-GRID-4). `eachVisibleRow` (internal, HE-25) is the same walk handing each row and its run to a body, which
+  returns false to stop it (HE-163), and allocating nothing (no variadic argument, no variable a local function
+  captures: both are heap objects in a debug build; E-LAYER-7 holds it to 0), which `visibleTiles` collects and a
+  frame's retained layers walk in place (E-LAYER-4).
   `minimumScale(visibleTileBudget:viewWidth:viewHeight:padding:)` (HE-25, E-LAYER-7) is the least camera scale
   at which no pan of a view shows more tiles than the budget: a visible tile's lattice point lies in the view's
   rectangle grown by the padded tile's box, and the lattice's cells anchored there do not overlap and lie in it
@@ -678,10 +680,13 @@ The engine imports nothing of the harness or the host view, and `HearthGrid` not
   4,000) or `visibleOverlayTileLimit` (default 32,000, four times E-LAYER-7's 8,000), read never below 0
   (`visibleLimit(overlay:)`); past it the walk throws `tooManyVisibleTiles(count:limit:)` or
   `tooManyVisibleOverlayTiles(count:limit:)` with `count` `limit + 1`, before `reserveCapacity` and before any
-  draw, place or instance buffer exists, so a refused frame allocates nothing for its tiles
-  (`plan.allocations_refused_past_ceiling` is 0) and costs at most the ceiling's cell reads beside the rows
-  `eachVisibleRow` gives (`layer.plan_time_refused_4096_tenth_min_zoom`, a full 4096x4096 layer at a tenth of the
-  minimum zoom). The ground is gathered first, so a frame past both ceilings names the ground. Loose tiles are not
+  draw, place or instance buffer exists, so a refused frame allocates what the same frame refused at the top of
+  `gather` does, before any count or reserve (`plan.allocations_refused_past_ceiling`, that difference, is 0). The
+  count reads every cell `eachCell` visits, empty cells of present chunks too, so a walk reads at most the ceiling's
+  tiles plus the empty cells visited before the stop, beside the rows `eachVisibleRow` gives up to it (the stop ends
+  the row walk too, and neither allocates): a sparse layer whose chunks span the view can read every visible cell
+  (`layer.plan_time_refused_4096_tenth_min_zoom`, a full 4096x4096 layer, no empty cell, at a tenth of the minimum
+  zoom). The ground is gathered first, so a frame past both ceilings names the ground. Loose tiles are not
   counted. One refusal is one value while the camera stays past the ceiling, so `FrameLoop` reports it once and
   keeps the frame it presented (E-PICK-5). Why these numbers: D16, from pitfall 2.15's per-app memory limit.
   **The walk's cache** (HE-159, E-LAYER-12). A still camera repeats none of it: the caller may hand the plan a
