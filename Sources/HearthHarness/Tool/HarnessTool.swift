@@ -179,21 +179,8 @@ public enum HarnessTool {
                 name: url.deletingPathExtension().lastPathComponent, view: view.name, source: .file, time: nil,
                 target: view.target, frame: view.frame),
             frame: view.frame)
-        var fills = view.frame.quads.map(\.fill)
-        for sprite in view.frame.sprites {
-            fills += sprite.stack.compactMap { element in
-                if case .layer(let layer) = element { layer.fill } else { nil }
-            }
-            fills += sprite.inserts.map(\.layer.fill)
-        }
-        var ids = [TextureID]()
-        for fill in fills {
-            switch fill {
-            case .color: break
-            case .texture(let id), .region(let id, _, _):
-                if !ids.contains(id) { ids.append(id) }
-            }
-        }
+        // Every texture the view names, the tiles' and the layers' palettes' too (E-RPT-14), each once.
+        let ids = view.frame.textureIDs
         let directory = arguments["textures"].map { URL(fileURLWithPath: $0, isDirectory: true) }
         let corpus = try HarnessError.engine { () throws(EngineError) in try HarnessScene.catalogue().flatMap(\.textures) }
         for id in ids {

@@ -203,7 +203,7 @@ Inside `HearthGrid` (D26, HE-138), every type a `Sendable` value, no stored glob
 The engine imports nothing of the harness or the host view, and `HearthGrid` nothing of the engine. Inside
 `HearthEngine`:
 
-- **Values** (`EngineTime.swift`, `PixelImage.swift`, `FrameDescription.swift`, `EngineError.swift`): plain `Sendable`
+- **Values** (`EngineTime.swift`, `PixelImage.swift`, `FrameDescription.swift`, `FrameTextures.swift`, `EngineError.swift`): plain `Sendable`
   values with no GPU object and no closure. A `Sprite` (HE-4) is one of them: a rectangle, a stack of
   `SpriteLayer`s and named slots (bottom first), the layers inserted into those slots, and what applies to the
   whole instance (tint, alpha, fill mode). `Sprite.eachLayer` is the one walk that puts every insert at
@@ -1613,8 +1613,11 @@ Inside `HearthHarness`:
   refusals `HarnessError.oracle` with exit 2) as one function from arguments to an exit code and one canonical JSON object
   (`ReportSchema.Definition.toolOutput`). Exit 0 done, 1 what was asked failed, 2 a usage error or input that
   cannot be read, 3 a GPU is needed and there is none. A scene is a view of a scene file (rendered as written, no
-  time; textures from `--textures DIR` as `<name>.ktx2`, then from the catalogue's textures by name) or a
-  catalogue scene at a time. Without a device it describes the frame through `TextureLibrary.described` and gives
+  time; textures from `--textures DIR` as `<name>.ktx2`, then from the catalogue's textures by name, a name
+  neither holds left to the engine's `missingTexture`) or a catalogue scene at a time. What a scene file's view
+  needs is `FrameDescription.textureIDs` (HE-167, E-RPT-14), each name loaded once: the quads', the sprites'
+  layers and inserts', the loose tiles' ground, crossfade target, overlay and cliff, and the same four of every
+  look in the palettes of the frame's `tileLayers` and `overlayLayers`. Without a device it describes the frame through `TextureLibrary.described` and gives
   the intended half; with one it captures through a renderer of its own, warmed per command. A caller in the
   process that runs several commands hands in one capturing renderer instead (the internal
   `run(_:gpu:renderer:)`, which the tests use; the scene's textures are installed into it under their names and
@@ -1687,6 +1690,11 @@ Inside `HearthHarness`:
   order, each tile's fill a colour and an alpha or a texture on its outline; under every blended quad and sprite.
   `FrameDescription.bars` (`[Bar]`, HE-15): bars over the world, drawn in list order after every sprite in world
   space and before every sprite in screen space.
+  `FrameDescription.textureIDs` (`[TextureID]`, HE-167): every texture the frame names, each once, in the order
+  first named (quads, sprites' stack layers then inserts, loose tiles' four fills, then the palettes of
+  `tileLayers` and `overlayLayers`, chunks row by row); what a replayer installs before a frame is drawn. Not on
+  the frame path; a layer is read through its chunks' palettes, so a look an edit cleared is not named
+  (`FrameTextures.swift`).
 - `Bar` (`anchor`, `rect`, `fraction`, `fill`, `track`, `ends`; `init(anchor:rect:fraction:fill:track:ends:)`,
   `track` `.clear` and `ends` `.square` by default): a health or progress bar. `Bar.Anchor` is `.world(WorldPoint)`
   or `.grid(GridPoint)`, the second through the frame's projection; `rect` is a `PixelRect` in view points from
@@ -2058,6 +2066,9 @@ with `CompletedFrame` (HE-187, for the device run).
   build of the checkout's sources, E-GATE-5; `docs/process/README.md` *The gate*); a fourth oracle scene is a scene file, its containers and its
   reference in the listing. When the consumer's adapter exports the art tier (K-CORPUS-1, C-EXPORT-1), its scene
   files and containers replace this folder and `OracleTier` goes with it.
+- **A new place that names a texture** (a fill on a value a frame holds) is added to `FrameDescription.textureIDs`
+  (a tile's or a look's to `TileLook.eachFill`) in the same change, or the harness tool replays a scene file
+  without it and the engine refuses the frame with `missingTexture` (E-RPT-14).
 - **Serialisation**: a field of `FrameDescription` or `Quad` is a field of the scene file. Adding one, or the tile
   layers' content, is a new version: `SceneFile.version` and `supportedVersions` grow, `SceneFileCodec` decodes each
   supported version, and a `Fixtures/scene-v<N>.json` is added and never edited, so every earlier file keeps
