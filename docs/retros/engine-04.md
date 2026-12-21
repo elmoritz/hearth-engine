@@ -150,6 +150,6 @@ It adds two lines; it replaces the reviewer's round-1 check, which stays as a ch
 
 | Finding | Decision |
 |---|---|
-| F1 | |
-| F2 | |
-| F3 | |
+| F1 | Accepted (owner, 2026-12-21): the script half is HE-196 (engine-05); the `.claude/` half follows once HE-196 lands. |
+| F2 | Accepted (owner, 2026-12-21): applied in af6f802 (Architecture read by section, by offset with the Read tool). |
+| F3 | Accepted (owner, 2026-12-21): applied in af6f802 (each negative control broken once by hand, its failure recorded in Evidence). |
