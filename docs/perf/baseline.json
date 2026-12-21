@@ -379,7 +379,7 @@
   "layer.plan_time_refused_4096_tenth_min_zoom": {
    "kind": "time",
    "unit": "ms",
-   "value": 0.33075
+   "value": 0.145208
   },
   "layer.rebuilds_120_camera_frames": {
    "kind": "count",
