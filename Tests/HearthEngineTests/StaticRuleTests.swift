@@ -669,6 +669,62 @@ import Testing
         ])
     }
 
+    // MARK: E-DBG-1, -2, debug drawing is compiled out of release builds (HE-12)
+
+    /// The debug folder's names as fixture text: assembled, so this file passes the lint itself.
+    static let shapeNames = (type: "public struct Debug" + "Shape: Sendable {}", field: "public var debug" + "Shapes: [Debug" + "Shape] = []",
+                             wireframe: "let w = Debug" + "Shapes.wireframe(of: f, boxes: .red, hits: .blue)")
+
+    @Test func `E-DBG-1 the debug-gated lint fails an unguarded debug file and a name outside the guard`() throws {
+        let names = Self.shapeNames
+        let hits = try Repo.lint(fixture: "debug-gated", [
+            "Sources/HearthEngine/Debug/Guarded.swift": ["/// The shapes.", "#if DEBUG", "import Foundation", names.type, "#endif"],
+            "Sources/HearthEngine/Debug/Half.swift": ["import Foundation", "#if DEBUG", names.type, "#else", "let x = 1", "#endif", "let y = 2"],
+            "Sources/HearthEngine/Frame.swift": [names.field, "#if DEBUG", names.field, "#endif", "#if !DEBUG", names.wireframe, "#endif", "#if DEBUG || os(iOS)", names.field, "#endif"],
+            "Tests/EngineTests/T.swift": [names.wireframe, "#if DEBUG && os(macOS)", names.wireframe, "#endif"],
+        ])
+        #expect(hits == [
+            "Sources/HearthEngine/Debug/Half.swift:1: [debug-gated]", "Sources/HearthEngine/Debug/Half.swift:5: [debug-gated]",
+            "Sources/HearthEngine/Debug/Half.swift:7: [debug-gated]",
+            "Sources/HearthEngine/Frame.swift:1: [debug-gated]", "Sources/HearthEngine/Frame.swift:6: [debug-gated]",
+            "Sources/HearthEngine/Frame.swift:9: [debug-gated]", "Tests/EngineTests/T.swift:1: [debug-gated]",
+        ])
+    }
+
+    @Test func `E-DBG-1 control an unguarded type in the debug folder fails the lint`() throws {
+        let hits = try Repo.lint(fixture: "debug-gated-control", [
+            "Sources/HearthEngine/Debug/Bare.swift": ["import Foundation", "struct Plain {}"],
+        ])
+        #expect(hits == ["Sources/HearthEngine/Debug/Bare.swift:1: [debug-gated]", "Sources/HearthEngine/Debug/Bare.swift:2: [debug-gated]"])
+    }
+
+    @Test func `E-DBG-1 the debug-gated lint passes the tree`() throws {
+        #expect(try Repo.lintTree().filter { $0.contains("[debug-gated]") } == [])
+        // The rule has something to read: the folder holds the shape and its walk, and the field is outside it.
+        let folder = Repo.sourceFiles().filter { $0.hasPrefix("Sources/HearthEngine/Debug/") && $0.hasSuffix(".swift") }
+        #expect(folder.count >= 2)
+        let sources = Repo.sourceFiles().filter { $0.hasPrefix("Sources/") && $0.hasSuffix(".swift") }
+        let declarations = [
+            ("public struct Debug" + "Shape: Sendable, Hashable", "Sources/HearthEngine/Debug/"),
+            ("public var debug" + "Shapes: [Debug" + "Shape]", "Sources/HearthEngine/FrameDescription.swift"),
+        ]
+        for (declaration, place) in declarations {
+            let found = sources.filter { ((try? Repo.read($0)) ?? "").contains(declaration) }
+            #expect(found.count == 1 && found.allSatisfy { $0.hasPrefix(place) }, "\(declaration): \(found)")
+        }
+    }
+
+    @Test func `E-DBG-2 the wireframe lives in the guarded folder`() throws {
+        let sources = Repo.sourceFiles().filter { $0.hasPrefix("Sources/") && $0.hasSuffix(".swift") }
+        let found = sources.filter { ((try? Repo.read($0)) ?? "").contains("public static func wire" + "frame(") }
+        let path = "Sources/HearthEngine/Debug/Debug" + "Shapes.swift"
+        #expect(found == [path])
+        // Wrapped whole: its first code line opens the guard and its last closes it.
+        let lines = try Repo.read(path).split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        let code = lines.filter { !$0.isEmpty && !$0.hasPrefix("//") }
+        #expect(code.first == "#if DEBUG" && code.last == "#endif")
+    }
+
     @Test func `E-DBG-4 the debug-report lint passes the tree`() throws {
         #expect(try Repo.lintTree().filter { $0.contains("[debug-report]") } == [])
         // The rule has something to read: each name is declared under Sources/.

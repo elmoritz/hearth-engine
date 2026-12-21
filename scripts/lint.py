@@ -128,6 +128,16 @@ TIME_PROBE_MESSAGE = ("a clock read in a test outside Support/TimeProbe.swift; a
 DEBUG_REPORT = re.compile(r"\b(?:debugRecording|debugFrame|DebugFrame|captureNextFrame)\b|\b(?:init|FrameReport)\(\s*presented\s*:")
 DEBUG_REPORT_PATHS = re.compile(r"^(Sources|Tests)/.*\.swift$")
 DEBUG_REPORT_MESSAGE = "a debug-only name outside #if HEARTH_DEBUG_REPORT; a release build does not have it"
+# debug-gated (E-DBG-1, -2, HE-12): debug drawing exists in debug builds only (`DEBUG`, which SwiftPM defines in the
+# debug configuration). Every Swift file of the engine's debug folder is inside `#if DEBUG` from its first to its last
+# code line: a code line there outside such a branch is a hit. Everywhere else in `Sources/` and `Tests/` a use of the
+# folder's names outside an `#if` that holds `DEBUG` is a hit: the release build, and the perf step's release build of
+# the tests, would not compile. A condition holds `DEBUG` as it holds `HEARTH_DEBUG_REPORT` for `debug-report`.
+DEBUG_GATED = re.compile(r"\b(?:DebugShapes?|debugShapes)\b")
+DEBUG_GATED_HOME = re.compile(r"^Sources/HearthEngine/Debug/.*\.swift$")
+DEBUG_GATED_PATHS = re.compile(r"^(Sources|Tests)/.*\.swift$")
+DEBUG_GATED_MESSAGE = "a debug drawing name outside #if DEBUG; a release build does not have it"
+DEBUG_GATED_HOME_MESSAGE = "a line of the debug folder outside #if DEBUG; the whole file is debug-only"
 DIRECTIVE = re.compile(r"^\s*#(if|elseif|else|endif)\b(.*)$")
 EMOJI = re.compile("[%s-%s%s-%s%s%s%s]" % tuple(chr(c) for c in (0x1F000, 0x1FAFF, 0x2600, 0x27BF, 0x2B50, 0x2B55, 0xFE0F)))
 EMOJI_PATHS = re.compile(r"\.(swift|metal|h|md|py|sh|json|yml|yaml|txt)$|^scripts/[^/.]+$|^Package\.swift$")
@@ -190,14 +200,14 @@ def iterates_unheld(lines, n, code):
     return bool(PASS_ARGUMENTS.search(code)) and not test_names(lines, n, "renderPasses")
 
 
-def guards(condition):
-    """Whether an `#if` or `#elseif` condition holds HEARTH_DEBUG_REPORT whenever it is true (debug-report)."""
+def guards(condition, define="HEARTH_DEBUG_REPORT"):
+    """Whether an `#if` or `#elseif` condition holds `define` whenever it is true (debug-report, debug-gated)."""
     if "||" in condition:
         return False
-    return any(term.strip().strip("()").strip() == "HEARTH_DEBUG_REPORT" for term in condition.split("&&"))
+    return any(term.strip().strip("()").strip() == define for term in condition.split("&&"))
 
 
-def directive(stack, code):
+def directive(stack, code, define="HEARTH_DEBUG_REPORT"):
     """Applies a compilation directive on `code` to `stack`, one entry per open `#if`: whether the branch being read
     holds the define. -> whether `code` was a directive."""
     d = DIRECTIVE.match(code)
@@ -205,9 +215,9 @@ def directive(stack, code):
         return False
     kind, condition = d.group(1), d.group(2)
     if kind == "if":
-        stack.append(guards(condition))
+        stack.append(guards(condition, define))
     elif stack and kind == "elseif":
-        stack[-1] = guards(condition)
+        stack[-1] = guards(condition, define)
     elif stack and kind == "else":
         stack[-1] = False
     elif stack and kind == "endif":
@@ -224,6 +234,9 @@ def lint(root, paths=None):
         probes = bool(TIME_PROBE_PATHS.search(rel)) and not TIME_PROBE_HOME.search(rel)
         debug = bool(DEBUG_REPORT_PATHS.search(rel))
         guarded = []
+        gate = bool(DEBUG_GATED_PATHS.search(rel))
+        home = bool(DEBUG_GATED_HOME.search(rel))
+        gated = []
         emoji = bool(EMOJI_PATHS.search(rel)) or bool(EMOJI.search(rel))
         if not rules and not emoji:
             continue
@@ -277,6 +290,14 @@ def lint(root, paths=None):
                     hits.append((rel, n, "debug-report", DEBUG_REPORT_MESSAGE))
                 elif not allowed["debug-report"]:
                     hits.append((rel, n, "debug-report", "lint:allow without a reason"))
+            # A directive is read for the stack; in the folder the opening `#if DEBUG` and its `#endif` are the
+            # first and last code lines, and any other code line outside such a branch is a hit.
+            if gate and not directive(gated, code, "DEBUG") and not any(gated):
+                message = DEBUG_GATED_HOME_MESSAGE if home else DEBUG_GATED_MESSAGE if DEBUG_GATED.search(code) else None
+                if message and "debug-gated" not in allowed:
+                    hits.append((rel, n, "debug-gated", message))
+                elif message and not allowed["debug-gated"]:
+                    hits.append((rel, n, "debug-gated", "lint:allow without a reason"))
     return hits
 
 
@@ -512,7 +533,53 @@ def self_test():
                                       ("#if (HEARTH_DEBUG_REPORT)", []),
                                       ("loop.captureNextFrame { _ in }", []),
                                       ("#endif", [])],
-        "scripts/d.py": [("loop.debugRecording = True", [])],
+        "scripts/d.py": [("loop.debugRecording = True", []), ("shapes = DebugShape()", [])],
+        "Sources/HearthEngine/Debug/A.swift": [
+            ("import Foundation", ["debug-gated"]),
+            ("#if DEBUG", []),
+            ("public struct DebugShape {}", []),
+            ("#else", []),
+            ("let x = 1", ["debug-gated"]),
+            ("#endif", []),
+            ("// a comment after the guard", []),
+            ("let y = 2", ["debug-gated"]),
+        ],
+        "Sources/HearthEngine/Debug/B.swift": [
+            ("/// a header", []),
+            ("#if DEBUG && os(macOS)", []),
+            ("struct DebugShapes {}", []),
+            ("#if os(iOS)", []),
+            ("let z = 3", []),
+            ("#endif", []),
+            ("#endif", []),
+        ],
+        "Sources/HearthEngine/Debug/C.swift": [
+            ("#if !DEBUG", []),
+            ("struct X {}", ["debug-gated"]),
+            ("#endif", []),
+            ("#if DEBUG || os(iOS)", []),
+            ("struct Y {}", ["debug-gated"]),
+            ("#endif", []),
+            ("struct W {} // lint:allow debug-gated - a fixture", []),
+        ],
+        "Sources/HearthEngine/E.swift": [
+            ("public var debugShapes: [DebugShape] = []", ["debug-gated"]),
+            ("#if DEBUG", []),
+            ("public var debugShapes: [DebugShape] = []", []),
+            ("#endif", []),
+            ("// DebugShape in a comment", []),
+            ("let s = \"DebugShape\"", ["debug-gated"]),
+            ("let DebugShaped = 1, invalidDebugShape = 2", []),
+            ("let w = DebugShapes.wireframe(of: f) // lint:allow debug-gated - a fixture", []),
+            ("let u = 1", []),
+            ("let v =DebugShapes.wireframe(of: f) // lint:allow debug-gated", ["debug-gated"]),
+        ],
+        "Tests/EngineTests/G.swift": [
+            ("let s = DebugShape.line(from: a, to: b)", ["debug-gated"]),
+            ("#if DEBUG", []),
+            ("let t = DebugShape.line(from: a, to: b)", []),
+            ("#endif", []),
+        ],
         "Tests/EngineTests/R.swift": [
             ("let a = ContinuousClock()", ["clock"]),
             ("let b = ContinuousClock() // lint:allow clock", ["clock"]),
@@ -569,6 +636,8 @@ def main():
         print("%-14s %-12s %s except %s: %s" % ("time-probe", "E-GATE-6", TIME_PROBE_PATHS.pattern,
                                                 TIME_PROBE_HOME.pattern, TIME_PROBE_MESSAGE))
         print("%-14s %-12s %s: %s" % ("debug-report", "E-DBG-4", DEBUG_REPORT_PATHS.pattern, DEBUG_REPORT_MESSAGE))
+        print("%-14s %-12s %s: %s" % ("debug-gated", "E-DBG-1, -2", DEBUG_GATED_PATHS.pattern, DEBUG_GATED_MESSAGE))
+        print("%-14s %-12s %s: %s" % ("debug-gated", "E-DBG-1, -2", DEBUG_GATED_HOME.pattern, DEBUG_GATED_HOME_MESSAGE))
         print("%-14s %-12s %s" % ("emoji", "CLAUDE.md", "no emojis in code, docs or filenames"))
         return
     root = args[args.index("--root") + 1] if "--root" in args else ROOT
