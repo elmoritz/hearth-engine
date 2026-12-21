@@ -12,6 +12,10 @@ enum ReportID: Equatable {
     case bar(Int)
     case layer(Int, LatticePoint)
     case overlay(Int, LatticePoint)
+    #if DEBUG
+    /// A debug shape of a draw list (HE-12, debug builds only): `debug:<index>`. Never read back.
+    case debug(Int)
+    #endif
 
     init(_ source: DrawList.Source) {
         switch source {
@@ -21,6 +25,10 @@ enum ReportID: Equatable {
         case .bar(let index): self = .bar(index)
         case .layerTile(let layer, let at): self = .layer(layer, at)
         case .overlayTile(let layer, let at): self = .overlay(layer, at)
+        #if DEBUG
+        // A scene file refuses a frame with debug shapes, so no report holds one; the name is the list's own.
+        case .debug(let index): self = .debug(index)
+        #endif
         }
     }
 
@@ -32,6 +40,9 @@ enum ReportID: Equatable {
         case .bar(let index): "bar:\(index)"
         case .layer(let layer, let at): "layer:\(layer):\(at.i),\(at.j)"
         case .overlay(let layer, let at): "overlay:\(layer):\(at.i),\(at.j)"
+        #if DEBUG
+        case .debug(let index): "debug:\(index)"
+        #endif
         }
     }
 
@@ -41,6 +52,9 @@ enum ReportID: Equatable {
         case .layer(let layer, let at): (false, layer, at)
         case .overlay(let layer, let at): (true, layer, at)
         case .tile, .quad, .sprite, .bar: nil
+        #if DEBUG
+        case .debug: nil
+        #endif
         }
     }
 

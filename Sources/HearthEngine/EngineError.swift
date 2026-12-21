@@ -156,9 +156,20 @@ public enum EngineError: Error, Sendable, Equatable, CustomStringConvertible {
     /// The same for the frame's overlay layers and `RenderOptions.visibleOverlayTileLimit` (E-LAYER-7, -8). The
     /// ground is gathered first, so a frame past both ceilings is refused with `tooManyVisibleTiles`.
     case tooManyVisibleOverlayTiles(count: Int, limit: Int)
+    #if DEBUG
+    /// The debug shape at this index of `FrameDescription.debugShapes` cannot be drawn (E-DBG-1, debug builds only):
+    /// `reason` names a number that is not finite (`line.from.x`, `diamond.size.y`, `ellipse.minX`, `rect.maxY`,
+    /// `width`), or is `position` for a corner the camera takes past a `Float`. Shapes are checked as they are
+    /// drawn, after everything else the frame holds.
+    case invalidDebugShape(index: Int, reason: String)
+    #endif
 
     public var description: String {
         switch self {
+        #if DEBUG
+        case .invalidDebugShape(let index, let reason):
+            reason == "position" ? "debug shape \(index) is drawn at a position that is not finite" : "debug shape \(index): its \(reason) is not finite"
+        #endif
         case .tooManyVisibleTiles(let count, let limit):
             "the ground layers show at least \(count) tiles; the visible-tile limit is \(limit)"
         case .tooManyVisibleOverlayTiles(let count, let limit):

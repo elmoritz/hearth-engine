@@ -595,6 +595,14 @@ public struct FrameDescription: Sendable, Hashable {
     /// The frame draws the camera it is given: a camera at rest is written as `camera.settled()`, and nothing
     /// is rounded for one in motion (E-CAM-5).
     public var camera: Camera?
+    #if DEBUG
+    /// Debug drawing over everything (E-DBG-1, HE-12), in debug builds only: lines, outlined diamonds, ellipses and
+    /// rectangles, drawn in list order as the frame's last draws, after the screen sprites and the bars, so an
+    /// overlay is never hidden. `DebugShapes.wireframe(of:boxes:hits:width:)` writes the sort boxes and hit shapes
+    /// of a frame as such shapes (E-DBG-2). Picking knows none of them, and a scene file holds none: a frame with
+    /// one is refused by `SceneFile.encoded()`. An empty list takes no step of any of this.
+    public var debugShapes: [DebugShape] = []
+    #endif
 
     public init(
         clearColor: RGBA8 = .clear, quads: [Quad] = [], sprites: [Sprite] = [], bars: [Bar] = [],
@@ -704,6 +712,11 @@ public struct RenderOptions: Sendable, Hashable {
         /// Added to every id a capture writes (E-RPT-8). Not 0 only in the control of "every id in the map has
         /// a report entry".
         var idOffset: UInt32 = 0
+        #if DEBUG
+        /// A debug shape in world space goes through the frame's camera (E-DBG-1). Off only in that test's control,
+        /// where its points are taken as target pixels.
+        var debugShapeCamera = true
+        #endif
     }
 
     /// The default of `visibleTileLimit`: four times the proposed visible-tile budget of 4,000 (D10, E-LAYER-7).

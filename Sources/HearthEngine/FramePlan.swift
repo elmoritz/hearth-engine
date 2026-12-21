@@ -539,6 +539,11 @@ struct FramePlan {
         var overlayTiles: [LayerTile] = []
         /// One per bar of the description, in its order: its draw, or absent for a bar without area.
         var bars: [Outcome] = []
+        #if DEBUG
+        /// One per debug shape of the description, in its order: the range of its draws, empty for a shape that
+        /// draws nothing (E-DBG-1).
+        var debugShapes: [Range<Int>] = []
+        #endif
     }
 
     /// What the frame's pick queries read (D17, E-PICK-1..7): its pickable quads and sprites in draw order with
@@ -596,6 +601,11 @@ struct FramePlan {
         for sprite in frame.sprites {
             capacity += sprite.stack.count + sprite.inserts.count
         }
+        #if DEBUG
+        for shape in frame.debugShapes {
+            capacity += FramePlan.debugDrawCount(of: shape, camera: frame.camera)
+        }
+        #endif
         // The visible tiles of the frame's retained layers, layer by layer (D16, E-LAYER-4): read from each
         // pinned snapshot here, once, and from then on walked as loose tiles are. A frame without a layer tile
         // takes no step of this. The caller's cache, where it has one, hands a frame whose layers, projection,
@@ -911,6 +921,15 @@ struct FramePlan {
             try appendBars(frame)
             fillSpriteDepths(.nearest)
         }
+        #if DEBUG
+        // Debug shapes are the top band, over the screen sprites and the bars (E-DBG-1): the frame's last draws, at
+        // the nearest depth on a frame that plans sprite depth. A frame without one takes no step of this.
+        if !frame.debugShapes.isEmpty {
+            let spans = try appendDebugShapes(frame, mapped: options.controls.debugShapeCamera, spans: trace != nil)
+            trace?.debugShapes = spans
+            fillSpriteDepths(.nearest)
+        }
+        #endif
         if let start = spriteDepthStart {
             // A range with no draw (sprites without area) is no range: the plan is the one without it.
             if spriteDepths.isEmpty {

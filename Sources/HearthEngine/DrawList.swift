@@ -19,6 +19,10 @@ package struct DrawList: Sendable, Hashable {
         case overlayTile(layer: Int, at: LatticePoint)
         /// A bar (HE-15): its index in `FrameDescription.bars`.
         case bar(Int)
+        #if DEBUG
+        /// A debug shape (HE-12, debug builds only): its index in `FrameDescription.debugShapes`.
+        case debug(Int)
+        #endif
     }
 
     /// Why a layer left no draw.
@@ -130,7 +134,8 @@ package struct DrawList: Sendable, Hashable {
     /// culled tile is not listed), then the loose tiles in the order given (the draws of either are far to near
     /// once one of their group is raised), then the visible tiles of the overlay layers, layer by layer in walk
     /// order, then quads in the order given, then sprites in draw order, then bars in the order given (their
-    /// draws lie between the world sprites' and the screen sprites').
+    /// draws lie between the world sprites' and the screen sprites'), then in a debug build the debug shapes in
+    /// the order given (the frame's last draws).
     package var drawables: [Drawable]
     package var draws: [Draw]
     package var batches: [Batch]
@@ -258,6 +263,20 @@ package struct DrawList: Sendable, Hashable {
                 source: .bar(index), order: nil, rect: bar.rect, canvas: nil, mirrorAxis: nil, tint: .white, alpha: 1,
                 mode: .plain, layers: [layer], grid: grid))
         }
+        #if DEBUG
+        // A debug shape is one surface layer of its colour per draw, and one absent layer for a shape that draws
+        // nothing; its rectangle is the bounds of its points as the description holds them, in its space. No hit.
+        for (index, (shape, span)) in zip(frame.debugShapes, trace.debugShapes).enumerated() {
+            let fill = Quad.Fill.color(shape.color)
+            var layers = span.map { Layer(fill: fill, kind: .surface, intensity: 1, pose: .rest, outcome: .drawn(draw: $0, substitute: nil)) }
+            if layers.isEmpty {
+                layers = [Layer(fill: fill, kind: .surface, intensity: 1, pose: .rest, outcome: .absent(.noArea))]
+            }
+            drawables.append(Drawable(
+                source: .debug(index), order: nil, rect: DrawList.bounds(of: shape), canvas: nil, mirrorAxis: nil, tint: .white,
+                alpha: 1, mode: .plain, layers: layers, grid: nil, space: shape.space))
+        }
+        #endif
         // Each layer's tiles as its snapshot holds them and as the plan listed them: what the walk culled is the
         // difference (HE-146).
         func counts(_ snapshots: [TileLayer.Snapshot], _ listed: [Int]) -> [LayerCount] {
@@ -289,6 +308,24 @@ package struct DrawList: Sendable, Hashable {
         return PixelRect(
             x: Float(left), y: Float(top), width: Float((xs.max() ?? 0) - left), height: Float((ys.max() ?? 0) - top))
     }
+
+    #if DEBUG
+    /// The rectangle a debug shape's points span, in its space, as the description holds them: the two ends of a
+    /// line, the diamond's or the ellipse's box, the rectangle the right way round.
+    static func bounds(of shape: DebugShape) -> PixelRect {
+        let (x0, y0, x1, y1): (Double, Double, Double, Double)
+        switch shape.form {
+        case .line(let from, let to):
+            (x0, y0, x1, y1) = (from.x, from.y, to.x, to.y)
+        case .diamond(let center, let size):
+            (x0, y0, x1, y1) = (center.x - size.x / 2, center.y - size.y / 2, center.x + size.x / 2, center.y + size.y / 2)
+        case .ellipse(let rect), .rect(let rect, _):
+            (x0, y0, x1, y1) = (rect.minX, rect.minY, rect.maxX, rect.maxY)
+        }
+        let (left, top) = (Swift.min(x0, x1), Swift.min(y0, y1))
+        return PixelRect(x: Float(left), y: Float(top), width: Float(Swift.max(x0, x1) - left), height: Float(Swift.max(y0, y1) - top))
+    }
+    #endif
 
     /// The id of each draw's drawable in an id map: its drawable's place in `drawables` plus 1, since 0 is
     /// "nothing here". One per draw, in draw order.

@@ -46,7 +46,9 @@ HE-89 a debug build of a running host can ask its frame loop for the frame repor
 for a capture of that frame; a release build holds neither. Since HE-182 the on-screen frame path tells a hook
 each phase it passes, and the device run's report breaks the frame's CPU time down by those phases. Since HE-186
 the device run also sorts the sort pass's frames once per frame of its warm-up, in the loop, and reports that beside
-the pass.
+the pass. Since HE-12 a debug build's frame may hold debug shapes, lines, outlined diamonds, ellipses and
+rectangles, drawn over everything as instances of the colour stage, and the wireframe of its sort boxes and hit
+shapes as such shapes; a release build holds none of it.
 
 ## Invariants
 
@@ -98,6 +100,15 @@ release build turns the switch on):
 the gate's full step `release` builds HearthEngine and HearthHarness with `-c release` and reads their objects
 with `nm` and `swift demangle` (beside the debug build's, which must show every name it looks for), and the lint `debug-report` fails a use of those names in `Sources/` or `Tests/` outside the guard (the
 perf step builds the tests in release too). A game imports HearthHarness only in its own debug builds.
+Debug drawing (HE-12, E-DBG-1, -2) is gated on `DEBUG`, which SwiftPM defines in the debug configuration of every
+target and of a consumer's build of the package, and on nothing in `Package.swift`: everything of it is in
+`Sources/HearthEngine/Debug/`, each file inside `#if DEBUG` from its first to its last code line, and the few
+places outside the folder that name it (the field `FrameDescription.debugShapes`, the plan's call and its trace
+entry, `RenderOptions.Controls.debugShapeCamera`, `EngineError.invalidDebugShape`, `DrawList.Source.debug`, the
+scene file's refusal and the harness's `ReportID.debug`) are inside `#if DEBUG` too. The lint `debug-gated` holds
+both: a code line of the folder outside the guard, or a use of `DebugShape`, `DebugShapes` or `debugShapes` in
+`Sources/` or `Tests/` outside an `#if` that holds `DEBUG`, is a hit. A consumer's overlay code is `#if DEBUG`
+as well. No release nm check reads these names: the release step's list is E-DBG-4's.
 
 | Target | Path | Owns | May import |
 |---|---|---|---|
@@ -241,6 +252,42 @@ The engine imports nothing of the harness or the host view, and `HearthGrid` not
   rectangle; and of a bar: a border, a vertical fill, an alpha of its own, a textured bar, `ends` in the scene
   file (version 11 refuses them, and with it every frame report of a frame that holds them, a live one
   included: see `Report/`), culling of bars outside the view, anything that hides a bar.
+- **`Debug/`** (HE-12, E-DBG-1..3; debug builds only, *Build switch* above): `DebugShape.swift`, `DebugShapes.swift`,
+  `FramePlan+Debug.swift`. A `DebugShape` is a value of the description: a `Form` (`.line(from:to:)`;
+  `.diamond(center:size:)` outlined, `size` its full width and height; `.ellipse(in:)` outlined, inscribed in a
+  `WorldRect`; `.rect(_:filled:)`), a premultiplied `color`, a stroke `width` in view points (default 1) and a
+  `Sprite.Space`: in `.world` its points go through the frame's camera (`Camera.pixel(of:)`, in `Double`, narrowed
+  once, the map a tile vertex takes), in `.screen` they are view points times the display scale, and without a
+  camera they are target pixels. `FrameDescription.debugShapes` is the list. **No pipeline**: the plan
+  (`appendDebugShapes`) turns every stroke segment into one `.color` draw, premultiplied-over with the identity
+  shading, on the four corners `FramePlan.debugStroke` gives it, the segment's ends moved `width * pixelsPerPoint /
+  2` along its unit normal either way (ends cut square at the points, so a stroke keeps its width on screen at any
+  zoom, and two strokes that meet at an outside corner leave its notch undrawn); a filled rectangle is one draw on
+  its rectangle. An outlined diamond and rectangle are 4 segments (the diamond from its top vertex clockwise), an
+  ellipse a closed polyline of `DebugShape.segments(radiusX:radiusY:)`, `max(16, ceil(perimeter / 8))` by
+  Ramanujan's second approximation in target pixels, held to `maximumSegments` (4096: an ellipse inscribed in the
+  largest target needs 3217, so only an ellipse larger than any target is held, and no finite radius can overflow
+  the count). The shapes are the frame's **top band**: planned after the bars and the screen sprites, in list order,
+  the last draws, so they join the frame's last batch whenever it is premultiplied-over and add at most one draw
+  (E-DBG-3, `draws.debug_500_shapes`); on a frame that plans sprite depth they get the `.nearest` form, as a bar
+  does. Their draws are counted into the plan's reservation (`FramePlan.debugDrawCount`), so 500 shapes allocate what
+  none do (`plan.allocations_500_debug_shapes` is 0). They are checked as they are drawn, after everything else: a
+  number that is not finite is `EngineError.invalidDebugShape(index:reason:)` naming it (`line.from.x`,
+  `diamond.size.y`, `ellipse.minX`, `rect.maxY`, `width`), a corner past a `Float` `reason: "position"`. A segment of
+  no length, a stroke of width 0 or below, and a filled rectangle or an ellipse without area draw nothing. Nothing
+  of them reaches `picking`. A recorded plan traces each shape's range of draws (`Trace.debugShapes`), and the draw
+  list lists each as `Source.debug(index)` after the bars: one surface layer of its colour per draw, one
+  `.absent(.noArea)` layer for a shape that draws nothing, its `rect` the bounds of its points, no hit. A scene file
+  holds none: `SceneFile.validate` refuses a frame with one (`views[n].frame.debugShapes`), so a file is never
+  written short, and a live report of such a frame is refused with it. `RenderOptions.Controls.debugShapeCamera`,
+  off, takes world points as target pixels (E-DBG-1's control). **The wireframe** (E-DBG-2):
+  `DebugShapes.wireframe(of:boxes:hits:width:)` reads the description alone, never the sort: per sprite with a box,
+  a grid point and a frame projection the box's 12 edges, corners `projection.worldPoint(of: grid + corner)` (h along
+  `k`); per quad and sprite with a hit its shape's outline mapped from canvas pixels as `Picking.Entry` maps it
+  (scale into the rectangle, mirror about the axis, the grid point's place), in the drawable's space: canvas and
+  rectangle a `.rect`, ellipse an `.ellipse`, diamond a `.diamond`, polygon one `.line` per edge (closed from three
+  points). The colours are the caller's. **Not built**: antialiased or joined strokes, dashes, a polyline form of
+  its own, shapes in the scene file or in a frame report.
 - **`Tile.swift`** (HE-7, D7, D12): `Tile`, one tile of the ground as a value: the lattice point it lies on
   (`at`), its ground `fill`, an optional `crossfade` (`to` and a `progress` the caller writes; the engine holds no
   time), an optional `overlay` and the per-tile numbers `desaturate` and `dim`. `FrameDescription.tiles` is the
@@ -843,7 +890,8 @@ The engine imports nothing of the harness or the host view, and `HearthGrid` not
   layers (HE-42); then quads in the order given, then sprites
   in draw order, then bars in the order given, each `Source.bar(index)` with one surface layer of its fill
   colour, its `rect` as given and its grid anchor as `grid` (HE-15; the track, the fraction and a world anchor
-  are not in the list, and the frame report names it `bar:<index>`), each with what the description says of it and its layers' outcomes; a tile is said in a
+  are not in the list, and the frame report names it `bar:<index>`), in a debug build then the debug shapes in
+  the order given, each `Source.debug(index)` (HE-12, *`Debug/`* above), each with what the description says of it and its layers' outcomes; a tile is said in a
   sprite's terms: `grid` its lattice point, `rect` the outline's box from there, `mode` its dim and
   desaturation, its layers the ground, the faces of its cliff from the top down (HE-23), the crossfade target at its progress and the overlay; `grid.h` is its level), `draws` (the four corners that are rasterised, blend,
   batch index, the page rectangle sampled or the colour) and `batches`. Textures are named by `TextureID`, never by
@@ -1772,6 +1820,11 @@ Inside `HearthHarness`:
   In debug builds only (`HEARTH_DEBUG_REPORT`, HE-89, E-DBG-4): `FrameLoop.debugRecording`, `debugFrame`
   (`DebugFrame?`, a public struct with package fields, for `FrameReport(presented:name:view:)`) and
   `captureNextFrame(_:)`.
+- In debug builds only (`DEBUG`, HE-12, E-DBG-1..3): `DebugShape` (`form` of `DebugShape.Form`: `.line(from:to:)`,
+  `.diamond(center:size:)`, `.ellipse(in:)`, `.rect(_:filled:)`; `color`, `width` in view points, `space`;
+  `init(_:color:width:space:)` and the factories `line`, `diamond`, `ellipse`, `rect`; `segments(radiusX:radiusY:)`,
+  `minimumSegments`, `maximumSegments`), `FrameDescription.debugShapes`, `DebugShapes.wireframe(of:boxes:hits:width:)`
+  and `EngineError.invalidDebugShape(index:reason:)`.
 - `SceneFile` (`layers`, `views`, `init(data:)`, `encoded()`, `view(named:)`, `format`, `version`,
   `supportedVersions`), `SceneView`, `SceneTileLayer` (`name`, `snapshot`).
 - `PixelImage`: RGBA8, row-major, top row first; sides in `1...16384`. As a texture it is a page: 8192 at most

@@ -210,6 +210,13 @@ public struct SceneFile: Sendable, Hashable {
                     throw .invalidSceneFile(path: "\(path).frame.bars[\(barIndex)].ends", reason: "version \(SceneFile.version) holds square ends only")
                 }
             }
+            #if DEBUG
+            // Debug shapes are no part of the format (HE-12): written without them, the frame would come back without
+            // its overlay, and a release viewer reads every scene file.
+            guard view.frame.debugShapes.isEmpty else {
+                throw .invalidSceneFile(path: "\(path).frame.debugShapes", reason: "a scene file holds no debug shapes")
+            }
+            #endif
             // A hit's id and mask are written as they are; the numbers of its shape must be ones JSON can hold.
             if let quad = view.frame.quads.firstIndex(where: { $0.hit?.isFinite == false }) {
                 throw .invalidSceneFile(path: "\(path).frame.quads[\(quad)].hit.shape", reason: "not a finite number")
